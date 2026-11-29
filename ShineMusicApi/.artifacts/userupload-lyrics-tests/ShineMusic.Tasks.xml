@@ -1,0 +1,286 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>ShineMusic.Tasks</name>
+    </assembly>
+    <members>
+        <member name="T:ShineMusic.Tasks.LyricsBackfillJob">
+            <summary>
+            歌词定时补跑：扫描「已发布但无歌词」的曲目，重跑外部源多链路匹配，命中即落库为默认歌词。
+            覆盖的场景：入库时外部源未命中（网络抖动/曲库覆盖随时间增长），事后自动补齐，避免人工逐首维护。
+            温和策略：单轮上限 50 首、单曲间隔 400ms，避免触发外部歌词源限流。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.LyricsBackfillJob.#ctor(SqlSugar.ISqlSugarClient,ShineMusic.Service.ILyricsResolver,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.LyricsBackfillJob})">
+            <summary>
+            歌词定时补跑：扫描「已发布但无歌词」的曲目，重跑外部源多链路匹配，命中即落库为默认歌词。
+            覆盖的场景：入库时外部源未命中（网络抖动/曲库覆盖随时间增长），事后自动补齐，避免人工逐首维护。
+            温和策略：单轮上限 50 首、单曲间隔 400ms，避免触发外部歌词源限流。
+            </summary>
+        </member>
+        <member name="F:ShineMusic.Tasks.LyricsBackfillJob.BatchSize">
+            <summary>单轮补跑的曲目上限。</summary>
+        </member>
+        <member name="F:ShineMusic.Tasks.LyricsBackfillJob.PerTrackDelay">
+            <summary>单曲之间的请求间隔（对外部歌词源保持温和）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.LyricsBackfillJob.RunAsync(System.Threading.CancellationToken)">
+            <summary>执行一轮补跑：取最老的一批无歌词已发布曲目逐首匹配，命中即落库。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.LyricsBackfillJob.LrcTimestampRegex">
+            <remarks>
+            Pattern:<br/>
+            <code>\\[\\d{1,2}:\\d{1,2}</code><br/>
+            Explanation:<br/>
+            <code>
+            ○ Match '['.<br/>
+            ○ Match a Unicode digit atomically at least 1 and at most 2 times.<br/>
+            ○ Match ':'.<br/>
+            ○ Match a Unicode digit atomically at least 1 and at most 2 times.<br/>
+            </code>
+            </remarks>
+        </member>
+        <member name="T:ShineMusic.Tasks.SongRequestArchiveJob">
+            <summary>
+            点歌需求自动归档：把「已满足（fulfilled）且超过保留期」的需求写入 ArchivedAtUtc，
+            使其从公共需求池隐藏；记录本身保留，提交人仍可在「我的」查看历史。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.SongRequestArchiveJob.#ctor(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Options.IOptions{ShineMusic.Model.Options.SongRequestOptions},Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.SongRequestArchiveJob})">
+            <summary>
+            点歌需求自动归档：把「已满足（fulfilled）且超过保留期」的需求写入 ArchivedAtUtc，
+            使其从公共需求池隐藏；记录本身保留，提交人仍可在「我的」查看历史。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.SongRequestArchiveJob.RunAsync(System.Threading.CancellationToken)">
+            <summary>执行一次归档扫描：单条 UPDATE 批量归档，避免把大量实体加载进内存。</summary>
+        </member>
+        <member name="T:ShineMusic.Tasks.PeriodicJobService">
+            <summary>
+            通用周期任务骨架：固定间隔触发一轮业务逻辑；单轮异常仅记日志（下一轮自然再来），
+            停止信号到达时立即退出。首轮在启动后等待一个间隔再执行（启动恢复已覆盖存量）。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.PeriodicJobService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger)">
+            <summary>
+            通用周期任务骨架：固定间隔触发一轮业务逻辑；单轮异常仅记日志（下一轮自然再来），
+            停止信号到达时立即退出。首轮在启动后等待一个间隔再执行（启动恢复已覆盖存量）。
+            </summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.PeriodicJobService.Interval">
+            <summary>触发间隔。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.PeriodicJobService.RunOnceAsync(System.IServiceProvider,System.Threading.CancellationToken)">
+            <summary>执行一轮业务逻辑（services 为本轮新建的 DI 作用域）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.PeriodicJobService.ExecuteAsync(System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Tasks.LyricsBackfillService">
+            <summary>歌词补跑定时器：每 6 小时一轮。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.LyricsBackfillService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.LyricsBackfillService})">
+            <summary>歌词补跑定时器：每 6 小时一轮。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.LyricsBackfillService.Interval">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.LyricsBackfillService.RunOnceAsync(System.IServiceProvider,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Tasks.SongRequestArchiveService">
+            <summary>点歌归档定时器：间隔取 SongRequest:ArchiveScanIntervalMinutes；开关关闭时直接空转退出。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.SongRequestArchiveService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Options.IOptions{ShineMusic.Model.Options.SongRequestOptions},Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.SongRequestArchiveService})">
+            <summary>点歌归档定时器：间隔取 SongRequest:ArchiveScanIntervalMinutes；开关关闭时直接空转退出。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.SongRequestArchiveService.Interval">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.SongRequestArchiveService.RunOnceAsync(System.IServiceProvider,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Tasks.LibraryImportRetrySweepService">
+            <summary>导入失败重扫定时器：每 15 秒一轮（开发调试期缩短，生产可改回 5 分钟）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.LibraryImportRetrySweepService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.LibraryImportRetrySweepService})">
+            <summary>导入失败重扫定时器：每 15 秒一轮（开发调试期缩短，生产可改回 5 分钟）。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.LibraryImportRetrySweepService.Interval">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.LibraryImportRetrySweepService.RunOnceAsync(System.IServiceProvider,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Tasks.LibraryWorkflowSweepService">
+            <summary>Library candidate expiry and reference-safe recycle retention sweep.</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.LibraryWorkflowSweepService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.LibraryWorkflowSweepService})">
+            <summary>Library candidate expiry and reference-safe recycle retention sweep.</summary>
+        </member>
+        <member name="T:ShineMusic.Tasks.SourceDownloadRetrySweepService">
+            <summary>下载重试重扫定时器：每 15 秒一轮（退避精度要求最高的链路）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.SourceDownloadRetrySweepService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.SourceDownloadRetrySweepService})">
+            <summary>下载重试重扫定时器：每 15 秒一轮（退避精度要求最高的链路）。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.SourceDownloadRetrySweepService.Interval">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.SourceDownloadRetrySweepService.RunOnceAsync(System.IServiceProvider,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Tasks.QueueBootstrap">
+            <summary>
+            旧队列引导入口的兼容装配。仅回收过期租约，禁止无条件重置处理中任务。
+            新宿主由媒体组 MediaQueueRecoveryService 在启动和运行期间恢复任务。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.QueueBootstrap.InitializeAsync(System.IServiceProvider,System.Threading.CancellationToken)">
+            <summary>Compatibility entry point; media startup and periodic scans use the same lease-aware recovery.</summary>
+        </member>
+        <member name="T:ShineMusic.Tasks.MediaQueueRecoveryService">
+            <summary>媒体组独有的启动恢复及周期租约扫描；Web-only 主机不会注册它。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.MediaQueueRecoveryService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.MediaQueueRecoveryService})">
+            <summary>媒体组独有的启动恢复及周期租约扫描；Web-only 主机不会注册它。</summary>
+        </member>
+        <member name="T:ShineMusic.Tasks.MessageOutboxService">
+            <summary>Only the media host delivers durable task triggers, including rows created by a web-only host.</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.MessageOutboxService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.MessageOutboxService})">
+            <summary>Only the media host delivers durable task triggers, including rows created by a web-only host.</summary>
+        </member>
+        <member name="T:ShineMusic.Tasks.PlaylistPendingBackfillJob">
+            <summary>
+            歌单待补齐曲目的后台补齐任务：搜索音源、创建下载任务、把 pending 行推进到 downloading。
+            单轮批量小、条间节流，对音源平台保持温和。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.PlaylistPendingBackfillJob.#ctor(ShineMusic.Service.PlaylistImport.PlaylistImportService,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.PlaylistPendingBackfillJob})">
+            <summary>
+            歌单待补齐曲目的后台补齐任务：搜索音源、创建下载任务、把 pending 行推进到 downloading。
+            单轮批量小、条间节流，对音源平台保持温和。
+            </summary>
+        </member>
+        <member name="F:ShineMusic.Tasks.PlaylistPendingBackfillJob.BatchSize">
+            <summary>单轮最多补齐的曲目数（配合收紧的搜索预算，单首约 1~8 秒，20 首约 20~100 秒）。</summary>
+        </member>
+        <member name="F:ShineMusic.Tasks.PlaylistPendingBackfillJob.TimeBudget">
+            <summary>单轮时间预算：超出即收尾，剩余曲目由下一轮继续。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.PlaylistPendingBackfillJob.RunAsync(System.Threading.CancellationToken)">
+            <summary>执行一轮：结算 + 补齐。</summary>
+        </member>
+        <member name="T:ShineMusic.Tasks.PlaylistPendingBackfillService">
+            <summary>歌单补齐定时器：每 5 秒一轮（小批量持续吞吐，200 首约 10~20 分钟补齐）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.PlaylistPendingBackfillService.#ctor(Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.PlaylistPendingBackfillService})">
+            <summary>歌单补齐定时器：每 5 秒一轮（小批量持续吞吐，200 首约 10~20 分钟补齐）。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.PlaylistPendingBackfillService.Interval">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.PlaylistPendingBackfillService.RunOnceAsync(System.IServiceProvider,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Tasks.RabbitQueueConsumerService">
+            <summary>RabbitMQ 队列消费端基类：常驻监听 + 每条消息一个 DI 作用域 + 手动 ack。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.RabbitQueueConsumerService.#ctor(ShineMusic.Service.Messaging.RabbitMessageBus,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Logging.ILogger)">
+            <summary>RabbitMQ 队列消费端基类：常驻监听 + 每条消息一个 DI 作用域 + 手动 ack。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.RabbitQueueConsumerService.Queue">
+            <summary>监听的队列名。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.RabbitQueueConsumerService.Prefetch">
+            <summary>预取数（= 本队列并发上限）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.RabbitQueueConsumerService.ProcessAsync(System.Guid,System.IServiceProvider,System.Threading.CancellationToken)">
+            <summary>处理单条消息（services 为本条消息新建的 DI 作用域）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.RabbitQueueConsumerService.ExecuteAsync(System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.RabbitQueueConsumerService.RetainAsync(System.ReadOnlyMemory{System.Byte},System.String,System.Threading.CancellationToken)">
+            <summary>Retain a failed delivery before acknowledging it. Isolated consumers may override the store.</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.RabbitQueueConsumerService.HandleDeliveryAsync(System.ReadOnlyMemory{System.Byte},System.UInt64,System.Func{System.Guid,System.Threading.CancellationToken,System.Threading.Tasks.Task},System.Func{System.ReadOnlyMemory{System.Byte},System.String,System.Threading.CancellationToken,System.Threading.Tasks.Task},System.Func{System.UInt64,System.Threading.CancellationToken,System.Threading.Tasks.Task},System.Func{System.UInt64,System.Threading.CancellationToken,System.Threading.Tasks.Task},System.Threading.CancellationToken,System.Func{System.Exception,System.Threading.Tasks.Task})">
+            <summary>
+            Process or durably retain one delivery before ack. Transport confirmation failures remain unacknowledged;
+            they must not be mistaken for processing failures or cause another delivery's tag to be confirmed.
+            </summary>
+        </member>
+        <member name="T:ShineMusic.Tasks.SourceDownloadConsumerService">
+            <summary>音源下载队列消费端（并发取 SourceDownload:Download:MaxConcurrentDownloads）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.SourceDownloadConsumerService.#ctor(ShineMusic.Service.Messaging.RabbitMessageBus,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Options.IOptions{ShineMusic.Model.Options.SourceDownloadOptions},Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.SourceDownloadConsumerService})">
+            <summary>音源下载队列消费端（并发取 SourceDownload:Download:MaxConcurrentDownloads）。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.SourceDownloadConsumerService.Queue">
+            <inheritdoc />
+        </member>
+        <member name="P:ShineMusic.Tasks.SourceDownloadConsumerService.Prefetch">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.SourceDownloadConsumerService.ProcessAsync(System.Guid,System.IServiceProvider,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Tasks.LibraryImportConsumerService">
+            <summary>曲库导入/转码队列消费端（并发取 Transcoding:MaxConcurrentJobs）。</summary>
+        </member>
+        <member name="M:ShineMusic.Tasks.LibraryImportConsumerService.#ctor(ShineMusic.Service.Messaging.RabbitMessageBus,Microsoft.Extensions.DependencyInjection.IServiceScopeFactory,Microsoft.Extensions.Options.IOptions{ShineMusic.Model.Options.TranscodingOptions},Microsoft.Extensions.Logging.ILogger{ShineMusic.Tasks.LibraryImportConsumerService})">
+            <summary>曲库导入/转码队列消费端（并发取 Transcoding:MaxConcurrentJobs）。</summary>
+        </member>
+        <member name="P:ShineMusic.Tasks.LibraryImportConsumerService.Queue">
+            <inheritdoc />
+        </member>
+        <member name="P:ShineMusic.Tasks.LibraryImportConsumerService.Prefetch">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Tasks.LibraryImportConsumerService.ProcessAsync(System.Guid,System.IServiceProvider,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0">
+            <summary>Custom <see cref="T:System.Text.RegularExpressions.Regex"/>-derived type for the LrcTimestampRegex method.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.Instance">
+            <summary>Cached, thread-safe singleton instance.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.#ctor">
+            <summary>Initializes the instance.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.RunnerFactory">
+            <summary>Provides a factory for creating <see cref="T:System.Text.RegularExpressions.RegexRunner"/> instances to be used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.RunnerFactory.CreateInstance">
+            <summary>Creates an instance of a <see cref="T:System.Text.RegularExpressions.RegexRunner"/> used by methods on <see cref="T:System.Text.RegularExpressions.Regex"/>.</summary>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.RunnerFactory.Runner">
+            <summary>Provides the runner that contains the custom logic implementing the specified regular expression.</summary>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.RunnerFactory.Runner.Scan(System.ReadOnlySpan{System.Char})">
+            <summary>Scan the <paramref name="inputSpan"/> starting from base.runtextstart for the next match.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.RunnerFactory.Runner.TryFindNextPossibleStartingPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Search <paramref name="inputSpan"/> starting from base.runtextpos for the next location a match could possibly start.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if a possible match was found; false if no more matches are possible.</returns>
+        </member>
+        <member name="M:System.Text.RegularExpressions.Generated.LrcTimestampRegex_0.RunnerFactory.Runner.TryMatchAtCurrentPosition(System.ReadOnlySpan{System.Char})">
+            <summary>Determine whether <paramref name="inputSpan"/> at base.runtextpos is a match for the regular expression.</summary>
+            <param name="inputSpan">The text being scanned by the regular expression.</param>
+            <returns>true if the regular expression matches at the current position; otherwise, false.</returns>
+        </member>
+        <member name="T:System.Text.RegularExpressions.Generated.Utilities">
+            <summary>Helper methods used by generated <see cref="T:System.Text.RegularExpressions.Regex"/>-derived implementations.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.s_defaultTimeout">
+            <summary>Default timeout value set in <see cref="T:System.AppContext"/>, or <see cref="F:System.Text.RegularExpressions.Regex.InfiniteMatchTimeout"/> if none was set.</summary>
+        </member>
+        <member name="F:System.Text.RegularExpressions.Generated.Utilities.s_hasTimeout">
+            <summary>Whether <see cref="F:System.Text.RegularExpressions.Generated.Utilities.s_defaultTimeout"/> is non-infinite.</summary>
+        </member>
+    </members>
+</doc>

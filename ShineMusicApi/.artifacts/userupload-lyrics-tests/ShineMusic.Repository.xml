@@ -1,0 +1,148 @@
+<?xml version="1.0"?>
+<doc>
+    <assembly>
+        <name>ShineMusic.Repository</name>
+    </assembly>
+    <members>
+        <member name="T:ShineMusic.Repository.Data.LibraryStoragePaths">
+            <summary>
+            正式曲库存储根目录解析器：将存储键安全映射为根目录内的绝对文件路径。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.LibraryStoragePaths.#ctor(Microsoft.Extensions.Options.IOptions{ShineMusic.Model.Options.StorageOptions},Microsoft.Extensions.Hosting.IHostEnvironment)">
+            <summary>
+            从存储配置解析曲库根目录：相对路径基于应用 ContentRootPath 转绝对路径，并去除结尾分隔符以便后续前缀判断。
+            依赖 IHostEnvironment 而非 IWebHostEnvironment：Media Worker 是通用主机，也必须能解析同一份曲库路径。
+            </summary>
+        </member>
+        <member name="P:ShineMusic.Repository.Data.LibraryStoragePaths.Root">
+            <summary>曲库根目录绝对路径（供存储治理等需要枚举磁盘文件的场景使用，不对外暴露可写语义）。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.LibraryStoragePaths.TryResolve(System.String,System.String@)">
+            <summary>
+            尝试将存储键解析为根目录内的安全绝对路径。
+            </summary>
+            <param name="storageKey">相对存储键（来自数据库/上传流程，不可直接信任）。</param>
+            <param name="filePath">解析成功时输出绝对路径；失败时为 <see cref="F:System.String.Empty"/>。</param>
+            <returns>路径合法且位于曲库根目录内返回 true；否则返回 false（拒绝访问）。</returns>
+        </member>
+        <member name="T:ShineMusic.Repository.Data.QuarantineStoragePaths">
+            <summary>
+            上传隔离存储根目录解析器：未经审核的上传文件先存放在隔离区，逻辑与正式曲库解析器相同。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.QuarantineStoragePaths.#ctor(Microsoft.Extensions.Options.IOptions{ShineMusic.Model.Options.StorageOptions},Microsoft.Extensions.Hosting.IHostEnvironment)">
+            <summary>
+            从存储配置解析隔离区根目录（相对路径基于 ContentRootPath 绝对化，并去除结尾分隔符）。
+            </summary>
+        </member>
+        <member name="P:ShineMusic.Repository.Data.QuarantineStoragePaths.Root">
+            <summary>隔离区根目录绝对路径（供需要直接在根下创建子目录的场景使用）。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.QuarantineStoragePaths.TryResolve(System.String,System.String@)">
+            <summary>
+            尝试将存储键解析为隔离区内的安全绝对路径；含路径穿越或非法格式时返回 false。
+            </summary>
+            <param name="storageKey">相对存储键（不可信输入）。</param>
+            <param name="filePath">解析成功时输出绝对路径；失败时为 <see cref="F:System.String.Empty"/>。</param>
+            <returns>路径位于隔离根目录内返回 true；否则返回 false。</returns>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarFactory.ToSnakeCase(System.String)">
+            <summary>
+            PascalCase / 驼峰命名转 snake_case（小写、单词间下划线分隔）。
+            处理连续大写缩写（Kbps→kbps、Ms→ms）、大小写交界（CreatedAtUtc→created_at_utc）、
+            以及「大写结尾的缩写后接小写」的分词（ReplacedByTokenHash→replaced_by_token_hash）。
+            仅作用于实体/属性名，不改变语义；缩写词（如 Url/Id/Ip）也会逐字符小写化。
+            </summary>
+        </member>
+        <member name="T:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap">
+            <summary>SqlSugar CodeFirst 初始化器：空库启动时创建全部实体表结构。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureDatabase(System.String,Microsoft.Extensions.Logging.ILogger)">
+            <summary>
+            确保连接串中的业务库存在：不存在则创建，已存在则跳过。返回是否实际新建。
+            此时业务库可能还不存在、无法连接，因此改连 PG 维护库 postgres，查 pg_database 后按需建库；
+            库名与属主名走 NpgsqlCommandBuilder.QuoteIdentifier（CREATE DATABASE 不支持参数化标识符）。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.Initialize(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Logging.ILogger)">
+            <summary>库为空（核心表 users 不存在）时对所有 [SugarTable] 实体执行 CodeFirst 建表；否则仅补建缺失的新表与新列。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureMediaAssetRetentionColumn(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Logging.ILogger)">
+            <summary>仅补资产保留期列；IF NOT EXISTS 支持重复启动及并发启动，不修改已有资产。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureLibraryWorkflowColumns(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Logging.ILogger)">
+            <summary>Additive workflow upgrade; retains all existing catalog and import records.</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureTextColumn(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Logging.ILogger,System.String,System.String)">
+            <summary>
+            把指定字符列无损升级为 text（PG 下 varchar→text 幂等且不需要重写表）。
+            列不存在、已是 text、或非字符类型时直接跳过，绝不触碰其他表结构。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureColumn(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Logging.ILogger,System.String,System.String,System.String,System.Int32)">
+            <summary>列不存在时直接 AddColumn 补可空列（默认 varchar(255)）；绝不走 CodeFirst 表同步（会误改既有列为 NOT NULL）。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureActiveRefreshSessionIndex(SqlSugar.ISqlSugarClient)">
+            <summary>Keep the per-request live-session lookup bounded by user/session and expiry.</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureMediaLeaseColumns(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Logging.ILogger)">
+            <summary>为存量库补齐媒体任务租约列；全部列可空以兼容已有处理中记录。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsureMessageOutboxIndexes(SqlSugar.ISqlSugarClient)">
+            <summary>为待投递扫描、补偿去重和死信管理查询建立索引。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.EnsurePendingTracksTable(SqlSugar.ISqlSugarClient,Microsoft.Extensions.Logging.ILogger)">
+            <summary>
+            手动建 user_playlist_pending_tracks（snake_case），规避 SqlSugar CodeFirst 在 PG 下
+            强制小写标识符与 PascalCase 不兼容的问题。保留历史表，按实体定义创建缺失表。
+            </summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Data.SqlSugarSchemaBootstrap.ToSnakeCase(System.String)">
+            <summary>
+            PascalCase / 驼峰命名转 snake_case（小写、单词间下划线分隔）。
+            与 SqlSugarFactory.ToSnakeCase 逻辑完全一致，此处复制一份用于 SchemaBootstrap 中
+            把 nameof(属性名) 转换为 DB 列名（两处保持同步即可）。
+            </summary>
+        </member>
+        <member name="T:ShineMusic.Repository.Persistence.SqlSugarArtworkVisibilityStore">
+            <summary>基于 SqlSugar 的封面可见性读模型实现。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Persistence.SqlSugarArtworkVisibilityStore.#ctor(SqlSugar.ISqlSugarClient)">
+            <summary>基于 SqlSugar 的封面可见性读模型实现。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Persistence.SqlSugarArtworkVisibilityStore.GetPublicAsync(System.Guid,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Repository.Persistence.SqlSugarTrackPlaybackStore">
+            <summary>基于 SqlSugar 的播放读模型实现。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Persistence.SqlSugarTrackPlaybackStore.#ctor(SqlSugar.ISqlSugarClient)">
+            <summary>基于 SqlSugar 的播放读模型实现。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Persistence.SqlSugarTrackPlaybackStore.GetVisibilityAsync(System.Guid,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Repository.Persistence.SqlSugarTrackPlaybackStore.GetPublishedAudioAsync(System.Guid,System.Threading.CancellationToken)">
+            <inheritdoc />
+        </member>
+        <member name="T:ShineMusic.Repository.Storage.LocalAudioStorage">
+            <summary>单服务器部署下的本地磁盘音频存储。</summary>
+        </member>
+        <member name="M:ShineMusic.Repository.Storage.LocalAudioStorage.#ctor(ShineMusic.Repository.Data.LibraryStoragePaths,ShineMusic.Repository.Data.QuarantineStoragePaths)">
+            <summary>单服务器部署下的本地磁盘音频存储。</summary>
+        </member>
+        <member name="P:ShineMusic.Repository.Storage.LocalAudioStorage.LibraryRoot">
+            <inheritdoc />
+        </member>
+        <member name="P:ShineMusic.Repository.Storage.LocalAudioStorage.QuarantineRoot">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Repository.Storage.LocalAudioStorage.TryResolveLibrary(System.String,System.String@)">
+            <inheritdoc />
+        </member>
+        <member name="M:ShineMusic.Repository.Storage.LocalAudioStorage.TryResolveQuarantine(System.String,System.String@)">
+            <inheritdoc />
+        </member>
+    </members>
+</doc>

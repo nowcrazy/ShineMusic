@@ -1,0 +1,39 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="2018b794-62a2-409d-ac25-9b5075d515b0" name="96561@暖树 2026-11-29 03:33:18" runUser="暖树\96561" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-29T03:33:18.9603175+08:00" queuing="2026-11-29T03:33:18.9603176+08:00" start="2026-11-29T03:33:13.9071216+08:00" finish="2026-11-29T03:33:18.9663747+08:00" />
+  <TestSettings name="default" id="58b20193-ac28-434a-9060-b0564525ec82">
+    <Deployment runDeploymentRoot="96561_暖树_2026-11-29_03_33_18" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="f2f8bd59-796f-442d-97b4-146fe2923b86" testId="5a9f5b89-59bb-e9f3-2fd1-dd331dffd529" testName="ShineMusic.Tests.Integration.ApiEndpointCoverageTests.Controller_route_manifest_matches_the_runtime_and_openapi_surfaces" computerName="暖树" duration="00:00:00.6821732" startTime="2026-11-29T03:33:18.1185188+08:00" endTime="2026-11-29T03:33:18.7470223+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Passed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="f2f8bd59-796f-442d-97b4-146fe2923b86" />
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ShineMusic.Tests.Integration.ApiEndpointCoverageTests.Controller_route_manifest_matches_the_runtime_and_openapi_surfaces" storage="c:\learn\shinemusic\shinemusicapi\shinemusic.tests\bin\tests\release\net10.0\shinemusic.tests.dll" id="5a9f5b89-59bb-e9f3-2fd1-dd331dffd529">
+      <Execution id="f2f8bd59-796f-442d-97b4-146fe2923b86" />
+      <TestMethod codeBase="C:\Learn\ShineMusic\ShineMusicApi\ShineMusic.Tests\bin\tests\Release\net10.0\ShineMusic.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ShineMusic.Tests.Integration.ApiEndpointCoverageTests" name="Controller_route_manifest_matches_the_runtime_and_openapi_surfaces" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="5a9f5b89-59bb-e9f3-2fd1-dd331dffd529" executionId="f2f8bd59-796f-442d-97b4-146fe2923b86" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Completed">
+    <Counters total="1" executed="1" passed="1" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.15)&#xD;
+[xUnit.net 00:00:00.20]   Discovering: ShineMusic.Tests&#xD;
+[xUnit.net 00:00:00.60]   Discovered:  ShineMusic.Tests&#xD;
+[xUnit.net 00:00:00.63]   Starting:    ShineMusic.Tests&#xD;
+[xUnit.net 00:00:04.01]   Finished:    ShineMusic.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="暖树" outcome="Warning" timestamp="2026-11-29T03:33:18.9345166+08:00">
+        <Text>数据收集器“Blame”消息: 所有测试都已运行完毕，将不生成序列文件。</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

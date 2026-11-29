@@ -1,0 +1,54 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TestRun id="fdc7ea75-8cc8-4106-9f1a-e9705d62881d" name="96561@暖树 2026-11-29 03:14:14" runUser="暖树\96561" xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Times creation="2026-11-29T03:14:14.7358627+08:00" queuing="2026-11-29T03:14:14.7358630+08:00" start="2026-11-29T03:14:10.1111788+08:00" finish="2026-11-29T03:14:14.7411600+08:00" />
+  <TestSettings name="default" id="11d07329-bec6-4aac-81bb-6c75b27ab5d8">
+    <Deployment runDeploymentRoot="96561_暖树_2026-11-29_03_14_14" />
+  </TestSettings>
+  <Results>
+    <UnitTestResult executionId="bd9becd3-a577-41dc-89c1-e081561ce3a0" testId="5a9f5b89-59bb-e9f3-2fd1-dd331dffd529" testName="ShineMusic.Tests.Integration.ApiEndpointCoverageTests.Controller_route_manifest_matches_the_runtime_and_openapi_surfaces" computerName="暖树" duration="00:00:00.7046872" startTime="2026-11-29T03:14:13.8284574+08:00" endTime="2026-11-29T03:14:14.4967783+08:00" testType="13cdc9d9-ddb5-4fa4-a97d-d965ccfc6d4b" outcome="Failed" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" relativeResultsDirectory="bd9becd3-a577-41dc-89c1-e081561ce3a0">
+      <Output>
+        <ErrorInfo>
+          <Message>OpenAPI route inventory differs. Missing: [DELETE /api/v1/me/theme/api/v1/me/theme, GET /api/v1/admin/invitations/api/v1/admin/invitations, GET /api/v1/admin/library-candidates/api/v1/admin/library-candidates, GET /api/v1/admin/mq/dead-letters/api/v1/admin/mq/dead-letters, GET /api/v1/admin/recommendations/strategy/api/v1/admin/recommendations/strategy, GET /api/v1/admin/source-providers/api/v1/admin/source-providers, GET /api/v1/admin/users/api/v1/admin/users, GET /api/v1/charts/api/v1/charts, GET /api/v1/me/library/storage/api/v1/me/library/storage, GET /api/v1/me/notifications/api/v1/me/notifications, GET /api/v1/me/saved-collections/api/v1/me/saved-collections, GET /api/v1/me/theme/api/v1/me/theme, PATCH /api/v1/me/api/v1/me, POST /api/v1/admin/collections/api/v1/admin/collections, POST /api/v1/admin/invitations/api/v1/admin/invitations, POST /api/v1/admin/users/api/v1/admin/users, PUT /api/v1/admin/recommendations/strategy/api/v1/admin/recommendations/strategy, PUT /api/v1/me/theme/api/v1/me/theme]. Extra: [DELETE /api/v1/me/theme, GET /api/v1/admin/invitations, GET /api/v1/admin/library-candidates, GET /api/v1/admin/mq/dead-letters, GET /api/v1/admin/recommendations/strategy, GET /api/v1/admin/source-providers, GET /api/v1/admin/users, GET /api/v1/charts, GET /api/v1/me/library/storage, GET /api/v1/me/notifications, GET /api/v1/me/saved-collections, GET /api/v1/me/theme, PATCH /api/v1/me, POST /api/v1/admin/collections, POST /api/v1/admin/invitations, POST /api/v1/admin/users, PUT /api/v1/admin/recommendations/strategy, PUT /api/v1/me/theme].</Message>
+          <StackTrace>   at ShineMusic.Tests.Integration.ApiEndpointCoverageTests.Controller_route_manifest_matches_the_runtime_and_openapi_surfaces() in C:\Learn\ShineMusic\ShineMusicApi\ShineMusic.Tests\Integration\ApiEndpointCoverageTests.cs:line 54&#xD;
+--- End of stack trace from previous location ---</StackTrace>
+        </ErrorInfo>
+      </Output>
+    </UnitTestResult>
+  </Results>
+  <TestDefinitions>
+    <UnitTest name="ShineMusic.Tests.Integration.ApiEndpointCoverageTests.Controller_route_manifest_matches_the_runtime_and_openapi_surfaces" storage="c:\learn\shinemusic\shinemusicapi\shinemusic.tests\bin\tests\release\net10.0\shinemusic.tests.dll" id="5a9f5b89-59bb-e9f3-2fd1-dd331dffd529">
+      <Execution id="bd9becd3-a577-41dc-89c1-e081561ce3a0" />
+      <TestMethod codeBase="C:\Learn\ShineMusic\ShineMusicApi\ShineMusic.Tests\bin\tests\Release\net10.0\ShineMusic.Tests.dll" adapterTypeName="executor://xunit/VsTestRunner3/netcore/" className="ShineMusic.Tests.Integration.ApiEndpointCoverageTests" name="Controller_route_manifest_matches_the_runtime_and_openapi_surfaces" />
+    </UnitTest>
+  </TestDefinitions>
+  <TestEntries>
+    <TestEntry testId="5a9f5b89-59bb-e9f3-2fd1-dd331dffd529" executionId="bd9becd3-a577-41dc-89c1-e081561ce3a0" testListId="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+  </TestEntries>
+  <TestLists>
+    <TestList name="列表中未列出的结果" id="8c84fa94-04c1-424b-9868-57a2d4851a1d" />
+    <TestList name="所有已加载的结果" id="19431567-8539-422a-85d7-44ee4e166bda" />
+  </TestLists>
+  <ResultSummary outcome="Failed">
+    <Counters total="1" executed="1" passed="0" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+    <Output>
+      <StdOut>[xUnit.net 00:00:00.00] xUnit.net VSTest Adapter v3.1.4+50e68bbb8b (64-bit .NET 10.0.15)&#xD;
+[xUnit.net 00:00:00.13]   Discovering: ShineMusic.Tests&#xD;
+[xUnit.net 00:00:00.41]   Discovered:  ShineMusic.Tests&#xD;
+[xUnit.net 00:00:00.44]   Starting:    ShineMusic.Tests&#xD;
+[xUnit.net 00:00:03.69]       OpenAPI route inventory differs. Missing: [DELETE /api/v1/me/theme/api/v1/me/theme, GET /api/v1/admin/invitations/api/v1/admin/invitations, GET /api/v1/admin/library-candidates/api/v1/admin/library-candidates, GET /api/v1/admin/mq/dead-letters/api/v1/admin/mq/dead-letters, GET /api/v1/admin/recommendations/strategy/api/v1/admin/recommendations/strategy, GET /api/v1/admin/source-providers/api/v1/admin/source-providers, GET /api/v1/admin/users/api/v1/admin/users, GET /api/v1/charts/api/v1/charts, GET /api/v1/me/library/storage/api/v1/me/library/storage, GET /api/v1/me/notifications/api/v1/me/notifications, GET /api/v1/me/saved-collections/api/v1/me/saved-collections, GET /api/v1/me/theme/api/v1/me/theme, PATCH /api/v1/me/api/v1/me, POST /api/v1/admin/collections/api/v1/admin/collections, POST /api/v1/admin/invitations/api/v1/admin/invitations, POST /api/v1/admin/users/api/v1/admin/users, PUT /api/v1/admin/recommendations/strategy/api/v1/admin/recommendations/strategy, PUT /api/v1/me/theme/api/v1/me/theme]. Extra: [DELETE /api/v1/me/theme, GET /api/v1/admin/invitations, GET /api/v1/admin/library-candidates, GET /api/v1/admin/mq/dead-letters, GET /api/v1/admin/recommendations/strategy, GET /api/v1/admin/source-providers, GET /api/v1/admin/users, GET /api/v1/charts, GET /api/v1/me/library/storage, GET /api/v1/me/notifications, GET /api/v1/me/saved-collections, GET /api/v1/me/theme, PATCH /api/v1/me, POST /api/v1/admin/collections, POST /api/v1/admin/invitations, POST /api/v1/admin/users, PUT /api/v1/admin/recommendations/strategy, PUT /api/v1/me/theme].&#xD;
+[xUnit.net 00:00:03.69]       Stack Trace:&#xD;
+[xUnit.net 00:00:03.69]         C:\Learn\ShineMusic\ShineMusicApi\ShineMusic.Tests\Integration\ApiEndpointCoverageTests.cs(54,0): at ShineMusic.Tests.Integration.ApiEndpointCoverageTests.Controller_route_manifest_matches_the_runtime_and_openapi_surfaces()&#xD;
+[xUnit.net 00:00:03.69]         --- End of stack trace from previous location ---&#xD;
+[xUnit.net 00:00:03.83]   Finished:    ShineMusic.Tests&#xD;
+</StdOut>
+    </Output>
+    <RunInfos>
+      <RunInfo computerName="暖树" outcome="Error" timestamp="2026-11-29T03:14:14.4998766+08:00">
+        <Text>[xUnit.net 00:00:03.69]     ShineMusic.Tests.Integration.ApiEndpointCoverageTests.Controller_route_manifest_matches_the_runtime_and_openapi_surfaces [FAIL]</Text>
+      </RunInfo>
+      <RunInfo computerName="暖树" outcome="Warning" timestamp="2026-11-29T03:14:14.7111571+08:00">
+        <Text>数据收集器“Blame”消息: 所有测试都已运行完毕，将不生成序列文件。</Text>
+      </RunInfo>
+    </RunInfos>
+  </ResultSummary>
+</TestRun>

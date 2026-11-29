@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>ShineMusic 浏览器局域网 IP 实测</title>
+<style>body{font:16px/1.7 system-ui;max-width:960px;margin:40px auto;padding:0 24px;color:#182d27}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#edf4f1;padding:20px;border-radius:10px}button{font:inherit;padding:10px 22px;cursor:pointer}</style>
+<h1>浏览器局域网 IP 实测</h1>
+<p>运行项目当前的局域网检测代码，并用三秒诊断采集核对浏览器提供的候选地址。此页不调用业务后端。</p>
+<button id="run">开始检测</button>
+<pre id="result">尚未检测</pre>
+<button id="run-public">检测公网 IPv4</button>
+<pre id="public-result">尚未检测公网 IPv4</pre>
+<script type="module">
+import { detectLocalIpv4, invalidateLocalIpv4 } from '/src/services/client-local-ip.ts'
+import { detectPublicIpv4, invalidatePublicIpv4 } from '/src/services/client-public-ip.ts'
+const button = document.querySelector('#run')
+const result = document.querySelector('#result')
+button.addEventListener('click', async () => {
+  button.disabled = true
+  result.textContent = '检测中…'
+  invalidateLocalIpv4()
+  const started = performance.now()
+  const projectLocalIpv4 = await detectLocalIpv4()
+  const projectDurationMs = Math.round(performance.now() - started)
+  const diagnostic = await new Promise(resolve => {
+    const candidates = [], events = []
+    const diagnosticStarted = performance.now()
+    const elapsedMs = () => Math.round(performance.now() - diagnosticStarted)
+    let peer, channel, finished = false
+    const finish = reason => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      const gatheringState = peer?.iceGatheringState ?? null
+      if (peer) { peer.onicecandidate = null; peer.onicegatheringstatechange = null; peer.onicecandidateerror = null }
+      try { channel?.close() } catch {}
+      try { peer?.close() } catch {}
+      resolve({ reason, durationMs: elapsedMs(), gatheringState, candidates, events })
+    }
+    const timer = setTimeout(() => finish('three_second_timeout'), 3000)
+    try {
+      if (typeof RTCPeerConnection !== 'function') { finish('rtc_unavailable'); return }
+      peer = new RTCPeerConnection({ iceServers: [], iceCandidatePoolSize: 0 })
+      events.push({ atMs: elapsedMs(), state: 'peer_created' })
+      peer.onicecandidate = event => {
+        if (!event.candidate) { finish('end_of_candidates'); return }
+        const candidate = event.candidate
+        candidates.push({ atMs: elapsedMs(), type: candidate.type, address: candidate.address, protocol: candidate.protocol, candidate: candidate.candidate })
+      }
+      peer.onicegatheringstatechange = () => {
+        events.push({ atMs: elapsedMs(), state: peer.iceGatheringState })
+        if (peer.iceGatheringState === 'complete') finish('gathering_complete')
+      }
+      peer.onicecandidateerror = event => events.push({ atMs: elapsedMs(), errorCode: event.errorCode, errorText: event.errorText })
+      channel = peer.createDataChannel('ip-diagnostic')
+      peer.createOffer().then(offer => {
+        events.push({ atMs: elapsedMs(), state: 'offer_created' })
+        return peer.setLocalDescription(offer)
+      }).then(() => events.push({ atMs: elapsedMs(), state: 'local_description_set' })).catch(error => { events.push({ atMs: elapsedMs(), errorName: error?.name, error: String(error) }); finish('offer_error') })
+    } catch (error) { events.push({ atMs: elapsedMs(), errorName: error?.name, error: String(error) }); finish('rtc_error') }
+  })
+  result.textContent = JSON.stringify({ checkedAt: new Date().toISOString(), origin: location.origin, browser: navigator.userAgent, secureContext: window.isSecureContext, rtcAvailable: typeof RTCPeerConnection === 'function', projectLocalIpv4, projectDurationMs, diagnostic }, null, 2)
+  button.disabled = false
+})
+document.querySelector('#run-public').addEventListener('click', async event => {
+  event.target.disabled = true
+  const output = document.querySelector('#public-result')
+  output.textContent = '正在运行项目公网检测函数…'
+  invalidatePublicIpv4()
+  const started = performance.now()
+  const publicIpv4 = await detectPublicIpv4()
+  output.textContent = JSON.stringify({ checkedAt: new Date().toISOString(), endpoint: 'https://ipv4.icanhazip.com', publicIpv4, durationMs: Math.round(performance.now() - started) }, null, 2)
+  event.target.disabled = false
+})
+</script>
+</html>

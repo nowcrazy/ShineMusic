@@ -8,6 +8,16 @@ import ts from 'typescript'
 import { compileScript, parse } from '@vue/compiler-sfc'
 import * as vue from 'vue'
 
+const regionCategoryModule = { exports: {} }
+const regionCategoryPath = fileURLToPath(new URL('../src/constants/region-category.ts', import.meta.url))
+const regionCategoryCode = ts.transpileModule(fs.readFileSync(regionCategoryPath, 'utf8'), {
+  fileName: regionCategoryPath,
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText
+vm.runInNewContext(regionCategoryCode, {
+  module: regionCategoryModule, exports: regionCategoryModule.exports,
+}, { filename: regionCategoryPath })
+
 function h5Source(source) {
   const include = [true]
   return source.split('\n').filter(line => {
@@ -66,6 +76,7 @@ function formHarness(web = false) {
       ElMessageBox: {},
     },
     '@/services/admin-import': services,
+    '@/constants/region-category': regionCategoryModule.exports,
     '@/services/admin-source-download': {}, '@/components/UnmatchedTracksDialog.vue': { default: {} },
     '@/services/session': { isAdmin: vue.ref(true) },
     '@/services/http': { ApiError: class extends Error {} },
