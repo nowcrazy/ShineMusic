@@ -72,7 +72,7 @@ public sealed class PlaylistBatchImportTests
         Assert.Equal(2, result.Matched);
         Assert.Equal(2, result.Queued);
         Assert.Equal(new[] { "source-0", "source-5" }, f.Db.Ado.SqlQuery<string>(
-            "SELECT source_track_id FROM playlist_download_queue_items ORDER BY rowid"));
+            "SELECT source_track_id FROM playlist_download_queue_items ORDER BY source_track_id"));
         Assert.Equal(0, f.Db.Queryable<UserPlaylist>().Count());
         Assert.Empty(f.Bus.Messages);
     }

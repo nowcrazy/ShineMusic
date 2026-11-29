@@ -163,7 +163,22 @@ public sealed class ImportLeaseFencingTests
         InitializeCatalog(f);
         var (item, attempt) = await ClaimedItemAsync(f);
         item.IsUserUpload = true;
-        f.Db.Ado.ExecuteCommand("CREATE TRIGGER reject_import_completion BEFORE UPDATE ON library_import_items WHEN NEW.status = 'published' BEGIN SELECT RAISE(ABORT, 'injected'); END;");
+        f.Db.Ado.ExecuteCommand("""
+            CREATE OR REPLACE FUNCTION reject_import_completion() RETURNS trigger
+            LANGUAGE plpgsql AS $function$
+            BEGIN
+                IF NEW.status = 'published' THEN
+                    RAISE EXCEPTION 'injected';
+                END IF;
+                RETURN NEW;
+            END;
+            $function$
+            """);
+        f.Db.Ado.ExecuteCommand("""
+            CREATE TRIGGER reject_import_completion
+            BEFORE UPDATE ON library_import_items
+            FOR EACH ROW EXECUTE FUNCTION reject_import_completion()
+            """);
         var workflow = new UserLibraryWorkflowService(f.Db, Paths(f), f.Storage,
             Options.Create(new LibraryWorkflowOptions()), NullLogger<UserLibraryWorkflowService>.Instance);
 

@@ -120,9 +120,20 @@ public sealed class PrivateOriginalStorageTests
         // Fail the actual final write without depending on SqlSugar's log formatting.
         // The execution guard only updates the timestamp, so it does not trip this trigger.
         f.Db.Ado.ExecuteCommand("""
-            CREATE TRIGGER fail_upload_final_save BEFORE UPDATE ON library_import_items
-            WHEN NEW.status = 'published'
-            BEGIN SELECT RAISE(ABORT, 'Synthetic final import save failure.'); END;
+            CREATE OR REPLACE FUNCTION fail_upload_final_save() RETURNS trigger
+            LANGUAGE plpgsql AS $function$
+            BEGIN
+                IF NEW.status = 'published' THEN
+                    RAISE EXCEPTION 'Synthetic final import save failure.';
+                END IF;
+                RETURN NEW;
+            END;
+            $function$
+            """);
+        f.Db.Ado.ExecuteCommand("""
+            CREATE TRIGGER fail_upload_final_save
+            BEFORE UPDATE ON library_import_items
+            FOR EACH ROW EXECUTE FUNCTION fail_upload_final_save()
             """);
         try
         {
@@ -130,7 +141,11 @@ public sealed class PrivateOriginalStorageTests
                 upload.Item, owner, upload.Path, upload.Item.AttemptId!.Value, default));
             Assert.Contains("Synthetic final import save failure.", failure.ToString(), StringComparison.Ordinal);
         }
-        finally { f.Db.Ado.ExecuteCommand("DROP TRIGGER fail_upload_final_save"); }
+        finally
+        {
+            f.Db.Ado.ExecuteCommand("DROP TRIGGER fail_upload_final_save ON library_import_items");
+            f.Db.Ado.ExecuteCommand("DROP FUNCTION fail_upload_final_save()");
+        }
 
         Assert.Null(upload.Item.PublishedTrackId);
         Assert.Null(upload.Item.OriginalStorageKey);
@@ -197,21 +212,13 @@ public sealed class PrivateOriginalStorageTests
     private sealed class Fixture : IDisposable
     {
         public string Root { get; } = Directory.CreateTempSubdirectory("shine-private-quota-").FullName;
+        private readonly PostgresTestDatabase database = new();
         public SqlSugarClient Db { get; }
         public LibraryStoragePaths Paths { get; }
         private readonly QuarantineStoragePaths quarantine;
         public Fixture()
         {
-            Db = new SqlSugarClient(new ConnectionConfig
-            {
-                ConnectionString = $"Data Source={Path.Combine(Root, "quota.db")};Pooling=False", DbType = DbType.Sqlite,
-                IsAutoCloseConnection = true, InitKeyType = InitKeyType.Attribute,
-                ConfigureExternalServices = new ConfigureExternalServices
-                {
-                    EntityNameService = (_, entity) => entity.DbTableName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                    EntityService = (property, column) => column.DbColumnName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-                }
-            });
+            Db = database.CreateClient();
             Db.CodeFirst.InitTables(typeof(Track), typeof(MediaAsset), typeof(Artist), typeof(Album), typeof(Genre),
                 typeof(TrackArtist), typeof(TrackGenre), typeof(UserLibraryItem), typeof(LibraryWorkflowReview),
                 typeof(LibraryImportBatch), typeof(LibraryImportItem), typeof(UserNotification));
@@ -249,6 +256,6 @@ public sealed class PrivateOriginalStorageTests
                 LeaseUntilUtc = DateTime.UtcNow.AddMinutes(5) };
             Db.Insertable(item).ExecuteCommand(); return (item, source);
         }
-        public void Dispose() { Db.Dispose(); Directory.Delete(Root, true); }
+        public void Dispose() { Db.Dispose(); database.Dispose(); Directory.Delete(Root, true); }
     }
 }

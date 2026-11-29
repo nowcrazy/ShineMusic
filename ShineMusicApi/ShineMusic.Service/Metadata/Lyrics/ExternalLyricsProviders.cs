@@ -32,6 +32,9 @@ public interface IExternalLyricsProvider
     /// <summary>来源标识，写入 <see cref="LyricsMatch.Source"/>（lrclib / kugou）。</summary>
     string Source { get; }
 
+    /// <summary>是否提供独立中文译文；仅这些源会在已找到原文后继续查询。</summary>
+    bool SupportsTranslation => false;
+
     /// <summary>尝试为给定曲目匹配歌词；未命中返回 null。</summary>
     Task<LyricsMatch?> FetchAsync(LyricsQuery query, CancellationToken cancellationToken);
 }

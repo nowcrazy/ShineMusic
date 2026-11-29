@@ -2,6 +2,16 @@
 
 从仓库根目录执行（需要 .NET 10 SDK）：
 
+API 可以继续由 Visual Studio 或命令行运行；测试使用自己的内存 HTTP 宿主，不占用 API 的监听端口。直接从 VS 测试资源管理器或下面的命令启动测试即可。
+
+未设置数据库连接时，测试进程会按需自动创建一个独占的 `postgres:16-alpine` 临时容器，使用 Docker 随机分配的 localhost 端口、随机测试库和随机密码；正常退出时只清理自己拥有的容器。需要已启动的 Docker 和本地已有的 `postgres:16-alpine` 镜像；首次使用可先显式执行 `docker pull postgres:16-alpine`，测试本身不会下载镜像。
+
+也可以显式指定现有的专用测试数据库（库名以 `shinemusic_test` 开头）；此时不会启动 Docker。不要使用开发库。所有数据库 Fixture 都会为每个实例创建并清理独立 schema：
+
+```powershell
+$env:SHINEMUSIC_TEST_POSTGRES_CONNECTION = 'Host=127.0.0.1;Database=shinemusic_test_local;Username=<test-user>;Password=<test-password>'
+```
+
 ```powershell
 dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj --filter "Category=SourceDownloadAcceptance"
 ```
@@ -12,9 +22,20 @@ dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj --filter "Cat
 dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj
 ```
 
-全量回归中的 `RealDatabaseStartupTests` 会使用真实 PostgreSQL 和生产启动引导。运行前必须将 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 指向专用测试库，数据库名必须以 `shinemusic_test` 开头；不会回退到开发库或读取仓库 `.env`。例如在独立测试实例中创建 `shinemusic_test_local`，再在当前 PowerShell 设置该变量后运行。连接串包含测试凭据，应由本地环境或 CI 注入，不提交实际部署凭据。
+全量回归中的 `RealDatabaseStartupTests` 和 `SourceDownloadAcceptance` 验收筛选统一使用上述连接选择规则。显式 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 优先，连接目标须为专用测试数据库且数据库名以 `shinemusic_test` 开头；格式错误或指向开发库时直接报错，不会自动忽略错误配置，也不会读取仓库 `.env`。连接串包含测试凭据，应由本地环境或 CI 注入，不提交实际部署凭据。
 
-SQLite 和替身服务的 API 集成测试显式使用 `Testing` 环境，避免加载本地开发基础设施配置。CI 使用独立的 `shinemusic_test_ci` 数据库，并安装 FFmpeg；本地真实媒体测试的工具定位方式见下一节。
+数据库替身与 API 集成测试显式使用 `Testing` 环境，避免加载本地开发基础设施配置。真实启动测试也使用独立 schema 和临时媒体目录，并禁用后台任务，能够与其他测试进程并存。CI 可继续注入独立的 `shinemusic_test_ci` 数据库并安装 FFmpeg；本地真实媒体测试的工具定位方式见下一节。
+
+## API 接口与业务场景覆盖
+
+`ApiEndpointCoverageTests` 从 Controller 路由元数据枚举接口，并要求与 Swagger、运行时 EndpointDataSource 完全一致；当前基准为 166 个 HTTP 操作。每个操作都通过 TestServer 发请求，验证匿名/普通用户/管理员权限边界及返回状态是否符合 OpenAPI 响应定义。新增或改动路由导致清单数、Swagger 与运行时端点不一致时，清单测试会失败。
+
+```powershell
+./scripts/Test-Backend.ps1 -TestFilter 'FullyQualifiedName~ApiEndpointCoverageTests'
+./scripts/Test-Backend.ps1 -TestFilter 'FullyQualifiedName~ApiBusinessScenarioTests'
+```
+
+API 场景测试覆盖邀请注册与会话轮换、歌单和收藏读写/所有权隔离、点歌投票与撤回、通知读写隔离，以及使用确定性假解析器的歌单导入/排队。TestServer 使用每次运行专属的 `shinemusic_test_*` 数据库和独立 schema；RabbitMQ 消息、队列管理 HTTP 和歌单解析使用测试替身，文件根目录位于临时目录，不访问正式数据或在线音源。逐接口覆盖主要验证 HTTP 路由、授权、请求绑定和文档响应契约；跨接口业务规则由相应场景测试及已有专用集成/验收测试验证。
 
 真实媒体测试需要同时安装 `ffmpeg` 和 `ffprobe`。测试优先使用 `SHINEMUSIC_TEST_FFMPEG_BIN` 指定目录，其次使用仓库的 `ShineMusicApi/tools/ffmpeg/bin`，最后查找进程 `PATH`；不需要修改系统 `PATH`。Windows 工具来源及本地安装说明见 [tools/ffmpeg/README.md](../../tools/ffmpeg/README.md)。
 
@@ -40,7 +61,7 @@ dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj --filter 'Cat
 
 ## 隔离与验证边界
 
-- 下载测试使用独立临时目录、关闭连接池的 SQLite 文件、受控 HTTP 响应及记录消息的总线替身；结束时删除文件和数据库。不会读取开发数据库，不连接真实音源或 RabbitMQ。
+- 所有数据库 Fixture 使用专用 PostgreSQL 测试库中的独立临时 schema；相关用例也使用隔离临时文件、受控 HTTP 响应及记录消息的总线替身。Fixture 结束时删除 schema 和文件，不会读取开发数据库，也不连接真实音源或 RabbitMQ。
 - Registry、Orchestrator、HealthTracker、HealthMonitor、SearchAggregator、SourceDownloadJob、SourceDownloadService、SourceDownloadFallbackService、AudioValidator 和 QualityGate 使用生产实现。
 - 媒体端口注入可控探测结果；测试验证探测后的业务行为，不验证外部 ffprobe 可用性或音源的实时资源。容器与编码不符检测不能识别所有已转为合法 FLAC 的有损来源。
 - SHA-256 证明已下载字节与校验时文件一致；没有来自供应方的可信期望哈希时，不声称证明上游文件真实性。
@@ -66,4 +87,4 @@ powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -SkipBuild -PostgresP
 if ($LASTEXITCODE -ne 0) { $fail += "闸门⑪失败：后端隔离数据库全量测试未通过" }
 ```
 
-该脚本只为本次运行注入测试库连接，不会永久配置父终端；之后单独执行 `dotnet test` 时仍需显式提供 `SHINEMUSIC_TEST_POSTGRES_CONNECTION`。
+该脚本只为本次运行注入测试库连接，不会永久配置父终端；之后单独执行 `dotnet test` 或从 VS 启动测试时，会继续遵循“显式测试连接优先，否则自动临时容器”的规则。

@@ -29,7 +29,7 @@ public static class AdminAudit
         if (!Guid.TryParse(context.User.FindFirst("sub")?.Value, out var actorUserId))
             throw new InvalidOperationException("An authenticated administrator is required to create an audit entry.");
 
-        var (clientType, deviceInfo) = ClientInfo.Resolve(context);
+        var client = ClientInfo.ResolveDetails(context);
         db.Insertable(new AdminAuditEntry
         {
             ActorUserId = actorUserId,
@@ -41,8 +41,11 @@ public static class AdminAudit
             // 记录请求追踪 Id，便于把审计条目与链路日志关联排查。
             TraceId = context.TraceIdentifier,
             ClientIp = ClientInfo.ResolveIp(context),
-            ClientType = clientType,
-            DeviceInfo = deviceInfo,
+            PublicIpv4 = ShineMusic.Common.ClientIp.ResolvePublicIpv4(context),
+            LocalIpv4 = ShineMusic.Common.ClientIp.ResolveLocalIpv4(context),
+            ClientType = client.ClientType,
+            ClientPlatform = client.ClientPlatform,
+            DeviceInfo = client.DeviceInfo,
         }).ExecuteCommand();
     }
 }

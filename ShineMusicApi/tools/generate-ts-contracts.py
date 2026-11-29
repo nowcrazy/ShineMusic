@@ -71,6 +71,8 @@ PRIMITIVES = {
     "TimeSpan": "string",      # hh:mm:ss
     "Uri": "string",
     "object": "unknown",
+    "JsonElement": "unknown",
+    "System.Text.Json.JsonElement": "unknown",
 }
 
 HEADER = r'''/**
@@ -324,7 +326,7 @@ def main() -> int:
             ts_t = to_ts_type(csharp_type, alias, gname)
             # 记录找不到的类型引用（可能是 IResult/DbContext 等误捕，忽略即可）
             for ref in re.findall(r"\b[A-Z]\w+\b", csharp_type):
-                if ref not in PRIMITIVES and ref not in alias and ref not in ("IReadOnlyList", "IList", "List", "ICollection", "IEnumerable", "IReadOnlyDictionary", "IDictionary", "Dictionary"):
+                if ref not in PRIMITIVES and ref not in alias and ref not in ("IReadOnlyList", "IList", "List", "ICollection", "IEnumerable", "IReadOnlyDictionary", "IDictionary", "Dictionary", "System", "Text", "Json"):
                     unknown_refs.add(f"{name}.{prop}: {csharp_type}")
             doc = info["docs"].get(prop)
             if doc:

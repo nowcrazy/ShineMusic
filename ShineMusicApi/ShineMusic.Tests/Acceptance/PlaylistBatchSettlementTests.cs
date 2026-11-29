@@ -34,8 +34,8 @@ public sealed class PlaylistBatchSettlementTests
             PlaylistId = playlistId, Title = "pending " + order, ArtistsJson = "[]", SourcePlatform = "test",
             SortOrder = order, Status = status, DownloadTaskId = taskId,
             CreatedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
-            // Match the fractional precision normally round-tripped by the app. SQLite's
-            // bulk literal insert and DateTime parameter bind format whole seconds differently.
+            // Keep sub-second precision so parameterized updates compare against the same PostgreSQL timestamp value.
+            // This exercises exact snapshot fencing without relying on timestamp truncation.
             UpdatedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, 123, DateTimeKind.Utc)
         };
 
@@ -200,7 +200,7 @@ public sealed class PlaylistBatchSettlementTests
         fixture.Db.Aop.OnLogExecuting = (sql, _) =>
         {
             // Pending rows have already been read; change them before the import snapshot read,
-            // while no promotion write transaction has begun (SQLite starts an immediate transaction).
+            // while no promotion write transaction has begun; PostgreSQL can observe the concurrent edit before mutation.
             if (changed || !sql.TrimStart().StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
                 || !sql.Contains("library_import_items", StringComparison.OrdinalIgnoreCase)) return;
             changed = true;
@@ -224,7 +224,19 @@ public sealed class PlaylistBatchSettlementTests
         var playlist = Playlist(fixture);
         var first = SeedPublished(fixture, playlist.Id, 0, Guid.NewGuid());
         var second = SeedPublished(fixture, playlist.Id, 1, Guid.NewGuid());
-        fixture.Db.Ado.ExecuteCommand("CREATE TRIGGER fail_settlement_link BEFORE INSERT ON user_playlist_tracks BEGIN SELECT RAISE(ABORT, 'injected link failure'); END;");
+        fixture.Db.Ado.ExecuteCommand("""
+            CREATE OR REPLACE FUNCTION fail_settlement_link() RETURNS trigger
+            LANGUAGE plpgsql AS $function$
+            BEGIN
+                RAISE EXCEPTION 'injected link failure';
+            END;
+            $function$
+            """);
+        fixture.Db.Ado.ExecuteCommand("""
+            CREATE TRIGGER fail_settlement_link
+            BEFORE INSERT ON user_playlist_tracks
+            FOR EACH ROW EXECUTE FUNCTION fail_settlement_link()
+            """);
         await Assert.ThrowsAnyAsync<Exception>(() => Service(fixture).ResolvePendingAsync(playlist.Id, default));
         var remaining = fixture.Db.Queryable<UserPlaylistPendingTrack>().ToList();
         Assert.Equal(2, remaining.Count);

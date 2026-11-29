@@ -43,7 +43,7 @@ public sealed class SourceMetadataHandoffTests
     public void AllMissingFieldsManuallyCleared_DoNotTriggerExternalLookup()
     {
         var item = new LibraryImportItem();
-        foreach (var field in new[] { "cover", "album", "releaseDate", "releaseYear", "trackNumber", "discNumber", "originalGenres" })
+        foreach (var field in new[] { "cover", "regionCategory", "album", "releaseDate", "releaseYear", "trackNumber", "discNumber", "originalGenres" })
             MetadataMerge.Manual(item, field, null);
         Assert.False(ImportMetadataEnricher.NeedsEnrichment(item));
         Assert.True(ImportMetadataEnricher.NeedsEnrichment(new LibraryImportItem()));

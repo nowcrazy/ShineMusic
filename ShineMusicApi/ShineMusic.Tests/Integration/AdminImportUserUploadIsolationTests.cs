@@ -8,6 +8,7 @@ using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using SqlSugar;
+using ShineMusic.Tests.Infrastructure;
 using Xunit;
 
 namespace ShineMusic.Tests.Integration;
@@ -16,20 +17,16 @@ namespace ShineMusic.Tests.Integration;
 public sealed class AdminImportUserUploadIsolationTests : IDisposable
 {
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
-    private readonly SqlSugarClient db = new(new ConnectionConfig
-    {
-        ConnectionString = "Data Source=:memory:", DbType = DbType.Sqlite,
-        IsAutoCloseConnection = false, InitKeyType = InitKeyType.Attribute,
-        ConfigureExternalServices = new ConfigureExternalServices
-        {
-            EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-            EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-        }
-    });
+    private readonly PostgresTestDatabase database = new();
+    private readonly SqlSugarClient db;
     private readonly IOptions<SongRequestFulfillmentOptions> fulfillment = Options.Create(new SongRequestFulfillmentOptions());
     private readonly Guid actor = Guid.NewGuid();
 
-    public AdminImportUserUploadIsolationTests() => db.CodeFirst.InitTables<LibraryImportBatch, LibraryImportItem, Track>();
+    public AdminImportUserUploadIsolationTests()
+    {
+        db = database.CreateClient();
+        db.CodeFirst.InitTables<LibraryImportBatch, LibraryImportItem, Track>();
+    }
 
     [Fact]
     public async Task Lists_and_batch_details_use_item_origin_instead_of_batch_uploader()
@@ -143,5 +140,9 @@ public sealed class AdminImportUserUploadIsolationTests : IDisposable
     private static JsonElement Json(IResult response) => JsonSerializer.SerializeToElement(
         Assert.IsAssignableFrom<IValueHttpResult>(response).Value, WebJson);
     private static int? Status(IResult response) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode;
-    public void Dispose() => db.Dispose();
+    public void Dispose()
+    {
+        db.Dispose();
+        database.Dispose();
+    }
 }

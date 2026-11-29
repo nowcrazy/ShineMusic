@@ -445,8 +445,9 @@ public sealed class UserLibraryWorkflowService(
             Title = title[..Math.Min(300, title.Length)], OwnerUserId = owner,
             PublishedAt = published ? DateTimeOffset.UtcNow : null, DurationMs = item.DurationMs,
             TrackNumber = item.TrackNumber, DiscNumber = item.DiscNumber, ReleaseYear = item.ReleaseYear,
-            ReleaseDate = item.ReleaseDate, Isrc = item.Isrc, AlbumArtistsJson = item.AlbumArtistsJson,
-            OriginalGenresJson = item.OriginalGenresJson, MetadataAuditJson = item.MetadataAuditJson
+            ReleaseDate = item.ReleaseDate, RegionCategory = item.RegionCategory, Isrc = item.Isrc, AlbumArtistsJson = item.AlbumArtistsJson,
+            OriginalGenresJson = item.OriginalGenresJson, MetadataAuditJson = item.MetadataAuditJson,
+            ExtensionMetadataJson = item.ExtensionMetadataJson
         };
         await db.Insertable(track).ExecuteCommandAsync(ct);
         await CopyMetadataAsync(track, item, ct);
@@ -513,10 +514,8 @@ public sealed class UserLibraryWorkflowService(
             if (genre is null) { genre = new Genre { Name = name }; await db.Insertable(genre).ExecuteCommandAsync(ct); }
             await db.Insertable(new TrackGenre { TrackId = track.Id, GenreId = genre.Id }).ExecuteCommandAsync(ct);
         }
-        if (!string.IsNullOrWhiteSpace(item.Lyrics))
-            await db.Insertable(new Lyric { TrackId = track.Id, Content = item.Lyrics, IsDefault = true,
-                Format = item.Lyrics.Contains('[') ? LyricFormats.Lrc : LyricFormats.Plain,
-                Source = item.LyricsSource ?? LyricsSources.Manual, Confidence = item.LyricsConfidence }).ExecuteCommandAsync(ct);
+        foreach (var lyric in ImportLyrics.CreateRecords(item, track.Id))
+            await db.Insertable(lyric).ExecuteCommandAsync(ct);
         if (item.ArtworkStorageKey is not null && quarantine.TryResolve(item.ArtworkStorageKey, out var source) && File.Exists(source))
         {
             var key = $"artwork/{Guid.NewGuid():N}{Path.GetExtension(source)}";
@@ -544,7 +543,8 @@ public sealed class UserLibraryWorkflowService(
             BitsPerSample = asset.BitsPerSample, Channels = asset.Channels, CodecProfile = asset.CodecProfile,
             DurationMs = track.DurationMs, ArtistsJson = JsonSerializer.Serialize(artists), AlbumTitle = album?.Title,
             Isrc = track.Isrc, PublishedTrackId = track.Id, Status = LibraryImportItemStatuses.Published,
-            ReleaseYear = track.ReleaseYear, ReleaseDate = track.ReleaseDate, AlbumArtistsJson = track.AlbumArtistsJson
+            ReleaseYear = track.ReleaseYear, ReleaseDate = track.ReleaseDate, AlbumArtistsJson = track.AlbumArtistsJson,
+            ExtensionMetadataJson = track.ExtensionMetadataJson, RegionCategory = track.RegionCategory
         };
         await db.Insertable(item).ExecuteCommandAsync(ct);
         return item;

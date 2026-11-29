@@ -13,6 +13,10 @@
     "check:i18n": "node scripts/check-i18n-residual.mjs",
     "typecheck": "vue-tsc --noEmit",
     "test:session": "node scripts/test-session.mjs",
+    "test:client-public-ip": "node scripts/test-client-public-ip.mjs",
+    "test:client-local-ip": "node scripts/test-client-local-ip.mjs",
+    "test:lyrics": "node scripts/test-lyrics.mjs",
+    "test:import-lyrics": "node scripts/test-import-lyrics.mjs",
     "test:original-audio": "node scripts/test-original-audio.mjs",
     "test:music-notification": "node scripts/test-music-notification.mjs"
   },

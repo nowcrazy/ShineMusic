@@ -14,6 +14,7 @@
 import type { ApiPageResult } from '@/types/music'
 import { t } from '@/locale'
 import { getAccessToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
 import { API_PREFIX, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, http, resolveUrl, trackApiRequest } from './http'
 
 /** 导入源文件信息 */
@@ -39,10 +40,16 @@ export interface ImportMetadata {
   bitrateKbps: number | null
   artworkAvailable: boolean
   lyrics: string | null
+  translatedLyrics?: string | null
+  translationSource?: string | null
   /** 歌词来源：embedded / sidecar / lrclib / manual；无歌词时为 null */
   lyricsSource: string | null
   /** 歌词匹配置信度 0~1；外部源按相似度打分，其余为 1 */
   lyricsConfidence: number | null
+  /** 用户定义的可选扩展元数据。 */
+  extensionMetadata?: Record<string, unknown> | null
+  /** 曲目市场地区：华语 / 欧美 / 日韩 / 其他。 */
+  regionCategory?: string | null
 }
 
 /** 转码状态 */
@@ -81,6 +88,18 @@ export interface LibraryImportItem {
   songRequestId: string | null
   /** 与关联需求的匹配结果；未关联或元数据未解析时为 null */
   songRequestMatch: SongRequestMatch | null
+  /** 自动评分总分与六项分项；旧版本数据可能没有明细。 */
+  autoScore?: number | null
+  autoPublished?: boolean
+  scoreBreakdown?: {
+    total: number
+    title: { score: number; maxScore: number; reason: string }
+    lyrics: { score: number; maxScore: number; reason: string }
+    artists: { score: number; maxScore: number; reason: string }
+    album: { score: number; maxScore: number; reason: string }
+    duration: { score: number; maxScore: number; reason: string }
+    region: { score: number; maxScore: number; reason: string }
+  } | null
 }
 
 /** 导入批次 */
@@ -253,18 +272,21 @@ export function uploadLyricsFile(itemId: string, filePath: string): Promise<Libr
   )
 }
 
-/** 修正导入条目的元数据（albumTitle / lyrics 传 null 表示清空该字段） */
+/** 修正导入条目的元数据；歌词传空字符串清空，省略保持原值。 */
 export async function updateImportItem(
   itemId: string,
   update: {
     title?: string
     artists?: string[]
     albumTitle?: string | null
+    regionCategory?: string | null
     trackNumber?: number | null
     discNumber?: number | null
     releaseYear?: number | null
     genres?: string[]
     lyrics?: string | null
+    translatedLyrics?: string | null
+    extensionMetadata?: Record<string, unknown> | null
   },
 ): Promise<LibraryImportItem> {
   return http.patch<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, update)
@@ -364,7 +386,7 @@ export async function bulkReviewImportItems(payload: BulkReviewPayload): Promise
 /** 构造鉴权头（供 uni.uploadFile 使用） */
 function buildAuthHeader(): Record<string, string> {
   const token = getAccessToken()
-  return token ? { Authorization: `Bearer ${token}` } : {}
+  return { ...clientInfoHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) }
 }
 
 /** Same-origin authenticated multipart upload, aborted on server/account change. */

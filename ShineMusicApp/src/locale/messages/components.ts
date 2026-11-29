@@ -34,6 +34,10 @@ export const componentsMessages = {
       queue: '播放列表',
       addToPlaylist: '加歌单',
       queueTitle: '播放队列（{count}）',
+      translationShort: '译',
+      showTranslation: '显示中文翻译',
+      hideTranslation: '隐藏中文翻译',
+      translationUnsynced: '中文翻译（未同步部分请对照阅读）',
     },
     comments: {
       loginToComment: '登录后发表评论',
@@ -105,6 +109,10 @@ export const componentsMessages = {
       queue: 'Play Queue',
       addToPlaylist: 'Add to Playlist',
       queueTitle: 'Play Queue ({count})',
+      translationShort: '中',
+      showTranslation: 'Show Chinese translation',
+      hideTranslation: 'Hide Chinese translation',
+      translationUnsynced: 'Chinese translation (some lines are not synchronized)',
     },
     comments: {
       loginToComment: 'Sign in to comment',
@@ -176,6 +184,10 @@ export const componentsMessages = {
       queue: '再生キュー',
       addToPlaylist: 'プレイリストに追加',
       queueTitle: '再生キュー（{count}）',
+      translationShort: '訳',
+      showTranslation: '中国語訳を表示',
+      hideTranslation: '中国語訳を非表示',
+      translationUnsynced: '中国語訳（一部は再生位置と同期していません）',
     },
     comments: {
       loginToComment: 'ログインしてコメントする',

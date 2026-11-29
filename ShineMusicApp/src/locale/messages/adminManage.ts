@@ -20,6 +20,12 @@ export const adminManageMessages = {
     },
     catalogAdmin: {
       editTrackInfo: '编辑曲目信息',
+      coreMetadataHeading: '核心信息',
+      extensionsHeading: '扩展元数据',
+      extensionMetadata: '扩展元数据（JSON）',
+      extensionMetadataHint: '扩展字段以 JSON 对象保存；留空会清除自定义字段。',
+      extensionMetadataPlaceholder: '{\n  "mood": "calm"\n}',
+      extensionMetadataInvalid: '扩展元数据必须是有效的 JSON 对象',
     },
     collectionsAdmin: {
       pageTitle: '精选歌单',
@@ -47,6 +53,12 @@ export const adminManageMessages = {
     },
     catalogAdmin: {
       editTrackInfo: 'Edit track info',
+      coreMetadataHeading: 'Core information',
+      extensionsHeading: 'Extended metadata',
+      extensionMetadata: 'Extended metadata (JSON)',
+      extensionMetadataHint: 'Custom fields are stored as a JSON object. Leave empty to clear them.',
+      extensionMetadataPlaceholder: '{\n  "mood": "calm"\n}',
+      extensionMetadataInvalid: 'Extended metadata must be a valid JSON object',
     },
     collectionsAdmin: {
       pageTitle: 'Playlist Admin',
@@ -74,6 +86,12 @@ export const adminManageMessages = {
     },
     catalogAdmin: {
       editTrackInfo: '曲情報を編集',
+      coreMetadataHeading: '基本情報',
+      extensionsHeading: '拡張メタデータ',
+      extensionMetadata: '拡張メタデータ（JSON）',
+      extensionMetadataHint: '拡張項目は JSON オブジェクトで保存されます。空にすると消去されます。',
+      extensionMetadataPlaceholder: '{\n  "mood": "calm"\n}',
+      extensionMetadataInvalid: '拡張メタデータは有効な JSON オブジェクトにしてください',
     },
     collectionsAdmin: {
       pageTitle: 'プレイリスト管理',

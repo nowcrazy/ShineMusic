@@ -65,6 +65,8 @@ const { t } = useI18n()
 // 当前激活的 tab 与固定 tab 列表（tab 切换核心状态；tab 值为切换逻辑用的中文字面量，展示层走 i18n）
 const activeTab = ref('为你')
 const tabs = ['为你', '发现', '曲库', '我的'] as const
+// 首次访问才挂载；离开后保留组件和各自的滚动容器。
+const visitedTabs = ref<string[]>([tabs[0]])
 const TAB_LABEL_KEYS: Record<string, string> = {
   '为你': 'homePage.tabForYou',
   '发现': 'homePage.tabDiscover',
@@ -413,7 +415,6 @@ const greetingText = computed(() =>
     name: isAuthenticated.value ? currentUser.value?.displayName ?? t('homePage.friend') : t('homePage.friend'),
   }),
 )
-const isHome = computed(() => activeTab.value === tabs[0])
 const publicLibraryError = ref(false)
 
 /**
@@ -496,6 +497,8 @@ watch(query, (value) => runSearch(value))
  * @param tab 目标 tab 名称
  */
 function setTab(tab: string) {
+  if (activeTab.value === tab) return
+  if (!visitedTabs.value.includes(tab)) visitedTabs.value.push(tab)
   activeTab.value = tab
   if (tab === '我的') void loadLibrary()
   if (tab === '曲库') {
@@ -673,7 +676,8 @@ function coverOf(collection: ApiCollectionSummary) {
       <view class="sm-glow purple" style="width: 200px; height: 200px; bottom: 70px; left: -70px;"></view>
     </view>
 
-    <scroll-view class="page-scroll" scroll-y :show-scrollbar="false" @scrolltolower="onScrollLower">
+    <template v-for="tab in tabs" :key="tab">
+    <scroll-view v-if="visitedTabs.includes(tab)" v-show="activeTab === tab" class="page-scroll" scroll-y :show-scrollbar="false" @scrolltolower="activeTab === tab && onScrollLower()">
       <!-- 顶部品牌栏：Logo + 消息铃铛（未读角标）+ 头像（点击滑出个人抽屉） -->
       <view class="topbar">
         <view class="brand-lockup">
@@ -688,11 +692,11 @@ function coverOf(collection: ApiCollectionSummary) {
         </view>
       </view>
 
-      <view v-if="activeTab !== tabs[3]" class="page-heading">
-        <text class="eyebrow">{{ $t(isHome ? 'homePage.recommendEyebrow' : activeTab === '发现' ? 'homePage.discoverEyebrow' : 'homePage.libraryEyebrow') }}</text>
-        <text class="greeting">{{ $t(isHome ? 'homePage.recommendHeading' : activeTab === '发现' ? 'homePage.discoverHeading' : 'homePage.publicLibraryTitle') }}</text>
+      <view v-if="tab !== tabs[3]" class="page-heading">
+        <text class="eyebrow">{{ $t(tab === tabs[0] ? 'homePage.recommendEyebrow' : tab === tabs[1] ? 'homePage.discoverEyebrow' : 'homePage.libraryEyebrow') }}</text>
+        <text class="greeting">{{ $t(tab === tabs[0] ? 'homePage.recommendHeading' : tab === tabs[1] ? 'homePage.discoverHeading' : 'homePage.publicLibraryTitle') }}</text>
       </view>
-      <view v-if="isHome" class="recommend-content">
+      <view v-if="tab === tabs[0]" class="recommend-content">
         <view v-if="homeLoading && !displayCollections.length" class="inline-error" role="status">{{ $t('homePage.loading') }}</view>
         <button v-else-if="loadError" class="state-retry" @tap="retryHome">{{ $t('app.error') }} · {{ $t('app.retry') }}</button>
         <view v-else-if="!displayCollections.length" class="recommend-empty">{{ $t('homePage.collectionsEmpty') }}</view>
@@ -713,10 +717,10 @@ function coverOf(collection: ApiCollectionSummary) {
         </view>
         <view v-else class="inline-error">{{ $t('homePage.moreCollectionsEmpty') }}</view>
       </view>
-      <ChartBrowser v-else-if="activeTab === '发现'" />
+      <ChartBrowser v-else-if="tab === tabs[1]" />
 
       <!-- 曲库：匿名态为公开曲库（可听歌），登录后为我的上传/引用曲目（含私有与公开） -->
-      <template v-else-if="activeTab === '曲库'">
+      <template v-else-if="tab === '曲库'">
         <view class="library-wrap">
           <view class="library-segments">
             <button :class="{ selected: libraryScope === 'public' }" :aria-pressed="libraryScope === 'public'" @tap="selectLibraryScope('public')">{{ $t('homePage.publicTab') }}</button>
@@ -928,6 +932,7 @@ function coverOf(collection: ApiCollectionSummary) {
 
       <view class="bottom-spacer" :class="{ 'has-player': playerState.currentTrack }"></view>
     </scroll-view>
+    </template>
 
     <!-- 全局迷你播放器（有当前曲目时内部自行显示） -->
     <PlayerBar :with-tabbar="true" />

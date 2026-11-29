@@ -15,8 +15,36 @@ powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -SkipBuild -PostgresP
 if ($LASTEXITCODE -ne 0) { $fail += 'Backend test gate failed.' }
 ```
 
-The port must be free. The script configures its test database only for its own
-run; a later bare `dotnet test` still requires an explicit test connection.
+Omit `-PostgresPort` to let Docker allocate a free localhost port automatically.
+If an explicit port is supplied, that port must be free.
+
+Tests can also run directly, independently of the normal API process:
+
+```powershell
+dotnet test ./ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj
+# Or run the backend solution's tests:
+dotnet test ./ShineMusicApi/ShineMusic.slnx
+```
+
+Use `-TestFilter` to run one test class or scenario set while keeping the same isolated database and cleanup behavior:
+
+```powershell
+./scripts/Test-Backend.ps1 -TestFilter 'FullyQualifiedName~ApiEndpointCoverageTests'
+./scripts/Test-Backend.ps1 -TestFilter 'FullyQualifiedName~ApiBusinessScenarioTests'
+```
+
+Visual Studio Test Explorer uses the same setup. Start the API with F5/Ctrl+F5
+or `dotnet run`, and run tests separately. Test builds compile a separate copy
+of the application dependency graph; they do not overwrite the API's normal
+Debug/Release assemblies. A manually requested normal solution build is still
+an application rebuild, so use the test commands when the API is running.
+
+An explicit `SHINEMUSIC_TEST_POSTGRES_CONNECTION` always takes priority and
+must target a dedicated `shinemusic_test*` database. If it is absent, database
+tests lazily create their own PostgreSQL container, with a random database name,
+password, and free localhost port, and remove that container on normal test-host
+exit. They never fall back to the development database or require the API to be
+started or stopped. Filtered tests that do not use PostgreSQL do not start Docker.
 
 The script requires a running Docker daemon, a local `postgres:16-alpine` image,
 the .NET SDK, and both FFmpeg tools. It does not pull container images. On Windows
@@ -28,14 +56,17 @@ CLI path can be supplied when discovery is unavailable:
 ./scripts/Test-Backend.ps1 -DockerPath 'C:/path/to/docker.exe' -FfmpegBin 'C:/path/to/ffmpeg/bin'
 ```
 
-Each run creates a uniquely named PostgreSQL container and a dedicated
-`shinemusic_test_...` database, bound only to `127.0.0.1:45439`. Use `-PostgresPort`
-if that port is occupied. The generated database password is passed through
+Each script run creates a uniquely named PostgreSQL container and a dedicated
+`shinemusic_test_...` database, bound only to `127.0.0.1` on an automatically
+allocated port. Use `-PostgresPort` only when a fixed port is needed.
+The generated database password is passed through
 process environment variables and is not printed or placed in CLI arguments.
 Existing process values are restored when the script exits.
 
-The default run builds the backend Release solution and executes all backend
-tests. Use `-SkipBuild` only when a matching Release build is already available.
+The default run builds the isolated Release test project and its application
+dependencies, then executes all backend tests. It does not build the normal API
+or Worker outputs. Use `-SkipBuild` only when a matching Release test build is
+already available.
 A uniquely named `backend-isolation-...trx` report is written under
 `ShineMusicApi/.artifacts/test-results`; `-ResultsDirectory` can select another
 directory, with relative paths resolved from the repository root.
@@ -46,7 +77,8 @@ Each test has a 120-second hang timeout. Use `-TestHangTimeoutSeconds` (30 to
 host and fails the run with a diagnostic test sequence; it does not create a
 memory dump. This prevents a broken synchronization test from waiting forever.
 
-If another local test process holds the usual output DLLs, set the .NET SDK
+API and test output directories are isolated automatically in both Debug and
+Release. If another local *test* process holds the same test output DLLs, set the .NET SDK
 `ArtifactsPath` environment variable to an absolute, separate build directory
 for this process before invoking the script. Both build and test use that
 directory. Do not use `-SkipBuild` unless that directory already contains the

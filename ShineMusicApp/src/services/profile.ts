@@ -13,6 +13,7 @@
  * 用户资料（loadCurrentUser）以刷新全局状态（抽屉头像、资料页头像同步更新）。
  */
 import { getAccessToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
 import { API_PREFIX, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, http, refreshAccessToken, resolveUrl, trackApiRequest } from './http'
 import { t } from '@/locale'
 import type { ApiMe } from '@/types/music'
@@ -47,7 +48,7 @@ export async function uploadAvatar(filePath: string): Promise<{ avatarUrl: strin
     const send = () => {
       const form = new FormData()
       form.append('avatar', blob, 'avatar.jpg')
-      const headers: Record<string, string> = {}
+      const headers: Record<string, string> = clientInfoHeaders()
       const token = getAccessToken()
       if (token) headers.Authorization = `Bearer ${token}`
       assertApiRequestOrigin(context, target)
@@ -87,7 +88,7 @@ export async function uploadAvatar(filePath: string): Promise<{ avatarUrl: strin
         fn(value)
       }
       const token = getAccessToken()
-      const header: Record<string, string> = {}
+      const header: Record<string, string> = clientInfoHeaders()
       if (token) header.Authorization = `Bearer ${token}`
       const target = resolveUrl(`${API_PREFIX}/me/avatar`)
       assertApiRequestOrigin(context, target)

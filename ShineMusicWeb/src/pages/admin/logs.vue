@@ -20,6 +20,7 @@ import {
 import { describeError } from '@/services/errors'
 import { formatDateTime } from '@/utils/format'
 import { describeIp } from '@/utils/ip'
+import { clientPlatformLabel } from '@/utils/client-platform'
 
 const activeTab = ref<'login' | 'operation'>('login')
 
@@ -100,6 +101,10 @@ function clientTag(clientType: string | null) {
   const label = ClientTypeLabel[clientType ?? 'unknown'] ?? clientType ?? '未知'
   const type = clientType === 'app' ? 'success' : clientType === 'web-admin' ? 'primary' : 'info'
   return { label, type }
+}
+
+function ipSortValue(row: LoginAuditItem | OperationAuditItem): string {
+  return row.publicIpv4 || row.ip || ''
 }
 
 /** GUID 文本：详情里的裸 Id 不再重复展示，由「对象」列呈现可读名称。 */
@@ -206,7 +211,10 @@ onMounted(loadLogin)
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="客户端" prop="clientType" sortable width="110">
+            <el-table-column label="平台" prop="clientPlatform" sortable width="100">
+              <template #default="{ row }">{{ clientPlatformLabel(row) }}</template>
+            </el-table-column>
+            <el-table-column label="入口" prop="clientType" sortable width="110">
               <template #default="{ row }">
                 <el-tag size="small" :type="clientTag(row.clientType).type" effect="plain">
                   {{ clientTag(row.clientType).label }}
@@ -216,22 +224,33 @@ onMounted(loadLogin)
             <el-table-column label="设备" prop="deviceInfo" sortable min-width="180" show-overflow-tooltip>
               <template #default="{ row }">{{ row.deviceInfo || '—' }}</template>
             </el-table-column>
-            <el-table-column label="访问 IP" prop="ip" sortable min-width="220">
+            <el-table-column label="访问 IP" prop="ip" sortable :sort-by="ipSortValue" min-width="220">
               <template #header>
-                <el-tooltip content="本次访问实际出口；经代理访问显示代理出口，分流直连显示直连 IP。" placement="top">
+                <el-tooltip content="优先显示公网 IPv4；检测不可用时显示请求来源地址。悬停查看来源。" placement="top">
                   <span class="ip-column-label">访问 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
-                <template v-if="describeIp(row.ip).kind === 'public'">
-                  <span class="mono ip-public" :title="describeIp(row.ip).full">{{ describeIp(row.ip).display }}</span>
+                <template v-if="describeIp(row.ip, row.publicIpv4).kind === 'public'">
+                  <span class="mono ip-public" :title="describeIp(row.ip, row.publicIpv4).full">{{ describeIp(row.ip, row.publicIpv4).display }}</span>
                 </template>
-                <template v-else-if="describeIp(row.ip).kind !== 'unknown'">
-                  <span class="ip-private" :title="describeIp(row.ip).full">
-                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip).label }}</el-tag>
-                    <span v-if="describeIp(row.ip).value" class="mono ip-value">{{ describeIp(row.ip).value }}</span>
+                <template v-else-if="describeIp(row.ip, row.publicIpv4).kind !== 'unknown'">
+                  <span class="ip-private" :title="describeIp(row.ip, row.publicIpv4).full">
+                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip, row.publicIpv4).label }}</el-tag>
+                    <span v-if="describeIp(row.ip, row.publicIpv4).value" class="mono ip-value">{{ describeIp(row.ip, row.publicIpv4).value }}</span>
                   </span>
                 </template>
+                <span v-else class="text-faint">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="局域网 IP" prop="localIpv4" sortable min-width="150">
+              <template #header>
+                <el-tooltip content="设备可提供时记录局域网 IPv4；浏览器限制或未获取时显示 —。" placement="top">
+                  <span class="ip-column-label">局域网 IP</span>
+                </el-tooltip>
+              </template>
+              <template #default="{ row }">
+                <span v-if="row.localIpv4" class="mono ip-public">{{ row.localIpv4 }}</span>
                 <span v-else class="text-faint">—</span>
               </template>
             </el-table-column>
@@ -324,29 +343,46 @@ onMounted(loadLogin)
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="客户端" prop="clientType" sortable width="110">
+            <el-table-column label="平台" prop="clientPlatform" sortable width="100">
+              <template #default="{ row }">{{ clientPlatformLabel(row, isSystemActor(row)) }}</template>
+            </el-table-column>
+            <el-table-column label="入口" prop="clientType" sortable width="110">
               <template #default="{ row }">
                 <el-tag size="small" :type="clientTag(row.clientType).type" effect="plain">
                   {{ clientTag(row.clientType).label }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="访问 IP" prop="ip" sortable min-width="240">
+            <el-table-column label="设备" prop="deviceInfo" sortable min-width="200" show-overflow-tooltip>
+              <template #default="{ row }">{{ isSystemActor(row) ? '系统任务' : row.deviceInfo || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="访问 IP" prop="ip" sortable :sort-by="ipSortValue" min-width="240">
               <template #header>
-                <el-tooltip content="本次访问实际出口；经代理访问显示代理出口，分流直连显示直连 IP。" placement="top">
+                <el-tooltip content="优先显示公网 IPv4；检测不可用时显示请求来源地址。悬停查看来源。" placement="top">
                   <span class="ip-column-label">访问 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
-                <template v-if="describeIp(row.ip).kind === 'public'">
-                  <span class="mono ip-public" :title="describeIp(row.ip).full">{{ describeIp(row.ip).display }}</span>
+                <template v-if="describeIp(row.ip, row.publicIpv4).kind === 'public'">
+                  <span class="mono ip-public" :title="describeIp(row.ip, row.publicIpv4).full">{{ describeIp(row.ip, row.publicIpv4).display }}</span>
                 </template>
-                <template v-else-if="describeIp(row.ip).kind !== 'unknown'">
-                  <span class="ip-private" :title="describeIp(row.ip).full">
-                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip).label }}</el-tag>
-                    <span v-if="describeIp(row.ip).value" class="mono ip-value">{{ describeIp(row.ip).value }}</span>
+                <template v-else-if="describeIp(row.ip, row.publicIpv4).kind !== 'unknown'">
+                  <span class="ip-private" :title="describeIp(row.ip, row.publicIpv4).full">
+                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip, row.publicIpv4).label }}</el-tag>
+                    <span v-if="describeIp(row.ip, row.publicIpv4).value" class="mono ip-value">{{ describeIp(row.ip, row.publicIpv4).value }}</span>
                   </span>
                 </template>
+                <span v-else class="text-faint">—</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="局域网 IP" prop="localIpv4" sortable min-width="150">
+              <template #header>
+                <el-tooltip content="设备可提供时记录局域网 IPv4；浏览器限制或未获取时显示 —。" placement="top">
+                  <span class="ip-column-label">局域网 IP</span>
+                </el-tooltip>
+              </template>
+              <template #default="{ row }">
+                <span v-if="row.localIpv4" class="mono ip-public">{{ row.localIpv4 }}</span>
                 <span v-else class="text-faint">—</span>
               </template>
             </el-table-column>

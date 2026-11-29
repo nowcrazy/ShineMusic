@@ -1,4 +1,10 @@
 {
+  "constants/region-category.ts": [
+    "华语",
+    "其他",
+    "日韩",
+    "欧美"
+  ],
   "pages/home/index.vue": [
     "Billboard 热歌精选",
     "activeTab === '为你'",

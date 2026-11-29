@@ -3,27 +3,19 @@ using Microsoft.AspNetCore.Http;
 using ShineMusic.Api.Controllers;
 using ShineMusic.Model.Entities;
 using SqlSugar;
+using ShineMusic.Tests.Infrastructure;
 using Xunit;
 
 namespace ShineMusic.Tests.Integration;
 
 public sealed class ChartsTests : IDisposable
 {
-    private readonly SqlSugarClient db = new(new ConnectionConfig
-    {
-        ConnectionString = "Data Source=:memory:",
-        DbType = DbType.Sqlite,
-        IsAutoCloseConnection = false,
-        InitKeyType = InitKeyType.Attribute,
-        ConfigureExternalServices = new ConfigureExternalServices
-        {
-            EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-            EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-        }
-    });
+    private readonly PostgresTestDatabase database = new();
+    private readonly SqlSugarClient db;
 
     public ChartsTests()
     {
+        db = database.CreateClient();
         db.CodeFirst.InitTables(typeof(Track), typeof(ListeningEvent), typeof(Favorite),
             typeof(TrackArtist), typeof(TrackGenre), typeof(Genre), typeof(MediaAsset));
     }
@@ -151,5 +143,9 @@ public sealed class ChartsTests : IDisposable
             item => item.GetProperty("tracks").EnumerateArray().Select(track => track.GetProperty("id").GetGuid()).ToArray());
     }
 
-    public void Dispose() => db.Dispose();
+    public void Dispose()
+    {
+        db.Dispose();
+        database.Dispose();
+    }
 }

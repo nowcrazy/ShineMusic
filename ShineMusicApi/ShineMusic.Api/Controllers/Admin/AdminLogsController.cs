@@ -38,8 +38,14 @@ public sealed class AdminLogsController : ControllerBase
         if (!string.IsNullOrWhiteSpace(query))
         {
             var kw = query.Trim();
+            var platformKeyword = kw.ToLowerInvariant();
             queryable = queryable.Where(e =>
-                e.Login.Contains(kw) || e.ClientIp.Contains(kw) || (e.DeviceInfo != null && e.DeviceInfo.Contains(kw)));
+                e.Login.Contains(kw) || e.ClientIp.Contains(kw) ||
+                (e.PublicIpv4 != null && e.PublicIpv4.Contains(kw)) ||
+                (e.LocalIpv4 != null && e.LocalIpv4.Contains(kw)) ||
+                (e.DeviceInfo != null && e.DeviceInfo.Contains(kw)) ||
+                (e.ClientType != null && e.ClientType.Contains(platformKeyword)) ||
+                (e.ClientPlatform != null && e.ClientPlatform.Contains(platformKeyword)));
         }
 
         var total = await queryable.CountAsync();
@@ -50,7 +56,8 @@ public sealed class AdminLogsController : ControllerBase
             .ToListAsync();
 
         var items = rows
-            .Select(e => new LoginAuditItem(e.Id, e.Login, e.UserId, e.Result, e.Reason, e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc))
+            .Select(e => new LoginAuditItem(e.Id, e.Login, e.UserId, e.Result, e.Reason,
+                e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4))
             .ToList();
         return Results.Ok(new PageResult<LoginAuditItem>(items, page, pageSize, total));
     }
@@ -77,10 +84,16 @@ public sealed class AdminLogsController : ControllerBase
         if (!string.IsNullOrWhiteSpace(query))
         {
             var kw = query.Trim();
+            var platformKeyword = kw.ToLowerInvariant();
             queryable = queryable.Where(e =>
                 e.Action.Contains(kw) || e.ResourceType.Contains(kw) || e.ResourceId.Contains(kw) ||
                 (e.DetailsJson != null && e.DetailsJson.Contains(kw)) ||
-                (e.ClientIp != null && e.ClientIp.Contains(kw)));
+                (e.ClientIp != null && e.ClientIp.Contains(kw)) ||
+                (e.PublicIpv4 != null && e.PublicIpv4.Contains(kw)) ||
+                (e.LocalIpv4 != null && e.LocalIpv4.Contains(kw)) ||
+                (e.DeviceInfo != null && e.DeviceInfo.Contains(kw)) ||
+                (e.ClientType != null && e.ClientType.Contains(platformKeyword)) ||
+                (e.ClientPlatform != null && e.ClientPlatform.Contains(platformKeyword)));
         }
         // 动作前缀过滤：track → track.published / track.auto_published / track.updated…
         if (!string.IsNullOrWhiteSpace(action))
@@ -120,7 +133,7 @@ public sealed class AdminLogsController : ControllerBase
             .Select(e => new OperationAuditItem(
                 e.Id, e.ActorUserId, actorMap.GetValueOrDefault(e.ActorUserId),
                 e.Action, e.ResourceType, e.ResourceId, resourceNames.GetValueOrDefault(ResourceKey(e)),
-                e.DetailsJson, e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc))
+                e.DetailsJson, e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4))
             .ToList();
         return Results.Ok(new PageResult<OperationAuditItem>(items, page, pageSize, total));
     }

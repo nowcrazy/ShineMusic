@@ -32,20 +32,19 @@ public sealed class OperationLoggingMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
+        // 生产管道由外层上下文中间件覆盖异常处理；这里的嵌套作用域也兼容独立使用。
+        using var requestContext = CorrelationContext.BeginRequest(context);
         var stopwatch = Stopwatch.StartNew();
         var method = context.Request.Method;
         var path = BuildLogPath(context.Request);
         var clientIp = ShineMusic.Common.ClientIp.Resolve(context);
-        var userAgent = context.Request.Headers.UserAgent.ToString();
+        var client = ClientMetadata.Resolve(context);
+        var userAgent = CorrelationContext.SanitizeValue(context.Request.Headers.UserAgent.ToString(), 512);
 
         // 请求进入时的调试快照：排查“请求到底有没有到后端/到了哪个地址”时先看这一行。
-        _debugLogger.LogDebug("Request start | {Method} {Path} | Ip={Ip} | Ua={Ua}",
-            method, path, clientIp, string.IsNullOrEmpty(userAgent) ? "-" : userAgent);
-
-        // 把本次请求的 TraceId 注入关联上下文：其后的 SQL、异常、外部调用日志都会带上它，
-        // 出问题顺着 TraceId 即可贯穿整条链路。请求结束还原，避免串号。
-        var previousTraceId = CorrelationContext.CurrentTraceId;
-        CorrelationContext.CurrentTraceId = context.TraceIdentifier;
+        _debugLogger.LogDebug(
+            "Request start | {Method} {Path} | Ip={Ip} | ClientType={ClientType} | ClientPlatform={ClientPlatform} | DeviceInfo={DeviceInfo} | Ua={Ua}",
+            method, path, clientIp, client.ClientType, client.ClientPlatform, client.DeviceInfo, userAgent);
         // 异常可能穿透本中间件、直到更外层的全局异常处理中间件才被写成 500；
         // 那时 finally 里的 Response.StatusCode 仍是默认 200，需按「有异常冒泡」记为 5xx。
         Exception? unhandled = null;
@@ -72,13 +71,10 @@ public sealed class OperationLoggingMiddleware
             var level = status >= 500 ? LogLevel.Error
                       : status >= 400 ? LogLevel.Warning
                       : LogLevel.Information;
-            // 写操作日志前把关联标识设回本次请求，使 operations 日志也带上统一的 [trace:] 前缀，
-            // 与 data/app 日志保持一致，便于顺着 TraceId 把整条链路串起来；写完再还原为先前值。
-            CorrelationContext.CurrentTraceId = context.TraceIdentifier;
             _logger.Log(level,
-                "Operation | {Method} {Path} | User={User} | Ip={Ip} | Status={Status} | {ElapsedMs}ms",
-                method, path, userId, clientIp, status, stopwatch.ElapsedMilliseconds);
-            CorrelationContext.CurrentTraceId = previousTraceId;
+                "Operation | {Method} {Path} | User={User} | Ip={Ip} | ClientType={ClientType} | ClientPlatform={ClientPlatform} | DeviceInfo={DeviceInfo} | Status={Status} | {ElapsedMs}ms",
+                method, path, userId, clientIp, client.ClientType, client.ClientPlatform, client.DeviceInfo,
+                status, stopwatch.ElapsedMilliseconds);
         }
     }
 

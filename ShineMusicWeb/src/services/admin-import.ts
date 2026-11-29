@@ -45,6 +45,8 @@ export interface ImportMetadata {
   bitrateKbps: number | null
   artworkAvailable: boolean
   lyrics: string | null
+  translatedLyrics?: string | null
+  translationSource?: string | null
   /** 歌词来源：embedded / sidecar / lrclib / manual；无歌词时为 null */
   lyricsSource: string | null
   /** 歌词匹配置信度 0~1；外部源按相似度打分，其余为 1 */
@@ -53,6 +55,10 @@ export interface ImportMetadata {
   isrc?: string | null
   albumArtists?: string[] | null
   originalGenres?: string[] | null
+  /** 用户定义的可选扩展元数据。 */
+  extensionMetadata?: Record<string, unknown> | null
+  /** 曲目市场地区：华语 / 欧美 / 日韩 / 其他。 */
+  regionCategory?: string | null
   fieldAudit?: { field: string; source: string; sourceId: string | null; observedAtUtc: string; manualLocked: boolean; candidateJson?: string | null; candidateSource?: string | null; reason?: string | null }[] | null
 }
 
@@ -322,22 +328,25 @@ export function uploadLyricsFile(itemId: string, filePath: string): Promise<Libr
   })
 }
 
-/** 修正导入条目的元数据（albumTitle / lyrics 传 null 表示清空该字段） */
+/** 修正导入条目的元数据；歌词传空字符串清空，省略保持原值。 */
 export async function updateImportItem(
   itemId: string,
   update: {
     title?: string
     artists?: string[]
     albumTitle?: string | null
+    regionCategory?: string | null
     trackNumber?: number | null
     discNumber?: number | null
     releaseYear?: number | null
     genres?: string[]
     lyrics?: string | null
+    translatedLyrics?: string | null
     releaseDate?: string
     isrc?: string
     albumArtists?: string[]
     originalGenres?: string[]
+    extensionMetadata?: Record<string, unknown>
   },
 ): Promise<LibraryImportItem> {
   return http.patch<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, update)

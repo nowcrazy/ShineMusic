@@ -1,6 +1,6 @@
 // LyricsResolver.cs
 // 歌词自动补全服务：在导入流水线解析完元数据后，按「内嵌标签 → 旁挂 .lrc → 外部歌词源链」三层依次尝试，
-// 命中即返回，并把来源与置信度一并带出，供审核界面判断是否需要人工核对。
+// 保留优先级最高的原文，并继续尝试支持中文译文的平台；译文不可用时仍返回原文。
 //
 // 设计要点：
 //   1. 任何一层失败都只返回 null，绝不向上抛异常——歌词是可选内容，不能阻断导入与播放；
@@ -50,7 +50,15 @@ public sealed record LyricsDiagnostic(string Source, string? CandidateId, string
 /// <param name="Source">来源标识，取值见 <see cref="LyricsSources"/>。</param>
 /// <param name="Confidence">Legacy ranking score (0~1), not a probability of correctness.</param>
 /// <param name="ProviderId">外部源记录 ID（如 LRCLIB 的 id / 酷狗歌词 id），非外部来源为 null。</param>
-public sealed record LyricsMatch(string Content, string Source, double Confidence, string? ProviderId);
+public sealed record LyricsMatch(string Content, string Source, double Confidence, string? ProviderId)
+{
+    /// <summary>经原文与时间轴校验的中文译文；平台未提供或无法安全配对时为空。</summary>
+    public string? TranslatedContent { get; init; }
+    /// <summary>中文译文的来源；与原文来源分别保留。</summary>
+    public string? TranslationSource { get; init; }
+    /// <summary>中文译文对应的平台记录 ID。</summary>
+    public string? TranslationProviderId { get; init; }
+}
 
 /// <summary>
 /// 歌词解析器：为导入条目自动补全歌词。
@@ -58,7 +66,7 @@ public sealed record LyricsMatch(string Content, string Source, double Confidenc
 public interface ILyricsResolver
 {
     /// <summary>
-    /// 依次尝试内嵌标签、旁挂歌词文件与外部歌词源链，返回首个命中结果。
+    /// 依次选择内嵌标签、旁挂歌词或外部原文，并尝试从支持译文的平台补齐中文。
     /// </summary>
     /// <param name="query">匹配输入。</param>
     /// <param name="cancellationToken">取消令牌。</param>
@@ -86,23 +94,21 @@ public sealed class LyricsResolver(
     public async Task<LyricsMatch?> ResolveAsync(LyricsQuery query, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        // 第 1 层：音频内嵌歌词，可信度最高，直接采用。
+        // 原文优先级不变；已有原文后仅继续查询支持中文译文的平台。
         var embedded = LyricsContent.Normalize(query.EmbeddedLyrics);
-        if (embedded is not null)
-            return new LyricsMatch(embedded, LyricsSources.Embedded, 1.0, null);
-
-        // 第 2 层：与音频同名的旁挂歌词文件（隔离区中为 {itemId}.lrc / {itemId}.txt）。
-        var sidecar = TryReadSidecar(query.SourcePath);
-        if (sidecar is not null)
-            return new LyricsMatch(sidecar, LyricsSources.Sidecar, 1.0, null);
+        var sidecar = embedded is null ? TryReadSidecar(query.SourcePath) : null;
+        LyricsMatch? original = embedded is not null ? new(embedded, LyricsSources.Embedded, 1.0, null)
+            : sidecar is not null ? new(sidecar, LyricsSources.Sidecar, 1.0, null) : null;
 
         // 第 3 层：外部歌词源链。开关关闭或缺少标题时直接放弃，交由人工补充。
         if (!_options.AutoFetchEnabled || (string.IsNullOrWhiteSpace(query.Title) && !NeteaseLyricsProvider.CanFetch(query)))
-            return null;
+            return original;
 
         // 按配置顺序逐源兜底；单源失败/超时只降级，不影响后续源与导入流程。
         foreach (var provider in OrderProviders(query))
         {
+            if (original is not null && !provider.SupportsTranslation)
+                continue;
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -111,8 +117,22 @@ public sealed class LyricsResolver(
                 var match = await provider.FetchAsync(query, timeout.Token);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (match is not null && LyricsValidation.ValidateContent(query, provider.Source, match.ProviderId, match.Content))
-                    return match;
-                if (query.Diagnostics.Count == diagnosticCount)
+                {
+                    original ??= match with { TranslatedContent = null, TranslationSource = null, TranslationProviderId = null };
+                    if (match.TranslatedContent is not null)
+                    {
+                        var translated = LyricsTranslation.Pair(query, original.Content, match.Content, match.TranslatedContent,
+                            match.TranslationSource ?? match.Source, match.TranslationProviderId ?? match.ProviderId);
+                        if (translated is not null)
+                            return original with
+                            {
+                                TranslatedContent = translated,
+                                TranslationSource = match.TranslationSource ?? match.Source,
+                                TranslationProviderId = match.TranslationProviderId ?? match.ProviderId
+                            };
+                    }
+                }
+                else if (query.Diagnostics.Count == diagnosticCount)
                     query.Diagnostics.Add(new(provider.Source, null, "no_results"));
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -132,7 +152,7 @@ public sealed class LyricsResolver(
                 logger.LogWarning(exception, "Lyrics provider {Source} failed for {Title}.", provider.Source, query.Title);
             }
         }
-        return null;
+        return original;
     }
 
     /// <summary>按 ExternalSources 配置顺序排列已注册提供者；未配置时按注册顺序全量启用。</summary>

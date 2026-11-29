@@ -186,7 +186,7 @@ public sealed class UnmatchedTrackPaginationTests(ITestOutputHelper output)
     [Theory]
     [InlineData(10_000)]
     [InlineData(100_000)]
-    public async Task Large_history_returns_a_bounded_database_page_and_reports_sqlite_observations(int total)
+    public async Task Large_history_returns_a_bounded_database_page_and_reports_postgresql_observations(int total)
     {
         using var f = Fixture();
         var playlists = Enumerable.Range(1, 4).Select(i => new UserPlaylist { Id = Id(200_000 + i), UserId = Id(999), Name = $"规模歌单{i}" }).ToArray();
@@ -250,7 +250,7 @@ public sealed class UnmatchedTrackPaginationTests(ITestOutputHelper output)
         Assert.InRange(returnedRows, pageSize, pageSize + nameRows + scalarQueries);
         durations.Sort();
         allocations.Sort();
-        output.WriteLine("SQLite observational sample only; this is not a PostgreSQL/network/concurrent-load benchmark.");
+        output.WriteLine("PostgreSQL observational sample only; this is not a network/concurrent-load benchmark.");
         output.WriteLine($"history={total:N0}; page=17; pageSize={pageSize}; samples={samples}; SELECT statements={statements.Length}; captured SELECT replay reader rows={returnedRows}; playlist lookup reader rows={nameRows}; scalar count result rows={scalarQueries}");
         output.WriteLine($"warm elapsed ms median={durations[samples / 2]:F3}, observed P95 of {samples}={durations[(int)Math.Ceiling(samples * 0.95) - 1]:F3}; process allocation delta bytes median={allocations[samples / 2]:N0}, max={allocations[^1]:N0}");
         output.WriteLine("Allocation uses process-wide GC.GetTotalAllocatedBytes across awaits; no absolute latency/allocation threshold or acceleration claim is asserted.");
@@ -261,7 +261,7 @@ public sealed class UnmatchedTrackPaginationTests(ITestOutputHelper output)
             && Regex.IsMatch(statement.Sql, @"\b(LIMIT|OFFSET|ROW_NUMBER)\b", RegexOptions.IgnoreCase)
             && !Regex.IsMatch(statement.Sql, @"\bCOUNT\s*\(", RegexOptions.IgnoreCase));
         foreach (var planRow in capture.ExplainQueryPlan(pageQuery))
-            output.WriteLine("SQLite EXPLAIN QUERY PLAN: " + planRow);
+            output.WriteLine("PostgreSQL EXPLAIN: " + planRow);
         Assert.Empty(f.Bus.Messages);
     }
 
@@ -314,7 +314,7 @@ public sealed class UnmatchedTrackPaginationTests(ITestOutputHelper output)
         public IReadOnlyList<string> ExplainQueryPlan(CapturedSelect statement)
         {
             var rows = new List<string>();
-            using var reader = _db.Ado.GetDataReader("EXPLAIN QUERY PLAN " + statement.Sql, statement.Parameters);
+            using var reader = _db.Ado.GetDataReader("EXPLAIN (FORMAT TEXT) " + statement.Sql, statement.Parameters);
             while (reader.Read())
                 rows.Add(string.Join(" | ", Enumerable.Range(0, reader.FieldCount)
                     .Select(index => Convert.ToString(reader.GetValue(index), CultureInfo.InvariantCulture))));

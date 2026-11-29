@@ -1,3 +1,4 @@
+using ShineMusic.Tests.Infrastructure;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ShineMusic.Model.Domain;
@@ -108,11 +109,13 @@ public sealed class AssetLifecycleTests
         f.Db.Insertable(item).ExecuteCommand();
         var service = new AssetReplacementService(f.Db, f.Paths, media, TimeSpan.FromHours(24));
         var track = new Track { Id = old.TrackId, Title = "test" };
-        f.Db.Ado.ExecuteCommand("CREATE TRIGGER reject_asset BEFORE INSERT ON media_assets BEGIN SELECT RAISE(ABORT, 'injected'); END;");
+        f.Db.Ado.ExecuteCommand("CREATE OR REPLACE FUNCTION reject_asset() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN RAISE EXCEPTION 'injected'; END; $function$");
+        f.Db.Ado.ExecuteCommand("CREATE TRIGGER reject_asset BEFORE INSERT ON media_assets FOR EACH ROW EXECUTE FUNCTION reject_asset()");
         Assert.False((await service.ReplaceAsync(track, item, source, default)).Succeeded);
         Assert.True(f.Db.Queryable<MediaAsset>().Single(a => a.Id == old.Id).IsPrimary);
         Assert.Null(item.PublishedTrackId);
-        f.Db.Ado.ExecuteCommand("DROP TRIGGER reject_asset;");
+        f.Db.Ado.ExecuteCommand("DROP TRIGGER reject_asset ON media_assets");
+        f.Db.Ado.ExecuteCommand("DROP FUNCTION reject_asset()");
         var result = await service.ReplaceAsync(track, item, source, default);
         Assert.True(result.Succeeded, result.Error?.Message);
         Assert.Equal(track.Id, result.TrackId);
@@ -168,7 +171,11 @@ public sealed class AssetLifecycleTests
             f.Paths, NullLogger<ImportPublishService>.Instance,
             new FfmpegMediaService(Options.Create(new FfmpegOptions()), NullLogger<FfmpegMediaService>.Instance),
             new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
-        if (failHousekeeping) f.Db.Ado.ExecuteCommand("CREATE TRIGGER reject_batch BEFORE UPDATE ON library_import_batches BEGIN SELECT RAISE(ABORT, 'housekeeping'); END;");
+        if (failHousekeeping)
+        {
+            f.Db.Ado.ExecuteCommand("CREATE OR REPLACE FUNCTION reject_batch() RETURNS trigger LANGUAGE plpgsql AS $function$ BEGIN RAISE EXCEPTION 'housekeeping'; END; $function$");
+            f.Db.Ado.ExecuteCommand("CREATE TRIGGER reject_batch BEFORE UPDATE ON library_import_batches FOR EACH ROW EXECUTE FUNCTION reject_batch()");
+        }
         var result = await publisher.PublishAsync(item, new ImportPublishContext(Guid.Empty, "test", false), false, null, default);
         Assert.True(result.Succeeded, result.Error?.Message);
         Assert.Equal(LibraryImportItemStatuses.Published, f.Db.Queryable<LibraryImportItem>().Single(i => i.Id == item.Id).Status);
@@ -178,7 +185,8 @@ public sealed class AssetLifecycleTests
         if (failHousekeeping)
         {
             Assert.True(File.Exists(Path.Combine(quarantine, key)));
-            f.Db.Ado.ExecuteCommand("DROP TRIGGER reject_batch;");
+            f.Db.Ado.ExecuteCommand("DROP TRIGGER reject_batch ON library_import_batches");
+            f.Db.Ado.ExecuteCommand("DROP FUNCTION reject_batch()");
             await publisher.RepairPublicationHousekeepingAsync(default);
         }
         if (!flac && !failHousekeeping)
@@ -256,18 +264,14 @@ public sealed class AssetLifecycleTests
     private sealed class LifecycleFixture : IDisposable
     {
         public string Root { get; } = Path.Combine(Environment.GetEnvironmentVariable("PI_SCRATCH_DIR") ?? Path.GetTempPath(), "asset-tests-" + Guid.NewGuid().ToString("N"));
+        private readonly PostgresTestDatabase database = new();
         public SqlSugarClient Db { get; }
         public LibraryStoragePaths Paths { get; }
         public StorageGovernanceService Service { get; }
         public LifecycleFixture()
         {
             Directory.CreateDirectory(Root);
-            Db = new SqlSugarClient(new ConnectionConfig { ConnectionString = $"Data Source={Path.Combine(Root, "test.db")};Pooling=False", DbType = DbType.Sqlite, IsAutoCloseConnection = true, InitKeyType = InitKeyType.Attribute,
-                ConfigureExternalServices = new ConfigureExternalServices
-                {
-                    EntityNameService = (_, entity) => entity.DbTableName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                    EntityService = (property, column) => column.DbColumnName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-                } });
+            Db = database.CreateClient();
             Db.CodeFirst.InitTables<MediaAsset, Artwork, LibraryImportItem, LibraryWorkflowReview>();
             Paths = new LibraryStoragePaths(Options.Create(new StorageOptions { LibraryRoot = Root }), new TestEnvironment { ContentRootPath = Root });
             Service = new StorageGovernanceService(Paths, NullLogger<StorageGovernanceService>.Instance);
@@ -279,6 +283,6 @@ public sealed class AssetLifecycleTests
             Db.Insertable(asset).ExecuteCommand();
             return asset;
         }
-        public void Dispose() { Db.Dispose(); Directory.Delete(Root, true); }
+        public void Dispose() { Db.Dispose(); database.Dispose(); Directory.Delete(Root, true); }
     }
 }

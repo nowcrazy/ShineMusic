@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 // 媒体库批量导入对外契约：描述导入批次/导入项、源文件信息、解析出的元数据、转码状态，以及管理员审核修正请求。
 namespace ShineMusic.Model.Contracts;
 
@@ -33,6 +35,10 @@ public sealed record ImportSourceFileDto(string DisplayName, long SizeBytes, str
 /// <param name="AlbumArtists">专辑艺人。</param>
 /// <param name="OriginalGenres">原始流派。</param>
 /// <param name="FieldAudit">来源、人工锁与冲突。</param>
+/// <param name="TranslatedLyrics">与原文配对的中文译文，缺失时为 null。</param>
+/// <param name="TranslationSource">中文译文来源。</param>
+/// <param name="ExtensionMetadata">用户定义的可选扩展元数据 JSON 对象。</param>
+/// <param name="RegionCategory">可识别地区分类：华语 / 欧美 / 日韩 / 其他；无法判定时为 null。</param>
 public sealed record ImportMetadataDto(
     string? Title,
     IReadOnlyList<string> Artists,
@@ -53,7 +59,11 @@ public sealed record ImportMetadataDto(
     string? Isrc = null,
     IReadOnlyList<string>? AlbumArtists = null,
     IReadOnlyList<string>? OriginalGenres = null,
-    IReadOnlyList<MetadataFieldAuditDto>? FieldAudit = null);
+    IReadOnlyList<MetadataFieldAuditDto>? FieldAudit = null,
+    string? TranslatedLyrics = null,
+    string? TranslationSource = null,
+    IReadOnlyDictionary<string, JsonElement>? ExtensionMetadata = null,
+    string? RegionCategory = null);
 
 /// <summary>
 /// 单个导入文件的服务端转码状态。
@@ -95,7 +105,7 @@ public sealed record SongRequestMatchDto(
 /// <param name="SongRequestMatch">与关联需求的匹配结果；未关联或元数据未解析时为 null。</param>
 /// <param name="AutoScore">自动评分总分（0-100）；未评分或评分机制未启用时为 null。</param>
 /// <param name="AutoPublished">是否由评分闸门自动发布；false 表示人工审核后发布或尚未发布。</param>
-/// <param name="ScoreBreakdown">评分分项明细（身份/音质/元数据/歌词），供审核面板直接展示；JSON 缺失时为 null。</param>
+/// <param name="ScoreBreakdown">歌曲名、歌手、专辑、时长、地区、歌词六项评分明细；旧版或无效 JSON 时为 null。</param>
 public sealed record LibraryImportItemDto(
     Guid Id,
     string Status,
@@ -111,12 +121,14 @@ public sealed record LibraryImportItemDto(
     bool AutoPublished,
     ImportScoreBreakdownDto? ScoreBreakdown);
 
-/// <summary>自动评分分项明细。原始 JSON 字段拆解为强类型，供前端抽屉面板直接渲染。</summary>
+/// <summary>自动评分六项明细（歌曲名/歌手/专辑/时长/地区/歌词）。旧版评分记录缺少维度时整体返回 null。</summary>
 public sealed record ImportScoreBreakdownDto(
     double Total,
-    ScoreSegmentDto Identity,
-    ScoreSegmentDto Quality,
-    ScoreSegmentDto Metadata,
+    ScoreSegmentDto Title,
+    ScoreSegmentDto Artists,
+    ScoreSegmentDto Album,
+    ScoreSegmentDto Duration,
+    ScoreSegmentDto Region,
     ScoreSegmentDto Lyrics);
 
 public sealed record ScoreSegmentDto(double Score, double MaxScore, string Reason);
@@ -146,6 +158,9 @@ public sealed record LibraryImportBatchDto(Guid Id, string Status, IReadOnlyList
 /// <param name="Isrc">ISRC，空串清空。</param>
 /// <param name="AlbumArtists">专辑艺人，空数组清空。</param>
 /// <param name="OriginalGenres">原始流派，空数组清空。</param>
+/// <param name="TranslatedLyrics">中文译文；空字符串清空，不传保持原值。更换原文时需重新确认译文。</param>
+/// <param name="ExtensionMetadata">用户定义的扩展字段；不传保持原值，空对象清除。</param>
+/// <param name="RegionCategory">地区分类；空字符串清除，不传保持原值。</param>
 public sealed record UpdateImportItemRequest(
     string? Title,
     IReadOnlyList<string>? Artists,
@@ -159,7 +174,10 @@ public sealed record UpdateImportItemRequest(
     string? ReleaseDate = null,
     string? Isrc = null,
     IReadOnlyList<string>? AlbumArtists = null,
-    IReadOnlyList<string>? OriginalGenres = null);
+    IReadOnlyList<string>? OriginalGenres = null,
+    string? TranslatedLyrics = null,
+    IReadOnlyDictionary<string, JsonElement>? ExtensionMetadata = null,
+    string? RegionCategory = null);
 
 /// <summary>
 /// 带上传者信息的导入条目（管理端审核列表用）。
@@ -199,7 +217,7 @@ public sealed record BulkPublishItemResult(
 /// 元数据/歌词一键补全结果：更新后的导入项与本次实际补齐的字段清单。
 /// </summary>
 /// <param name="Item">补全后的导入项最新状态（前端直接用它刷新表单）。</param>
-/// <param name="Filled">本次补齐的字段标识列表（lyrics/album/genres/releaseYear/cover/trackNumber/discNumber/explicit）；空数组表示外部源均无命中。</param>
+/// <param name="Filled">本次补齐的字段标识列表（lyrics/translatedLyrics/album/genres/releaseYear/cover/trackNumber/discNumber/explicit）；空数组表示外部源均无命中。</param>
 public sealed record EnrichImportItemResultDto(LibraryImportItemDto Item, IReadOnlyList<string> Filled);
 
 /// <summary>

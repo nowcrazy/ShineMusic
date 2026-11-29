@@ -213,7 +213,7 @@ public sealed class SourceDownloadJobMatchingTests
         var decision = Evaluate("晴天", "晴天", candidateArtists: ["周杰伦们"]);
 
         Assert.Equal(IdentityVerdict.Ambiguous, decision.Verdict);
-        Assert.Contains("子串", decision.Detail);
+        Assert.Contains("partially matches", decision.Detail);
     }
 
     [Fact]

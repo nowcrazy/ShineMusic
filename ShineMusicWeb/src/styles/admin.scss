@@ -1,29 +1,30 @@
 /* ShineMusic 管理后台全局样式：独立于 App 端的桌面端视觉。 */
 
 :root {
-  --adm-primary: #34a56f;
-  --adm-primary-soft: #eef8f2;
-  --adm-sidebar: #111827;
-  --adm-sidebar-soft: #1a2333;
-  --adm-sidebar-text: #cbd5e1;
-  --adm-page-bg: #f5f7fa;
-  --adm-card-bg: #ffffff;
-  --adm-border: #e5e8ee;
-  --adm-text: #1f2937;
-  --adm-text-2: #6b7280;
-  --adm-text-3: #9ca3af;
+  --adm-primary: #16a66a;
+  --adm-primary-strong: #0b7f50;
+  --adm-primary-soft: #eaf8f1;
+  --adm-sidebar: #0b1720;
+  --adm-sidebar-soft: #142733;
+  --adm-sidebar-text: #b7c8d3;
+  --adm-page-bg: #f3f7f5;
+  --adm-card-bg: rgba(255, 255, 255, 0.94);
+  --adm-border: #dfeae5;
+  --adm-text: #14221d;
+  --adm-text-2: #60736b;
+  --adm-text-3: #97a9a1;
   --adm-danger: #dc5a45;
-  --adm-radius: 10px;
+  --adm-radius: 14px;
+  --adm-shadow: 0 12px 34px rgba(19, 52, 39, 0.07);
 
-  /* Element Plus 主色改为品牌绿 */
-  --el-color-primary: #34a56f;
-  --el-color-primary-light-3: #71c09a;
-  --el-color-primary-light-5: #9ad2b7;
-  --el-color-primary-light-7: #c2e4d4;
-  --el-color-primary-light-8: #d6ede2;
-  --el-color-primary-light-9: #eef8f2;
-  --el-color-primary-dark-2: #298458;
-  --el-border-radius-base: 8px;
+  --el-color-primary: #16a66a;
+  --el-color-primary-light-3: #62c596;
+  --el-color-primary-light-5: #95dbb8;
+  --el-color-primary-light-7: #c3ecd6;
+  --el-color-primary-light-8: #daf3e5;
+  --el-color-primary-light-9: #eaf8f1;
+  --el-color-primary-dark-2: #0b7f50;
+  --el-border-radius-base: 9px;
 }
 
 * {
@@ -152,4 +153,89 @@ a {
 
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* 统一后台控件质感 */
+.el-button {
+  font-weight: 600;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.el-button--primary:not(.is-link):hover {
+  box-shadow: 0 8px 18px rgba(22, 166, 106, 0.2);
+  transform: translateY(-1px);
+}
+
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--adm-border) inset;
+  transition: box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.el-input__wrapper:hover,
+.el-select__wrapper:hover,
+.el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px #b8d9ca inset;
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused,
+.el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--adm-primary) inset, 0 0 0 3px rgba(22, 166, 106, 0.1);
+}
+
+.el-table {
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.el-table th.el-table__cell {
+  background: #f6faf8;
+  letter-spacing: 0.02em;
+}
+
+.el-table tr {
+  transition: background 0.16s ease;
+}
+
+.el-table--enable-row-hover .el-table__body tr:hover > td.el-table__cell {
+  background: #f0faf5;
+}
+
+.el-dialog {
+  border: 1px solid var(--adm-border);
+  border-radius: 18px;
+  box-shadow: 0 24px 70px rgba(12, 39, 28, 0.18);
+  overflow: hidden;
+}
+
+.el-dialog__header {
+  margin-right: 0;
+  padding: 22px 24px 16px;
+  background: linear-gradient(135deg, #f5fbf7, #ffffff);
+}
+
+.el-dialog__body {
+  padding: 20px 24px;
+}
+
+@media (max-width: 720px) {
+  .page {
+    gap: 12px;
+  }
+
+  .panel {
+    padding: 14px;
+    border-radius: 12px;
+  }
+
+  .page-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .pagination {
+    justify-content: center;
+  }
 }

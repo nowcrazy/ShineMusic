@@ -61,6 +61,7 @@ public sealed class LyricController : ControllerBase
             .Where(lyric => lyric.TrackId == trackId)
             .ToListAsync(cancellationToken);
         var lyric = allLyrics
+            .Where(item => item.Role != LyricRoles.Translation)
             .OrderByDescending(item => item.IsDefault)
             .ThenBy(item => item.CreatedAtUtc)
             .FirstOrDefault();
@@ -74,7 +75,9 @@ public sealed class LyricController : ControllerBase
         lyric.Format,
         lyric.Content,
         lyric.IsDefault,
-        lyric.UpdatedAtUtc);
+        lyric.UpdatedAtUtc,
+        lyric.Role ?? LyricRoles.Original,
+        lyric.TranslationOfLyricId);
 
 }
 
@@ -122,15 +125,26 @@ public sealed class LyricManagementController : ControllerBase
         var format = NormalizeFormat(request.Format);
         if (format is null)
             return ApiResults.ValidationError(HttpContext, "format", "Format must be 'plain' or 'lrc'.");
+        var role = NormalizeRole(request.Role);
+        if (role is null)
+            return ApiResults.ValidationError(HttpContext, "role", "Role must be 'original' or 'translation'.");
+        var associationError = await ValidateAssociation(db, trackId, null, role, request.TranslationOfLyricId,
+            request.IsDefault, cancellationToken);
+        if (associationError is not null)
+            return ApiResults.ValidationError(HttpContext, "translationOfLyricId", associationError);
 
         var lyric = new Lyric
         {
             TrackId = trackId,
             Language = string.IsNullOrWhiteSpace(request.Language) ? null : request.Language.Trim(),
+            Role = role,
+            TranslationOfLyricId = request.TranslationOfLyricId,
             Format = format,
             Content = request.Content,
-            IsDefault = request.IsDefault
+            IsDefault = request.IsDefault,
+            Source = LyricsSources.Manual
         };
+        if (role == LyricRoles.Translation && lyric.Language is null) lyric.Language = "zh-CN";
 
         await db.Ado.BeginTranAsync();
         try
@@ -166,6 +180,21 @@ public sealed class LyricManagementController : ControllerBase
 
         if (request.Content is not null && string.IsNullOrWhiteSpace(request.Content))
             return ApiResults.ValidationError(HttpContext, "content", "Content must not be empty.");
+        var previousContent = lyric.Content;
+        var previousFormat = lyric.Format;
+        var previousLanguage = lyric.Language;
+        var previousRole = lyric.Role ?? LyricRoles.Original;
+        var role = request.Role is null ? previousRole : NormalizeRole(request.Role);
+        if (role is null)
+            return ApiResults.ValidationError(HttpContext, "role", "Role must be 'original' or 'translation'.");
+        var parentId = role == LyricRoles.Original ? null : request.TranslationOfLyricId ?? lyric.TranslationOfLyricId;
+        var isDefault = request.IsDefault ?? lyric.IsDefault;
+        var associationError = await ValidateAssociation(db, lyric.TrackId, lyric.Id, role, parentId,
+            isDefault, cancellationToken);
+        if (associationError is not null)
+            return ApiResults.ValidationError(HttpContext, "translationOfLyricId", associationError);
+        lyric.Role = role;
+        lyric.TranslationOfLyricId = parentId;
 
         if (request.Format is not null)
         {
@@ -184,6 +213,13 @@ public sealed class LyricManagementController : ControllerBase
             lyric.Language = string.IsNullOrWhiteSpace(request.Language) ? null : request.Language.Trim();
         if (request.Content is not null)
             lyric.Content = request.Content;
+        if (role == LyricRoles.Translation && lyric.Language is null) lyric.Language = "zh-CN";
+        if (previousContent != lyric.Content || previousFormat != lyric.Format || previousLanguage != lyric.Language || previousRole != role)
+        {
+            lyric.Source = LyricsSources.Manual;
+            lyric.ProviderId = null;
+            lyric.Confidence = null;
+        }
 
         lyric.UpdatedAtUtc = DateTimeOffset.UtcNow;
 
@@ -198,8 +234,14 @@ public sealed class LyricManagementController : ControllerBase
                     .ExecuteCommandAsync(cancellationToken);
             // Language 允许被清空为 NULL，必须显式 UpdateColumns 才会把 null 写入数据库。
             await db.Updateable(lyric)
-                .UpdateColumns(item => new { item.Format, item.IsDefault, item.Language, item.Content, item.UpdatedAtUtc })
+                .UpdateColumns(item => new { item.Format, item.IsDefault, item.Language, item.Content, item.UpdatedAtUtc,
+                    item.Role, item.TranslationOfLyricId, item.Source, item.ProviderId, item.Confidence })
                 .ExecuteCommandAsync(cancellationToken);
+            // An edited original must not silently retain translations of its previous text or timing.
+            // Preserve their content for review, but require an explicit new association.
+            if (previousRole == LyricRoles.Original &&
+                (previousContent != lyric.Content || previousFormat != lyric.Format || previousLanguage != lyric.Language || role != previousRole))
+                await DetachTranslations(db, lyric.Id, cancellationToken);
             AdminAudit.Add(HttpContext, db, "lyric.updated", "lyric", lyric.Id, new { lyric.TrackId, lyric.Language, lyric.Format, lyric.IsDefault });
             await db.Ado.CommitTranAsync();
         }
@@ -226,6 +268,7 @@ public sealed class LyricManagementController : ControllerBase
         {
             // 注意：不能用 Deleteable(lyric) 实体形式——其主键条件会内联成小写 GUID 字面量，
             // 绕过 UpperGuidConverter 转换器，与 EF 大写存量不匹配导致静默删 0 行。
+            await DetachTranslations(db, lyricId, cancellationToken);
             await db.Deleteable<Lyric>().Where(item => item.Id == lyricId).ExecuteCommandAsync(cancellationToken);
             AdminAudit.Add(HttpContext, db, "lyric.deleted", "lyric", lyricId, new { lyric.TrackId });
             await db.Ado.CommitTranAsync();
@@ -247,6 +290,31 @@ public sealed class LyricManagementController : ControllerBase
             LyricFormats.Lrc => LyricFormats.Lrc,
             _ => null
         };
+
+    private static string? NormalizeRole(string? role) => role?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or LyricRoles.Original => LyricRoles.Original,
+        LyricRoles.Translation => LyricRoles.Translation,
+        _ => null
+    };
+
+    private static async Task<string?> ValidateAssociation(ISqlSugarClient db, Guid trackId, Guid? lyricId,
+        string role, Guid? parentId, bool isDefault, CancellationToken ct)
+    {
+        if (role == LyricRoles.Original)
+            return parentId is null ? null : "Original lyrics cannot link to another original.";
+        if (isDefault) return "A translation cannot replace the default original lyrics.";
+        if (parentId is null || parentId == lyricId) return "Select the original lyrics for this translation.";
+        var parent = await db.Queryable<Lyric>().FirstAsync(item => item.Id == parentId.Value && item.TrackId == trackId, ct);
+        return parent is null || parent.Role == LyricRoles.Translation
+            ? "The original lyrics must belong to this track and cannot be a translation." : null;
+    }
+
+    private static Task<int> DetachTranslations(ISqlSugarClient db, Guid originalId, CancellationToken ct) =>
+        db.Updateable<Lyric>()
+            .SetColumns(item => item.TranslationOfLyricId == null)
+            .Where(item => item.TranslationOfLyricId == originalId)
+            .ExecuteCommandAsync(ct);
 
 
 }

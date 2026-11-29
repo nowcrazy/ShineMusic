@@ -21,10 +21,11 @@ using ShineMusic.Service;
 using ShineMusic.Service.Messaging;
 using SqlSugar;
 using Xunit;
+using ShineMusic.Tests.Infrastructure;
 
 namespace ShineMusic.Tests.Integration;
 
-/// <summary>Real multipart, media processing, private library and HTTP Range delivery; isolated SQLite/files only.</summary>
+/// <summary>Real multipart, media processing, private library and HTTP Range delivery; isolated PostgreSQL/files only.</summary>
 [Collection(L3aCollection.Name)]
 public sealed class UserUploadChainTests
 {
@@ -52,7 +53,7 @@ public sealed class UserUploadChainTests
             await GenerateAsync(source);
             if (appendTrailingData)
             {
-                await using var tail = new FileStream(source, FileMode.Append);
+                await using var tail = new FileStream(source, FileMode.Append, FileAccess.Write);
                 await tail.WriteAsync(Encoding.ASCII.GetBytes("non-audio trailing data after complete FLAC frames"));
             }
         }
@@ -183,6 +184,7 @@ public sealed class UserUploadChainFactory : WebApplicationFactory<Program>
 {
     private readonly Dictionary<string, string?> _previousEnvironment = [];
     private readonly string _previousWorkingDirectory = Environment.CurrentDirectory;
+    private readonly PostgresTestDatabase database = new();
     public string Root { get; } = Path.Combine(Path.GetTempPath(), "shine-user-upload-chain-" + Guid.NewGuid().ToString("N"));
     public string LibraryRoot => Path.Combine(Root, "library");
     public string QuarantineRoot => Path.Combine(Root, "quarantine");
@@ -194,23 +196,14 @@ public sealed class UserUploadChainFactory : WebApplicationFactory<Program>
     {
         foreach (var (key, value) in new[] {
             ("Auth__SigningKey", "Upload-Chain-Integration-Test-Key-0123456789-abcdef"),
-            ("Worker__Mode", "none"), ("Features__UserUploads", "true") })
+            ("Worker__Mode", "none"), ("Redis__ConnectionString", ""), ("Features__UserUploads", "true") })
         {
             _previousEnvironment[key] = Environment.GetEnvironmentVariable(key);
             Environment.SetEnvironmentVariable(key, value);
         }
         Environment.CurrentDirectory = ApiDirectory();
         Directory.CreateDirectory(Root);
-        Db = new SqlSugarClient(new ConnectionConfig
-        {
-            ConnectionString = $"Data Source={Path.Combine(Root, "chain.db")};Pooling=False",
-            DbType = DbType.Sqlite, IsAutoCloseConnection = true, InitKeyType = InitKeyType.Attribute,
-            ConfigureExternalServices = new ConfigureExternalServices
-            {
-                EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-            }
-        });
+        Db = database.CreateClient();
         Db.CodeFirst.InitTables(typeof(Track), typeof(Artist), typeof(Album), typeof(Genre), typeof(Artwork),
             typeof(TrackArtist), typeof(AlbumArtist), typeof(TrackGenre), typeof(Lyric), typeof(MediaAsset),
             typeof(UserLibraryItem), typeof(LibraryImportBatch), typeof(LibraryImportItem), typeof(ExternalDownloadTask),
@@ -255,6 +248,7 @@ public sealed class UserUploadChainFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (!disposing) return;
         Db.Dispose();
+        database.Dispose();
         Environment.CurrentDirectory = _previousWorkingDirectory;
         foreach (var (key, value) in _previousEnvironment) Environment.SetEnvironmentVariable(key, value);
         if (Directory.Exists(Root))

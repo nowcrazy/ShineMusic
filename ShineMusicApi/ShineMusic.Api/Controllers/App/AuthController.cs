@@ -41,23 +41,23 @@ public sealed class AuthController : ControllerBase
         _logger = loggerFactory.CreateLogger("Auth");
     }
 
-    /// <summary>客户端真实 IP（经 ForwardedHeaders 解析后优先 IPv4；反向代理后也能拿到用户真实地址）。</summary>
+    /// <summary>本次请求使用的源 IP（由可信 ForwardedHeaders 中间件处理）。</summary>
     private string ClientIp => ClientInfo.ResolveIp(HttpContext);
 
-    /// <summary>客户端 User-Agent，空值时写占位符，便于日志对齐。</summary>
+    /// <summary>客户端 User-Agent，限制为存量审计列的 255 字符；设备识别仍读取完整请求头。</summary>
     private string ClientAgent
     {
         get
         {
             var agent = HttpContext?.Request.Headers.UserAgent.ToString();
-            return string.IsNullOrWhiteSpace(agent) ? "-" : agent;
+            return string.IsNullOrWhiteSpace(agent) ? "-" : agent[..Math.Min(agent.Length, 255)];
         }
     }
 
     /// <summary>写入一条登录审计（账号、结果、原因、IP、客户端/设备画像），与文件日志互补供后台检索。</summary>
     private void WriteLoginAudit(ISqlSugarClient db, string login, Guid? userId, string result, string reason)
     {
-        var (clientType, deviceInfo) = ClientInfo.Resolve(HttpContext);
+        var client = ClientInfo.ResolveDetails(HttpContext);
         db.Insertable(new LoginAuditEntry
         {
             Login = login,
@@ -65,8 +65,11 @@ public sealed class AuthController : ControllerBase
             Result = result,
             Reason = reason,
             ClientIp = ClientInfo.ResolveIp(HttpContext),
-            ClientType = clientType,
-            DeviceInfo = deviceInfo,
+            PublicIpv4 = ShineMusic.Common.ClientIp.ResolvePublicIpv4(HttpContext),
+            LocalIpv4 = ShineMusic.Common.ClientIp.ResolveLocalIpv4(HttpContext),
+            ClientType = client.ClientType,
+            ClientPlatform = client.ClientPlatform,
+            DeviceInfo = client.DeviceInfo,
             UserAgent = ClientAgent == "-" ? null : ClientAgent,
         }).ExecuteCommand();
     }

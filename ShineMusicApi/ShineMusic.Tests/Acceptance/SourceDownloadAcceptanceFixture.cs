@@ -1,4 +1,5 @@
 using System.Net;
+using Npgsql;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,6 +16,7 @@ using ShineMusic.Service.SourceDownload;
 using ShineMusic.Service.SourceProviders.Abstractions;
 using ShineMusic.Service.SourceProviders.Engine;
 using ShineMusic.Tests.SourceProviders;
+using ShineMusic.Tests.Infrastructure;
 using SqlSugar;
 
 namespace ShineMusic.Tests.Acceptance;
@@ -32,14 +34,39 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
     public List<IMusicSourceProvider> Legacy { get; } = [];
     public List<FakeV2Provider> SearchProviders { get; } = [];
     private readonly ServiceProvider _leaseServices;
+    private readonly string _schema;
+    private readonly string _adminConnectionString;
 
     public SourceDownloadAcceptanceFixture()
     {
-        Directory.CreateDirectory(Root);
+        AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
+        var configured = TestPostgresServer.GetConnectionString();
+        var configuredBuilder = new NpgsqlConnectionStringBuilder(configured);
+
+        _schema = "test_" + Guid.NewGuid().ToString("N");
+        var adminBuilder = new NpgsqlConnectionStringBuilder(configuredBuilder.ConnectionString)
+        {
+            Pooling = false,
+            SearchPath = "public"
+        };
+        _adminConnectionString = adminBuilder.ConnectionString;
+        using (var connection = new NpgsqlConnection(_adminConnectionString))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"CREATE SCHEMA \"{_schema}\"";
+            command.ExecuteNonQuery();
+        }
+
+        var testBuilder = new NpgsqlConnectionStringBuilder(configuredBuilder.ConnectionString)
+        {
+            Pooling = false,
+            SearchPath = _schema
+        };
         Db = new SqlSugarClient(new ConnectionConfig
         {
-            ConnectionString = $"Data Source={Path.Combine(Root, "acceptance.db")};Pooling=False",
-            DbType = DbType.Sqlite,
+            ConnectionString = testBuilder.ConnectionString,
+            DbType = DbType.PostgreSQL,
             IsAutoCloseConnection = true,
             InitKeyType = InitKeyType.Attribute,
             ConfigureExternalServices = new ConfigureExternalServices
@@ -48,6 +75,7 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
                 EntityService = (property, column) => column.DbColumnName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
             }
         });
+        Db.Aop.OnLogExecuting = (_, _) => AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
         Db.CodeFirst.InitTables<ExternalDownloadTask, LibraryImportBatch, LibraryImportItem, MediaAsset, MessageOutboxEntry>();
         Db.CodeFirst.InitTables<MessageDeadLetter>();
         Db.CodeFirst.InitTables<LibraryWorkflowReview>();
@@ -58,6 +86,7 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
         services.AddScoped<ISqlSugarClient>(_ => new SqlSugarClient(Db.CurrentConnectionConfig));
         services.AddScoped<MediaTaskLeaseService>();
         _leaseServices = services.BuildServiceProvider();
+        Directory.CreateDirectory(Root);
         Storage = new QuarantineStoragePaths(Microsoft.Extensions.Options.Options.Create(
             new StorageOptions { QuarantineRoot = Root }), new TestEnvironment { ContentRootPath = Root });
         Legacy.Add(Primary);
@@ -106,10 +135,31 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
     public ExternalDownloadTask Reload(Guid id) => Db.Queryable<ExternalDownloadTask>().Single(t => t.Id == id);
     public void Dispose()
     {
-        Http.Dispose();
-        _leaseServices.Dispose();
-        Db.Dispose();
-        Directory.Delete(Root, true);
+        try { Http.Dispose(); }
+        finally
+        {
+            try { _leaseServices.Dispose(); }
+            finally
+            {
+                try { Db.Dispose(); }
+                finally
+                {
+                    try
+                    {
+                        using var connection = new NpgsqlConnection(_adminConnectionString);
+                        connection.Open();
+                        using var command = connection.CreateCommand();
+                        command.CommandText = $"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE";
+                        command.ExecuteNonQuery();
+                    }
+                    finally
+                    {
+                        if (Directory.Exists(Root))
+                            Directory.Delete(Root, true);
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -88,12 +88,13 @@ public sealed class MetadataMergeTests
     }
 
     [Theory]
-    [InlineData(2.0, 5)]
+    [InlineData(2.0, 20)]
     [InlineData(double.PositiveInfinity, 0)]
     [InlineData(double.NaN, 0)]
     public void Lyrics_confidence_cannot_exceed_dimension_maximum(double confidence, int expected)
     {
         var item = Item();
+        item.Lyrics = "歌词";
         item.LyricsConfidence = confidence;
         var score = ShineMusic.Service.SourceDownload.SourceScoreCalculator.Calculate(item);
         Assert.Equal(expected, score.Lyrics.Score);
@@ -101,11 +102,11 @@ public sealed class MetadataMergeTests
     }
 
     [Fact]
-    public void Corrupt_genres_do_not_earn_metadata_points()
+    public void Corrupt_genres_do_not_inflate_region_score()
     {
         var item = Item();
         item.GenresJson = "[\"\\uFFFDRock\"]";
-        Assert.Equal(0, ShineMusic.Service.SourceDownload.SourceScoreCalculator.Calculate(item).Metadata.Score);
+        Assert.Equal(0, ShineMusic.Service.SourceDownload.SourceScoreCalculator.Calculate(item).Region.Score);
     }
     [Fact]
     public void Historical_corrupt_candidate_is_retained_but_does_not_block()

@@ -15,6 +15,9 @@
  */
 import { t } from '@/locale'
 import { getAccessToken, getRefreshToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
+import { detectPublicIpv4 } from './client-public-ip'
+import { detectLocalIpv4 } from './client-local-ip'
 
 // A revision identifies one local authentication attempt, including anonymous
 // attempts. Token rotation intentionally keeps the same revision.
@@ -43,10 +46,16 @@ export function assertAuthenticatedRequestAllowed(): void {
 export async function fetchWithSession(url: string, options: RequestInit = {}, revision = captureSessionRevision()): Promise<Response> {
   assertSessionRevisionCurrent(revision)
   assertAuthenticatedRequestAllowed()
+  const base = currentApiBase()
   const send = async () => {
+    if (options.method && !/^(GET|HEAD)$/i.test(options.method)) {
+      await Promise.all([detectPublicIpv4(), detectLocalIpv4()])
+      if (currentApiBase() !== base) throw new ApiError(0, 'session_changed', '服务器地址已变化，请重试')
+    }
     assertSessionRevisionCurrent(revision)
     assertAuthenticatedRequestAllowed()
     const headers = new Headers(options.headers)
+    for (const [name, value] of Object.entries(clientInfoHeaders())) headers.set(name, value)
     const token = getAccessToken()
     if (token) headers.set('Authorization', `Bearer ${token}`)
     try { return await fetch(url, { ...options, headers }) } catch (error) {
@@ -209,10 +218,8 @@ interface ErrorBody {
  */
 function sendRequest(method: HttpMethod, url: string, data: unknown, withAuth: boolean, timeoutMs?: number) {
   return new Promise<{ status: number; data: unknown }>((resolve, reject) => {
-    const header: Record<string, string> = {}
+    const header: Record<string, string> = clientInfoHeaders()
     if (data !== undefined && method !== 'GET') header['Content-Type'] = 'application/json'
-    // 显式声明客户端类型，后端审计日志据此区分 PC 后台 / App（设备描述由 UA 解析）。
-    header['X-Client-Type'] = 'web-admin'
     const token = getAccessToken()
     if (withAuth && token) header.Authorization = `Bearer ${token}`
     uni.request({
@@ -271,9 +278,17 @@ export async function request<T>(
   options: RequestOptions = {},
 ): Promise<T> {
   const revision = captureSessionRevision()
+  const base = currentApiBase()
   const { withAuth = true, timeoutMs, _retry = false } = options
   // /me is the verification request used to leave the unavailable state.
   if (withAuth && path !== `${API_PREFIX}/me`) assertAuthenticatedRequestAllowed()
+  if (method !== 'GET') {
+    await Promise.all([detectPublicIpv4(), detectLocalIpv4()])
+    // 探测期间可能已退出或切换账号，旧请求不能带新会话凭据发出。
+    assertSessionRevisionCurrent(revision)
+    if (currentApiBase() !== base) throw new ApiError(0, 'session_changed', '服务器地址已变化，请重试')
+    if (withAuth) assertAuthenticatedRequestAllowed()
+  }
   let result: { status: number; data: unknown }
   try {
     result = await sendRequest(method, resolveUrl(path), data, withAuth, timeoutMs)

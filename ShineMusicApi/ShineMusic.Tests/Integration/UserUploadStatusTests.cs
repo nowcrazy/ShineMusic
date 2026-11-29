@@ -8,24 +8,21 @@ using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using SqlSugar;
+using ShineMusic.Tests.Infrastructure;
 using Xunit;
 
 namespace ShineMusic.Tests.Integration;
 
 public sealed class UserUploadStatusTests : IDisposable
 {
-    private readonly SqlSugarClient db = new(new ConnectionConfig
-    {
-        ConnectionString = "Data Source=:memory:", DbType = DbType.Sqlite,
-        IsAutoCloseConnection = false, InitKeyType = InitKeyType.Attribute,
-        ConfigureExternalServices = new ConfigureExternalServices
-        {
-            EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-            EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-        }
-    });
+    private readonly PostgresTestDatabase database = new();
+    private readonly SqlSugarClient db;
 
-    public UserUploadStatusTests() => db.CodeFirst.InitTables<LibraryImportBatch, LibraryImportItem>();
+    public UserUploadStatusTests()
+    {
+        db = database.CreateClient();
+        db.CodeFirst.InitTables<LibraryImportBatch, LibraryImportItem>();
+    }
 
     [Fact]
     public async Task Status_is_private_and_does_not_expose_admin_imports()
@@ -98,5 +95,9 @@ public sealed class UserUploadStatusTests : IDisposable
     };
 
     private static int? Status(IResult result) => Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode;
-    public void Dispose() => db.Dispose();
+    public void Dispose()
+    {
+        db.Dispose();
+        database.Dispose();
+    }
 }

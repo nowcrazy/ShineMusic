@@ -10,6 +10,7 @@ public sealed class NeteaseLyricsProvider(IHttpClientFactory httpClientFactory, 
 {
     public const string SourceName = "netease";
     public string Source => SourceName;
+    public bool SupportsTranslation => true;
 
     public static bool CanFetch(LyricsQuery query) =>
         string.Equals(query.SourceProvider, SourceName, StringComparison.OrdinalIgnoreCase) &&
@@ -47,6 +48,15 @@ public sealed class NeteaseLyricsProvider(IHttpClientFactory httpClientFactory, 
             lrc.TryGetProperty("lyric", out var lyric) && lyric.ValueKind == JsonValueKind.String
             ? LyricsContent.Normalize(lyric.GetString()) : null;
         if (!LyricsValidation.ValidateContent(query, Source, id, content)) return null;
-        return new LyricsMatch(content!, Source, 1, id);
+        var translation = root.TryGetProperty("tlyric", out var tlyric) && tlyric.ValueKind == JsonValueKind.Object &&
+            tlyric.TryGetProperty("lyric", out var translatedLyric) && translatedLyric.ValueKind == JsonValueKind.String
+            ? LyricsContent.Normalize(translatedLyric.GetString()) : null;
+        var paired = translation is null ? null : LyricsTranslation.Pair(query, content!, content!, translation, Source, id);
+        return new LyricsMatch(content!, Source, 1, id)
+        {
+            TranslatedContent = paired,
+            TranslationSource = paired is null ? null : Source,
+            TranslationProviderId = paired is null ? null : id
+        };
     }
 }

@@ -13,7 +13,6 @@
 - `ShineMusicApi/tools/generate-ts-contracts.py`：契约单一来源，一次生成同时写入 App/Web 两份 `src/types/api.generated.ts`；`--check` 用于防漂移
 - `ShineMusicApi/tools/yt-dlp.exe`：YouTube Music / B 站下载桥接，路径见 `appsettings.json` 的 `SourceDownload:YtDlp`；可选本地 Cookie 不入库，空模板为 `ShineMusicApi/tools/youtube-cookies.example.txt`
 - `config/hosts.json`：前后端共用的唯一地址配置（不入库，模板 `config/hosts.example.json` 已入库）
-- `docs/`：项目文档，见下方「文档索引」
 - `.github/workflows/ci.yml`：CI 三个独立 job —— api（Release 构建且警告即错误 + 单元、架构与真实数据库集成测试）/ app（契约、类型、会话与通知栏回归、i18n、App 构建）/ web（契约、类型、会话回归、构建）；api job 在 `ShineMusicApi/` 下执行
 
 ## 本地运行
@@ -156,19 +155,21 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 
 ## 提交前必做
 
-本地预检共十一道闸门（契约漂移 / App 类型与会话、通知栏回归 / i18n 残留 / App 构建 / Web 类型与会话回归 / Web 构建 / 后端 Release 构建且警告即错误 / 后端全量测试，含真实 PostgreSQL 集成），与 CI 三个 job 的检查内容对应。完整命令与故障处理记录在本机忽略的 `docs/CI与GitHub提交流程.md` 中，不随仓库提交。
+本地预检共十一道闸门（契约漂移 / App 类型与会话、通知栏回归 / i18n 残留 / App 构建 / Web 类型与会话回归 / Web 构建 / 后端 Release 构建且警告即错误 / 后端全量测试，含真实 PostgreSQL 集成），与 CI 三个 job 的检查内容对应。
 
 常用命令（在对应前端目录执行）：`yarn check:contracts` / `yarn gen:contracts`、`yarn typecheck`、`yarn test:session` 和 `yarn test:original-audio`（App / Web）、`yarn test:music-notification`（App）、`yarn check:i18n`、`yarn build:app`（App）/ `yarn build:only`（Web）。
 
 本地后端验证从仓库根目录执行，支持 Windows PowerShell 5.1 和 PowerShell 7：
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -PostgresPort 45440
+powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1
 ```
 
-需要 Docker 已启动、本机已有 `postgres:16-alpine` 镜像，以及可用的 `ffmpeg` / `ffprobe`；`45440` 端口须空闲。脚本完成 Release 构建和全量测试，自动创建并清理独立 PostgreSQL 测试容器，TRX 报告位于 `ShineMusicApi/.artifacts/test-results/`。仅当第⑩道已成功构建当前源码时，第⑪道才可加 `-SkipBuild`；构建失败时应跳过⑪，避免运行旧产物。参数与环境说明见 [后端隔离测试说明](scripts/Test-Backend.README.md)。
+需要 Docker 已启动、本机已有 `postgres:16-alpine` 镜像，以及可用的 `ffmpeg` / `ffprobe`。脚本仅构建隔离的 Release 测试项目及其依赖，再运行全量测试；自动分配空闲本机端口、创建并清理独立 PostgreSQL 测试容器，TRX 报告位于 `ShineMusicApi/.artifacts/test-results/`。仅当第⑩道已成功构建当前源码时，第⑪道才可加 `-SkipBuild`；构建失败时应跳过⑪，避免运行旧产物。参数与环境说明见 [后端隔离测试说明](scripts/Test-Backend.README.md)。
 
-CI 的 api job 已提供 `shinemusic_test_ci` 专用测试库、注入 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 并安装 FFmpeg，因此可直接运行 Release 配置的 `dotnet test --no-build`。本地裸跑测试也必须显式提供测试库连接；本地脚本不会永久修改父终端环境。
+API 和 Test 可独立、同时运行：API 使用 VS 的 F5/Ctrl+F5 或原来的 `dotnet run` 启动；测试可直接在 VS 测试资源管理器运行，或执行 `dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj`（也支持 `dotnet test ShineMusicApi/ShineMusic.slnx`）。测试构建使用独立输出目录，不覆盖运行中 API 的 DLL；测试 HTTP 宿主使用内存 TestServer，不占用 API 的 5180 端口。
+
+本地直接运行数据库测试时，未设置连接变量则由测试进程自动准备独立 PostgreSQL 容器，仍需 Docker 和本机镜像可用；设置了 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 时优先使用该专用 `shinemusic_test*` 测试库，不回退开发库。CI 已提供 `shinemusic_test_ci` 专用测试库并安装 FFmpeg，可直接运行 Release 配置的 `dotnet test --no-build`。脚本不会永久修改父终端环境。
 
 ## 地址配置
 
@@ -206,7 +207,15 @@ HTTP 下载通过不可变前缀快照支持跨 Worker 恢复，强 ETag、资�
 
 ## 日志输出
 
+管理后台的登录与操作日志优先显示公网 IPv4。Web / App 写请求会直接访问 IPv4-only 检测服务 `https://ipv4.icanhazip.com`，结果以 `X-Client-Public-IPv4` 上报，独立保存到审计的 `public_ipv4` 列；若服务端已看到公网 IPv4，则优先采用该请求来源。客户端检测值只供展示，不用于身份校验或限流；原始请求来源 `client_ip` 始终保留，页面悬停可查看。检测最多等待 1.5 秒，成功缓存 60 秒、失败缓存 5 秒，失败不阻止登录；网络或代理分流可能使检测出口与本站请求来源不同。旧记录没有探测值时继续显示原来源地址，不根据当前网络回填历史记录。更新后需重启 API 自动补齐两张审计表的可空列，并刷新 Web；原生 App 需重新构建安装。
+
+局域网 IPv4 另存为可空的 `local_ipv4`，日志页以“局域网 IP”单独展示和搜索。Web / H5 尝试收集 WebRTC 的本机 host 候选，最多等待 500 毫秒；仅接受 `192.168/16`、`10/8`、`172.16/12` 的规范 IPv4，不使用 STUN/TURN、媒体权限、网段扫描或 mDNS 解析。浏览器若隐藏地址或仅提供 `.local` 名称，保持空值；多网卡时取浏览器首先提供的合法地址，不能保证是物理 Wi-Fi 网卡。原生 Android 使用 NativeJS 读取启用且非虚拟的 Wi-Fi/以太网接口地址，iOS 或接口不可用时保持空值。可获取的客户端地址通过 `X-Client-Local-IPv4` 上报；后端已看到 RFC1918 来源时优先取来源地址。局域网和公网检测并行，不改变认证及限流依据；旧日志不回填猜测值。重启新版 API 会自动给两张审计表补齐可空列。
+
 操作日志和 `Debug.Request` 仅记录请求路径及有效的正整数 `page` / `pageSize`，其余查询参数（包括媒体 `access_token`、搜索词等）不写入这两类日志；原始请求仍正常传递给业务和鉴权。SQL 执行日志保留参数化语句及参数名，不记录参数值；原始 SQL 中自行拼接的字面量不在此处解析，数据访问仍应使用参数化查询。方法、用户标识、状态码、耗时及操作日志的 traceId 保留，既有历史日志不会因修改自动清理。
+
+## 双语歌词
+
+外语歌曲支持获取平台已有中文译文、后台人工补充及播放器原文/译文对照。当前自动译文使用可信网易云歌曲 ID；缺少译文不影响入库和播放。来源范围、补充方式和更新说明见 [双语歌词](scripts/bilingual-lyrics.md)。
 
 ## 接口契约与文档
 
@@ -215,15 +224,15 @@ HTTP 下载通过不可变前缀快照支持跨 Worker 恢复，强 ETag、资�
 - 鉴权三级：未标 `[Authorize]` 匿名、`[Authorize]` 需登录、`[Authorize(Roles="admin")]` 仅管理员。`capabilities` 只控制前端入口显隐，**授权始终由 API 执行**。
 - **用户上传与曲库审核**：登录用户的上传可保留为私人曲目；疑似重复或质量冲突进入私人审核，用户可查看、确认或提交公开曲库候选。曲目移出个人曲库会进入可恢复回收站，默认保留 7 天；管理员在 `/api/v1/admin/library-candidates` 审核公开候选。候选试听使用受限的临时兼容音频缓存，不改写原始音频资产。
 - **媒体消息可靠性**：下载和导入状态更新会在数据库事务中写入 outbox，再由后台派发到 RabbitMQ；死信及派发失败记录可在管理端查看并审计重放，恢复扫描通过租约接管超时任务。管理接口位于 `/api/v1/admin/mq/dead-letters` 及其 `outbox/failed` 子路径。
-- **数据字典**：本地 `docs/数据字典.chm` 是 Windows 编译帮助（40 表 / 335 列 / 9 业务域），含目录树、433 条关键字索引、全文查找页与逐列说明；旧的 `.md` / `.csv` / `.xml` / `.xsd` 格式已移除。HTML Help Workshop 的 `hhc.exe` 仅支持 Windows；当前工作区没有字典生成器源码，CI（Ubuntu）也不生成或校验 CHM。实体改名后须先恢复生成器或更新字典来源，再重建 CHM；字典本身不连库、不执行 DDL。
 
 ### 随仓库发布的文档
 
 | 文件 | 内容 |
 |---|---|
 | [Test-Backend.README.md](scripts/Test-Backend.README.md) | 后端隔离测试入口、环境要求、参数与 TRX 报告 |
+| [bilingual-lyrics.md](scripts/bilingual-lyrics.md) | 中文译文来源、后台补充、双语播放与升级说明 |
 
-`docs/CI与GitHub提交流程.md` 以及其他本地资料和生成产物位于 `docs/`，按 `.gitignore` 规则不随仓库发布；部署、功能与 CI 说明以本 README 和上表中的可跟踪文档为准。
+部署、功能与 CI 说明以本 README 和上表中的可跟踪文档为准。
 
 ## 构建与发布
 

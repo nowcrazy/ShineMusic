@@ -1,8 +1,8 @@
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateRange(1024, 65535)]
-    [int] $PostgresPort = 45439,
+    [ValidateScript({ $_ -eq 0 -or ($_ -ge 1024 -and $_ -le 65535) })]
+    [int] $PostgresPort = 0,
     [string] $FfmpegBin,
     [string] $DockerPath,
     [string] $ResultsDirectory,
@@ -10,6 +10,7 @@ param(
     [string] $TrxFileName,
     [ValidateRange(30, 3600)]
     [int] $TestHangTimeoutSeconds = 120,
+    [string] $TestFilter,
     [switch] $SkipBuild
 )
 
@@ -18,6 +19,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $taskIsWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $taskRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskSolution = Join-Path $taskRoot 'ShineMusicApi/ShineMusic.slnx'
+$taskTestProject = Join-Path $taskRoot 'ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj'
 if (-not (Test-Path -LiteralPath $taskSolution -PathType Leaf)) {
     throw 'Run this script from a ShineMusic repository checkout containing ShineMusicApi/ShineMusic.slnx.'
 }
@@ -124,18 +126,24 @@ try {
         # Windows PowerShell turns native stderr into PowerShell error records.
         # Check Docker's exit code below so cleanup retains the original failure.
         $ErrorActionPreference = 'Continue'
+        $taskPortMapping = if ($PostgresPort -eq 0) { '127.0.0.1::5432' } else { "127.0.0.1:${PostgresPort}:5432" }
         $taskRunOutput = & $taskDocker run --detach --rm --pull=never --name $taskContainerName `
-            --label "$taskOwnerLabel=$taskRunId" --publish "127.0.0.1:${PostgresPort}:5432" `
+            --label "$taskOwnerLabel=$taskRunId" --publish $taskPortMapping `
             --env POSTGRES_USER --env POSTGRES_PASSWORD --env POSTGRES_DB $taskImage 2>&1
     }
     finally { $ErrorActionPreference = $taskNativeErrorPreference }
     if ($LASTEXITCODE -ne 0) {
-        throw "Could not start the isolated PostgreSQL container. Check Docker and ensure 127.0.0.1:$PostgresPort is free; use -PostgresPort to choose another port."
+        throw 'Could not start the isolated PostgreSQL container. Check Docker; omit -PostgresPort to let Docker allocate a free port.'
     }
     $taskContainerId = ($taskRunOutput -join '').Trim()
     if ($taskContainerId -notmatch '^[a-f0-9]{64}$') { throw 'Docker did not return the expected container ID.' }
 
-    Write-Host "Waiting for isolated PostgreSQL on 127.0.0.1:$PostgresPort."
+    $taskPublishedPort = & $taskDocker port $taskContainerId 5432/tcp
+    if ($LASTEXITCODE -ne 0 -or ($taskPublishedPort -join '').Trim() -notmatch '^127\.0\.0\.1:(\d+)$') {
+        throw 'Docker did not return an isolated localhost PostgreSQL port.'
+    }
+    $taskBoundPort = [int] $Matches[1]
+    Write-Host "Waiting for isolated PostgreSQL on 127.0.0.1:$taskBoundPort."
     $taskDeadline = [System.Diagnostics.Stopwatch]::StartNew()
     $taskReady = $false
     while ($taskDeadline.Elapsed.TotalSeconds -lt 30) {
@@ -147,7 +155,7 @@ try {
 
     $taskConnection = [System.Data.Common.DbConnectionStringBuilder]::new()
     $taskConnection['Host'] = '127.0.0.1'
-    $taskConnection['Port'] = $PostgresPort
+    $taskConnection['Port'] = $taskBoundPort
     $taskConnection['Database'] = $taskDatabase
     $taskConnection['Username'] = 'shinemusic'
     $taskConnection['Password'] = $taskPassword
@@ -155,12 +163,20 @@ try {
     [Environment]::SetEnvironmentVariable('SHINEMUSIC_TEST_FFMPEG_BIN', $FfmpegBin, 'Process')
 
     if (-not $SkipBuild) {
-        & $taskDotnet build $taskSolution --configuration Release --nologo
+        # Build only the isolated test graph. A solution build also includes the
+        # normal API outputs, which may be locked by a running VS/CLI API host.
+        & $taskDotnet build $taskTestProject --configuration Release --nologo
         if ($LASTEXITCODE -ne 0) { throw 'Backend Release build failed.' }
     }
-    & $taskDotnet test $taskSolution --configuration Release --no-build --nologo `
-        --blame-hang-timeout "${TestHangTimeoutSeconds}s" --blame-hang-dump-type none `
-        --logger "trx;LogFileName=$taskResultName" --results-directory $ResultsDirectory
+    $taskTestArguments = @(
+        '--configuration', 'Release', '--no-build', '--nologo',
+        '--blame-hang-timeout', "${TestHangTimeoutSeconds}s", '--blame-hang-dump-type', 'none',
+        '--logger', "trx;LogFileName=$taskResultName", '--results-directory', $ResultsDirectory
+    )
+    if (-not [string]::IsNullOrWhiteSpace($TestFilter)) {
+        $taskTestArguments += @('--filter', $TestFilter)
+    }
+    & $taskDotnet test $taskTestProject @taskTestArguments
     if ($LASTEXITCODE -ne 0) { throw 'Backend tests failed. See the test output above.' }
     if (-not (Test-Path -LiteralPath $taskResultPath -PathType Leaf)) {
         throw 'Backend tests completed without creating the requested TRX report.'

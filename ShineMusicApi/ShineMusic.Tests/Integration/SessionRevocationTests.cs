@@ -19,6 +19,7 @@ using ShineMusic.Repository.Data;
 using ShineMusic.Service;
 using SqlSugar;
 using Xunit;
+using ShineMusic.Tests.Infrastructure;
 
 namespace ShineMusic.Tests.Integration;
 
@@ -125,7 +126,7 @@ public sealed class SessionRevocationTests : IClassFixture<SessionRevocationFact
 
     private static async Task<HttpResponseMessage> GetMeAsync(HttpClient client, string accessToken)
     {
-        // DELETE /me/avatar is authenticated and avoids unrelated SQLite DateTimeOffset materialization.
+        // DELETE /me/avatar is authenticated and isolates the session assertion from unrelated profile reads.
         using var request = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/me/avatar");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         return await client.SendAsync(request);
@@ -140,8 +141,8 @@ public sealed class SessionRevocationFactory : WebApplicationFactory<Program>
     private const string SigningKey = "Session-Revocation-Integration-Test-Key-0123456789-abcdef";
     private readonly Dictionary<string, string?> _previousEnvironment = [];
     private readonly string _previousWorkingDirectory = Environment.CurrentDirectory;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "shine-session-revocation-" + Guid.NewGuid().ToString("N"));
 
+    private readonly PostgresTestDatabase _database = new();
     public SqlSugarClient Db { get; }
     public TestLogProvider Logs { get; } = new();
     private TokenService TokenService { get; } = new(Options.Create(new AuthOptions
@@ -155,30 +156,13 @@ public sealed class SessionRevocationFactory : WebApplicationFactory<Program>
 
     public SessionRevocationFactory()
     {
-        foreach (var (key, value) in new[] { ("Auth__SigningKey", SigningKey), ("Worker__Mode", "none") })
+        foreach (var (key, value) in new[] { ("Auth__SigningKey", SigningKey), ("Worker__Mode", "none"), ("Redis__ConnectionString", "") })
         {
             _previousEnvironment[key] = Environment.GetEnvironmentVariable(key);
             Environment.SetEnvironmentVariable(key, value);
         }
         Environment.CurrentDirectory = ApiDirectory();
-        Directory.CreateDirectory(_root);
-        Db = new SqlSugarClient(new ConnectionConfig
-        {
-            ConnectionString = $"Data Source={Path.Combine(_root, "identity.db")};Pooling=False",
-            DbType = DbType.Sqlite,
-            IsAutoCloseConnection = true,
-            InitKeyType = InitKeyType.Attribute,
-            ConfigureExternalServices = new ConfigureExternalServices
-            {
-                EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                EntityService = (property, column) =>
-                {
-                    column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name);
-                    // SQLite's DateTimeOffset support differs from PostgreSQL; keep a nullable storage column for auth queries.
-                    if (property.Name == nameof(ApplicationUser.LockoutEnd)) column.IsNullable = true;
-                }
-            }
-        });
+        Db = _database.CreateClient();
         Db.CodeFirst.InitTables(typeof(ApplicationUser), typeof(ApplicationRole), typeof(ApplicationUserRole),
             typeof(RefreshToken), typeof(AdminAuditEntry), typeof(LoginAuditEntry));
     }
@@ -206,7 +190,6 @@ public sealed class SessionRevocationFactory : WebApplicationFactory<Program>
             UserName = email,
             DisplayName = email,
             EmailConfirmed = true,
-            LockoutEnd = null
         };
         var result = await new UserService(Db).CreateAsync(user, password);
         Assert.True(result.Succeeded, string.Join("; ", result.Errors.Select(error => error.Description)));
@@ -248,9 +231,9 @@ public sealed class SessionRevocationFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
         if (!disposing) return;
         Db.Dispose();
+        _database.Dispose();
         Environment.CurrentDirectory = _previousWorkingDirectory;
         foreach (var (key, value) in _previousEnvironment) Environment.SetEnvironmentVariable(key, value);
-        if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
     }
 
     private static string ApiDirectory()

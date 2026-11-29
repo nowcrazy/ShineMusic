@@ -103,6 +103,13 @@ public static class SqlSugarSchemaBootstrap
         EnsureColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.ClientIp)));
         EnsureColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.ClientType)));
         EnsureColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.DeviceInfo)));
+        // 平台与设备分别保存；存量审计只补可空列，保留历史事实，不回填猜测的平台。
+        EnsureColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.ClientPlatform)), "varchar", 32);
+        EnsureColumn(db, logger, "login_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.LoginAuditEntry.ClientPlatform)), "varchar", 32);
+        EnsureColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.PublicIpv4)), "varchar", 15);
+        EnsureColumn(db, logger, "login_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.LoginAuditEntry.PublicIpv4)), "varchar", 15);
+        EnsureColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.LocalIpv4)), "varchar", 15);
+        EnsureColumn(db, logger, "login_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.LoginAuditEntry.LocalIpv4)), "varchar", 15);
         EnsureColumn(db, logger, "users", ToSnakeCase(nameof(ShineMusic.Model.Entities.ApplicationUser.TempAdminUntilUtc)), "timestamptz");
         EnsureColumn(db, logger, "refresh_tokens", ToSnakeCase(nameof(ShineMusic.Model.Entities.RefreshToken.SessionId)), "uuid");
         EnsureActiveRefreshSessionIndex(db);
@@ -121,12 +128,20 @@ public static class SqlSugarSchemaBootstrap
             EnsureColumn(db, logger, table, "album_artists_json", "text");
             EnsureColumn(db, logger, table, "original_genres_json", "text");
             EnsureColumn(db, logger, table, "metadata_audit_json", "text");
+            EnsureColumn(db, logger, table, "extension_metadata_json", "text");
+            EnsureColumn(db, logger, table, "region_category", "varchar", 32);
         }
         EnsureColumn(db, logger, "user_playlists", "import_snapshot_json", "text");
         EnsureColumn(db, logger, "external_download_tasks", "expected_title", "text");
         EnsureColumn(db, logger, "external_download_tasks", "expected_artists_json", "text");
         EnsureColumn(db, logger, "external_download_tasks", "expected_album_title", "text");
         EnsureColumn(db, logger, "external_download_tasks", "expected_duration_ms", "bigint");
+        // 双语歌词：仅补可空列，存量歌词仍作为原文使用。
+        EnsureColumn(db, logger, "lyrics", "role");
+        EnsureColumn(db, logger, "lyrics", "translation_of_lyric_id", "uuid");
+        EnsureColumn(db, logger, "library_import_items", "translated_lyrics", "text");
+        EnsureColumn(db, logger, "library_import_items", "translation_source");
+        EnsureColumn(db, logger, "library_import_items", "translation_provider_id");
         // 资产回滚保留期：存量库不会执行实体表同步，必须显式补列；旧资产保持 NULL。
         EnsureMediaAssetRetentionColumn(db, logger);
         EnsureLibraryWorkflowColumns(db, logger);
@@ -186,7 +201,8 @@ public static class SqlSugarSchemaBootstrap
     /// <summary>列不存在时直接 AddColumn 补可空列（默认 varchar(255)）；绝不走 CodeFirst 表同步（会误改既有列为 NOT NULL）。</summary>
     private static void EnsureColumn(ISqlSugarClient db, ILogger logger, string tableName, string columnName, string dataType = "varchar", int length = 255)
     {
-        if (db.DbMaintenance.IsAnyColumn(tableName, columnName)) return;
+        // 补列后同一进程可能再次初始化；读取实时元数据，避免缓存的“缺列”导致重复 ADD。
+        if (db.DbMaintenance.IsAnyColumn(tableName, columnName, false)) return;
         logger.LogInformation("SqlSugar schema patch: adding column {Table}.{Column}.", tableName, columnName);
         db.DbMaintenance.AddColumn(tableName, new DbColumnInfo
         {

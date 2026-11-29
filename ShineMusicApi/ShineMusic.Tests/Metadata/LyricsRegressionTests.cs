@@ -72,7 +72,7 @@ public sealed class LyricsRegressionTests
         Assert.False(LyricsValidation.ValidateIdentity(Query(), "test", "1", new("爱情陷阱 (Live)", "谭咏麟", null, 233.277)));
 
     [Fact]
-    public async Task DirectSourcePrecedesConfiguredExternal_EmbeddedStillFirst()
+    public async Task DirectSourcePrecedesConfiguredExternal_EmbeddedStillPreservedWhileCheckingTranslation()
     {
         var factory = new Factory(_ => new { code = 200, lrc = new { lyric = "[00:10]test" } });
         var external = new Stub("lrclib", (_, _) => throw new InvalidOperationException("must not run"));
@@ -80,7 +80,7 @@ public sealed class LyricsRegressionTests
         var query = Query() with { SourceProvider = "netease", SourceTrackId = "328076" };
         Assert.Equal("netease", (await resolver.ResolveAsync(query, default))?.Source);
         Assert.Equal("embedded", (await resolver.ResolveAsync(query with { EmbeddedLyrics = "local" }, default))?.Source);
-        Assert.Equal(1, factory.Calls);
+        Assert.Equal(2, factory.Calls);
     }
 
     [Theory]

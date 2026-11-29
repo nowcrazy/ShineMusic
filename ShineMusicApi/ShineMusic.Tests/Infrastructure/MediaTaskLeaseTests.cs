@@ -11,7 +11,7 @@ using Xunit;
 
 namespace ShineMusic.Tests.Infrastructure;
 
-/// <summary>用独立 SQLite 连接验证生产租约认领、心跳和恢复的 fencing 边界。</summary>
+/// <summary>用隔离 PostgreSQL schema 和独立连接验证生产租约认领、心跳和恢复的 fencing 边界。</summary>
 public sealed class MediaTaskLeaseTests
 {
     [Theory]
@@ -351,15 +351,15 @@ public sealed class MediaTaskLeaseTests
         Assert.Equal(2, f.Bus.Messages.Count);
         Assert.Contains((QueueNames.Imports, itemId), f.Bus.Messages);
         Assert.Contains((QueueNames.Downloads, downloadId), f.Bus.Messages);
-        Assert.Equal(later, f.Download(futureId).NextRetryAtUtc);
+        var expectedStoredRetry = later.AddTicks(-(later.Ticks % 10));
+        Assert.Equal(expectedStoredRetry, f.Download(futureId).NextRetryAtUtc);
         Assert.Equal(LibraryImportItemStatuses.ReadyToPublish, f.Import(readyId).Status);
         Assert.Null(f.Import(readyId).WorkerId);
     }
 
     private sealed class LeaseFixture : IDisposable
     {
-        private readonly string _root = Path.Combine(Path.GetTempPath(), "shine-media-lease-" + Guid.NewGuid().ToString("N"));
-        private readonly string _connectionString;
+        private readonly PostgresTestDatabase _database = new();
         private readonly MediaLeaseOptions _options;
         public SqlSugarClient Db { get; }
         public TestWorker First { get; }
@@ -369,9 +369,7 @@ public sealed class MediaTaskLeaseTests
 
         public LeaseFixture(int heartbeatSeconds = 15)
         {
-            Directory.CreateDirectory(_root);
             _options = new MediaLeaseOptions { HeartbeatSeconds = heartbeatSeconds };
-            _connectionString = $"Data Source={Path.Combine(_root, "leases.db")};Pooling=False;Default Timeout=10";
             Db = NewClient();
             Db.CodeFirst.InitTables<LibraryImportItem, ExternalDownloadTask, MessageOutboxEntry>();
             Db.CodeFirst.InitTables<MessageDeadLetter>();
@@ -381,18 +379,7 @@ public sealed class MediaTaskLeaseTests
                 NullLogger<MediaQueueRecoveryJob>.Instance);
         }
 
-        private SqlSugarClient NewClient() => new(new ConnectionConfig
-        {
-            ConnectionString = _connectionString,
-            DbType = DbType.Sqlite,
-            IsAutoCloseConnection = true,
-            InitKeyType = InitKeyType.Attribute,
-            ConfigureExternalServices = new ConfigureExternalServices
-            {
-                EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-            }
-        });
+        private SqlSugarClient NewClient() => _database.CreateClient();
 
         private TestWorker NewWorker()
         {
@@ -486,7 +473,7 @@ public sealed class MediaTaskLeaseTests
             First.Dispose();
             Second.Dispose();
             Db.Dispose();
-            Directory.Delete(_root, recursive: true);
+            _database.Dispose();
         }
     }
 

@@ -103,8 +103,20 @@ jobs:
       - name: 会话离线与并发回归
         run: yarn test:session
 
+      - name: 客户端公网 IPv4 探测回归
+        run: yarn test:client-public-ip
+
+      - name: 客户端局域网 IPv4 获取回归
+        run: yarn test:client-local-ip
+
       - name: 通知栏插件降级与回归
         run: yarn test:music-notification
+
+      - name: 双语歌词配对与播放隔离回归
+        run: yarn test:lyrics
+
+      - name: 导入原译文保存回归
+        run: yarn test:import-lyrics
 
       - name: 原件导出与 Android 保存回归
         run: yarn test:original-audio
@@ -161,6 +173,12 @@ jobs:
 
       - name: 会话离线与并发回归
         run: yarn test:session
+
+      - name: 公网 IPv4 探测与日志展示回归
+        run: yarn test:public-ip
+
+      - name: 局域网 IPv4 获取回归
+        run: yarn test:local-ip
 
       - name: 原件导出回归
         run: yarn test:original-audio

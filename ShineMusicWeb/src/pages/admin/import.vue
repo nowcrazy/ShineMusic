@@ -88,10 +88,12 @@ const bulkReviewing = ref(false)
 const selectedItems = ref<ApiLibraryImportItem[]>([])
 const forceFulfill = ref(false)
 const overrideReason = ref('')
+const translationConfirmed = ref(false)
 const form = reactive({
   title: '',
   artists: '',
   albumTitle: '',
+  regionCategory: '',
   trackNumber: '' as string | number,
   discNumber: '' as string | number,
   releaseYear: '' as string | number,
@@ -100,8 +102,12 @@ const form = reactive({
   albumArtists: '',
   originalGenres: '',
   genres: '',
+  extensionMetadataText: '{}',
   lyrics: '',
+  translatedLyrics: '',
 })
+const originalLyricsChanged = computed(() => form.lyrics.trim() !== (current.value?.metadata.lyrics ?? ''))
+watch(() => form.lyrics, () => { translationConfirmed.value = false })
 
 const uploadOpen = ref(false)
 const uploading = ref(false)
@@ -156,9 +162,11 @@ function scoreSegments(bd: NonNullable<ApiLibraryImportItem['scoreBreakdown']>) 
     return '#ef4444'
   }
   return [
-    { label: '身份', score: bd.identity.score, max: bd.identity.maxScore, pct: (bd.identity.score / bd.identity.maxScore) * 100, reason: bd.identity.reason, color: tone(bd.identity) },
-    { label: '音质', score: bd.quality.score, max: bd.quality.maxScore, pct: (bd.quality.score / bd.quality.maxScore) * 100, reason: bd.quality.reason, color: tone(bd.quality) },
-    { label: '元数据', score: bd.metadata.score, max: bd.metadata.maxScore, pct: (bd.metadata.score / bd.metadata.maxScore) * 100, reason: bd.metadata.reason, color: tone(bd.metadata) },
+    { label: '歌曲名', score: bd.title.score, max: bd.title.maxScore, pct: (bd.title.score / bd.title.maxScore) * 100, reason: bd.title.reason, color: tone(bd.title) },
+    { label: '歌手', score: bd.artists.score, max: bd.artists.maxScore, pct: (bd.artists.score / bd.artists.maxScore) * 100, reason: bd.artists.reason, color: tone(bd.artists) },
+    { label: '专辑', score: bd.album.score, max: bd.album.maxScore, pct: (bd.album.score / bd.album.maxScore) * 100, reason: bd.album.reason, color: tone(bd.album) },
+    { label: '时长', score: bd.duration.score, max: bd.duration.maxScore, pct: (bd.duration.score / bd.duration.maxScore) * 100, reason: bd.duration.reason, color: tone(bd.duration) },
+    { label: '地区', score: bd.region.score, max: bd.region.maxScore, pct: (bd.region.score / bd.region.maxScore) * 100, reason: bd.region.reason, color: tone(bd.region) },
     { label: '歌词', score: bd.lyrics.score, max: bd.lyrics.maxScore, pct: (bd.lyrics.score / bd.lyrics.maxScore) * 100, reason: bd.lyrics.reason, color: tone(bd.lyrics) },
   ]
 }
@@ -227,10 +235,12 @@ function search() {
 }
 
 function openReview(item: ApiLibraryImportItem) {
+  translationConfirmed.value = false
   current.value = item
   form.title = item.metadata.title ?? ''
   form.artists = item.metadata.artists.join('、')
   form.albumTitle = item.metadata.albumTitle ?? ''
+  form.regionCategory = item.metadata.regionCategory ?? ''
   form.trackNumber = item.metadata.trackNumber ?? ''
   form.discNumber = item.metadata.discNumber ?? ''
   form.releaseYear = item.metadata.releaseYear ?? ''
@@ -239,7 +249,9 @@ function openReview(item: ApiLibraryImportItem) {
   form.albumArtists = (item.metadata.albumArtists ?? []).join('、')
   form.originalGenres = (item.metadata.originalGenres ?? []).join('、')
   form.genres = item.metadata.genres.join('、')
+  form.extensionMetadataText = JSON.stringify(item.metadata.extensionMetadata ?? {}, null, 2)
   form.lyrics = item.metadata.lyrics ?? ''
+  form.translatedLyrics = item.metadata.translatedLyrics ?? ''
   forceFulfill.value = false
   overrideReason.value = ''
   drawerOpen.value = true
@@ -247,6 +259,12 @@ function openReview(item: ApiLibraryImportItem) {
 
 function splitValues(value: string) {
   return [...new Set(value.split(/[、,，]/).map((part) => part.trim()).filter(Boolean))]
+}
+
+function parseExtensionMetadata(value: string): Record<string, unknown> {
+  const parsed: unknown = value.trim() ? JSON.parse(value) : {}
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('扩展元数据必须是 JSON 对象')
+  return parsed as Record<string, unknown>
 }
 
 function optionalNumber(value: string | number) {
@@ -259,24 +277,39 @@ function optionalNumber(value: string | number) {
 async function saveMetadata() {
   const item = current.value
   if (!item || saving.value) return
+  if (form.lyrics.length > 20000 || form.translatedLyrics.length > 20000) {
+    ElMessage.warning('原文和中文译文各不能超过 20,000 个字符')
+    return
+  }
+  let extensionMetadata: Record<string, unknown>
+  try {
+    extensionMetadata = parseExtensionMetadata(form.extensionMetadataText)
+  } catch {
+    ElMessage.warning('扩展元数据必须是有效的 JSON 对象')
+    return
+  }
   saving.value = true
   try {
     const updated = await updateImportItem(item.id, {
       title: form.title.trim() !== (item.metadata.title ?? '') ? form.title.trim() || undefined : undefined,
       artists: form.artists !== item.metadata.artists.join('、') ? splitValues(form.artists) : undefined,
       albumTitle: form.albumTitle.trim() !== (item.metadata.albumTitle ?? '') ? form.albumTitle.trim() : undefined,
+      regionCategory: form.regionCategory !== (item.metadata.regionCategory ?? '') ? form.regionCategory || null : undefined,
       trackNumber: (optionalNumber(form.trackNumber) ?? 0) !== (item.metadata.trackNumber ?? 0) ? optionalNumber(form.trackNumber) ?? 0 : undefined,
       discNumber: (optionalNumber(form.discNumber) ?? 0) !== (item.metadata.discNumber ?? 0) ? optionalNumber(form.discNumber) ?? 0 : undefined,
       releaseYear: (optionalNumber(form.releaseYear) ?? 0) !== (item.metadata.releaseYear ?? 0) ? optionalNumber(form.releaseYear) ?? 0 : undefined,
       genres: form.genres !== item.metadata.genres.join('、') ? splitValues(form.genres) : undefined,
       lyrics: form.lyrics.trim() !== (item.metadata.lyrics ?? '') ? form.lyrics.trim() : undefined,
+      translatedLyrics: translationConfirmed.value || form.translatedLyrics.trim() !== (item.metadata.translatedLyrics ?? '') ? form.translatedLyrics.trim() : undefined,
       releaseDate: form.releaseDate.trim() !== (item.metadata.releaseDate ?? '') ? form.releaseDate.trim() : undefined,
       isrc: form.isrc.trim() !== (item.metadata.isrc ?? '') ? form.isrc.trim() : undefined,
       albumArtists: form.albumArtists !== (item.metadata.albumArtists ?? []).join('、') ? splitValues(form.albumArtists) : undefined,
       originalGenres: form.originalGenres !== (item.metadata.originalGenres ?? []).join('、') ? splitValues(form.originalGenres) : undefined,
+      extensionMetadata,
     })
     current.value = { ...updated }
     replaceRow(current.value)
+    fillForm(current.value)
     ElMessage.success('元数据已保存')
   } catch (error) {
     ElMessage.error(describeError(error, '保存失败'))
@@ -483,6 +516,7 @@ async function dismiss(item: ApiLibraryImportItem) {
 }
 
 function fillForm(item: ApiLibraryImportItem) {
+  translationConfirmed.value = false
   form.title = item.metadata.title ?? ''
   form.artists = item.metadata.artists.join('、')
   form.albumTitle = item.metadata.albumTitle ?? ''
@@ -494,7 +528,33 @@ function fillForm(item: ApiLibraryImportItem) {
   form.albumArtists = (item.metadata.albumArtists ?? []).join('、')
   form.originalGenres = (item.metadata.originalGenres ?? []).join('、')
   form.genres = item.metadata.genres.join('、')
+  form.extensionMetadataText = JSON.stringify(item.metadata.extensionMetadata ?? {}, null, 2)
   form.lyrics = item.metadata.lyrics ?? ''
+  form.translatedLyrics = item.metadata.translatedLyrics ?? ''
+}
+
+async function importTranslationFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!/\.(lrc|txt)$/i.test(file.name) || file.size > 512 * 1024) {
+    ElMessage.warning('请选择不超过 512 KB 的 .lrc / .txt 文件')
+    return
+  }
+  const itemId = current.value?.id
+  try {
+    const text = await file.text()
+    if (current.value?.id !== itemId) return
+    if (text.length > 20000) {
+      ElMessage.warning('中文译文不能超过 20,000 个字符，请缩短后重新导入')
+      return
+    }
+    form.translatedLyrics = text
+    ElMessage.success('中文译文已读取，保存元数据后生效')
+  } catch {
+    ElMessage.error('译文文件读取失败')
+  }
 }
 
 function replaceRow(item: ApiLibraryImportItem) {
@@ -858,7 +918,8 @@ onMounted(() => {
         </div>
 
         <el-form label-position="top" class="edit-form">
-          <el-form-item label="曲名">
+          <el-divider content-position="left">核心信息</el-divider>
+          <el-form-item label="歌曲名">
             <el-input v-model="form.title" placeholder="留空则使用源文件解析结果" />
           </el-form-item>
           <el-form-item label="艺人（顿号或逗号分隔）">
@@ -867,6 +928,15 @@ onMounted(() => {
           <el-form-item label="专辑">
             <el-input v-model="form.albumTitle" />
           </el-form-item>
+          <el-form-item label="地区">
+            <el-select v-model="form.regionCategory" clearable placeholder="选择地区">
+              <el-option label="华语" value="华语" />
+              <el-option label="欧美" value="欧美" />
+              <el-option label="日韩" value="日韩" />
+              <el-option label="其他" value="其他" />
+            </el-select>
+          </el-form-item>
+          <el-divider content-position="left">扩展元数据（可选）</el-divider>
           <div class="form-row">
             <el-form-item label="曲序">
               <el-input v-model="form.trackNumber" type="number" />
@@ -893,8 +963,22 @@ onMounted(() => {
           <el-form-item label="风格（顿号或逗号分隔）">
             <el-input v-model="form.genres" />
           </el-form-item>
-          <el-form-item label="歌词">
+          <el-form-item label="自定义扩展字段（JSON 对象，可留空）">
+            <el-input v-model="form.extensionMetadataText" type="textarea" :rows="6" maxlength="16384" placeholder="{&#10;  &quot;mood&quot;: &quot;calm&quot;&#10;}" />
+          </el-form-item>
+          <el-divider content-position="left">歌词</el-divider>
+          <el-form-item label="原文歌词">
             <el-input v-model="form.lyrics" type="textarea" :rows="6" placeholder="可粘贴 LRC 或纯文本歌词" />
+            <span v-if="originalLyricsChanged && current.metadata.translatedLyrics" class="text-muted">修改原文会清除旧译文，请核对后确认保留或重新填写。</span>
+          </el-form-item>
+          <el-form-item label="中文译文（可选）">
+            <el-input v-model="form.translatedLyrics" type="textarea" :rows="6" placeholder="粘贴中文译文；逐行对照请使用与原文时间轴一致的 LRC" />
+            <div class="translation-tools">
+              <label><input type="file" accept=".lrc,.txt" @change="importTranslationFile" /></label>
+              <span class="text-muted">{{ form.translatedLyrics.trim() ? '已有中文译文' : '暂缺中文译文，可稍后补充，不影响发布' }}</span>
+              <span v-if="current.metadata.translationSource" class="text-muted">来源：{{ current.metadata.translationSource }}</span>
+              <el-button v-if="originalLyricsChanged && form.translatedLyrics.trim()" size="small" :type="translationConfirmed ? 'success' : 'default'" @click="translationConfirmed = !translationConfirmed">{{ translationConfirmed ? '已确认译文适用' : '核对后保留这份译文' }}</el-button>
+            </div>
           </el-form-item>
 
           <el-form-item v-if="matchAlert && matchAlert.kind !== 'match'" label="强制关联需求">
@@ -953,6 +1037,7 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.translation-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; width: 100%; margin-top: 8px; font-size: 12px; }
 .heading-actions {
   display: flex;
   gap: 10px;

@@ -26,12 +26,13 @@ using ShineMusic.Model.Options;
 using ShineMusic.Repository.Data;
 using ShineMusic.Service;
 using ShineMusic.Tests.Acceptance;
+using ShineMusic.Tests.Infrastructure;
 using SqlSugar;
 using Xunit;
 
 namespace ShineMusic.Tests.Integration;
 
-/// <summary>Real authorization, file responses, SQLite selection and original byte readback.</summary>
+/// <summary>Real authorization, file responses, PostgreSQL selection and original byte readback.</summary>
 public sealed class OriginalAudioExportTests
 {
     [Theory]
@@ -298,6 +299,7 @@ internal sealed class OriginalAudioExportTestHost : IDisposable
     private readonly WebApplication application;
     internal string Root { get; } = Directory.CreateTempSubdirectory("shine-original-export-").FullName;
     internal string LibraryRoot => Path.Combine(Root, "library");
+    private readonly PostgresTestDatabase database = new();
     internal SqlSugarClient Db { get; }
     internal LibraryStoragePaths Paths { get; }
     internal HttpClient Client { get; }
@@ -306,16 +308,7 @@ internal sealed class OriginalAudioExportTestHost : IDisposable
     internal OriginalAudioExportTestHost()
     {
         Directory.CreateDirectory(LibraryRoot);
-        Db = new SqlSugarClient(new ConnectionConfig
-        {
-            ConnectionString = $"Data Source={Path.Combine(Root, "export.db")};Pooling=False", DbType = DbType.Sqlite,
-            IsAutoCloseConnection = true, InitKeyType = InitKeyType.Attribute,
-            ConfigureExternalServices = new ConfigureExternalServices
-            {
-                EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-            }
-        });
+        Db = database.CreateClient();
         Db.CodeFirst.InitTables<Track, MediaAsset>();
         Paths = new LibraryStoragePaths(Options.Create(new StorageOptions { LibraryRoot = LibraryRoot }),
             new TestEnvironment { ContentRootPath = Root });
@@ -378,10 +371,23 @@ internal sealed class OriginalAudioExportTestHost : IDisposable
     internal Uri MyUrl(Guid trackId) => new(Client.BaseAddress!, $"/api/v1/me/library/{trackId}/original");
     public void Dispose()
     {
-        Client.Dispose();
-        application.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        Db.Dispose();
-        Directory.Delete(Root, recursive: true);
+        try { Client.Dispose(); }
+        finally
+        {
+            try { application.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            finally
+            {
+                try { Db.Dispose(); }
+                finally
+                {
+                    try { database.Dispose(); }
+                    finally
+                    {
+                        if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true);
+                    }
+                }
+            }
+        }
     }
 
     private sealed class ExportControllerFeatureProvider : IApplicationFeatureProvider<ControllerFeature>

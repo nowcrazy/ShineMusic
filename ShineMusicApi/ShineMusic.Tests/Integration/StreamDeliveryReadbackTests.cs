@@ -172,6 +172,7 @@ public sealed class StreamDeliveryReadbackTests : IClassFixture<StreamTestFactor
         Assert.Contains("no-cache", response.Headers.CacheControl?.ToString(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal(16, bytes.Length);
         Assert.Equal(1, _factory.TemporaryPlayback.TranscodeCount);
+        await _factory.TemporaryPlayback.LastLeaseDisposal.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.True(_factory.TemporaryPlayback.LastLeaseDisposed);
     }
 
@@ -297,6 +298,7 @@ public sealed class StreamTestFactory : WebApplicationFactory<Program>
             // Worker:Mode 在 Program.cs 顶层决定 HostedService 注册，WAF 的 ConfigureAppConfiguration 太晚，
             // 只能靠环境变量（CreateBuilder 会加载）。
             ("Worker__Mode", "none"),
+            ("Redis__ConnectionString", ""),
             ("Features__AnonymousPlayback", anonymousPlaybackEnabled ? "true" : "false"),
         ];
         foreach (var (key, value) in _environmentOverrides)
@@ -389,6 +391,7 @@ public sealed class FakeTemporaryPlaybackService : ITemporaryPlaybackService
     private const int OutputSizeBytes = 4096;
     public int TranscodeCount { get; private set; }
     public bool LastLeaseDisposed { get; private set; }
+    public Task LastLeaseDisposal { get; private set; } = Task.CompletedTask;
 
     public async Task<TemporaryPlaybackLease> GetAacAsync(
         Guid trackId, string originalFilePath, string sourceIdentity, CancellationToken cancellationToken)
@@ -398,9 +401,13 @@ public sealed class FakeTemporaryPlaybackService : ITemporaryPlaybackService
         await File.WriteAllBytesAsync(path, Enumerable.Repeat((byte)0xF0, OutputSizeBytes).ToArray(), cancellationToken);
         var info = new FileInfo(path);
         var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+        var disposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        LastLeaseDisposed = false;
+        LastLeaseDisposal = disposal.Task;
         return new TemporaryPlaybackLease(stream, info.Length, new DateTimeOffset(info.LastWriteTimeUtc), $"\"{info.Length:x}-{info.LastWriteTimeUtc.Ticks:x}\"", () =>
         {
             LastLeaseDisposed = true;
+            disposal.TrySetResult();
             return ValueTask.CompletedTask;
         });
     }

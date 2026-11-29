@@ -1,3 +1,4 @@
+using ShineMusic.Tests.Infrastructure;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -161,22 +162,14 @@ public sealed class StorageReviewRetentionTests
         internal static readonly byte[] Bytes = [1, 2, 3, 4, 5, 6];
         private string Root { get; } = Directory.CreateTempSubdirectory("shine-review-retention-").FullName;
         internal string LibraryRoot => Path.Combine(Root, "library");
+        private readonly PostgresTestDatabase database = new();
         internal SqlSugarClient Db { get; }
         internal StorageGovernanceService Service { get; }
 
         internal Fixture()
         {
             Directory.CreateDirectory(LibraryRoot);
-            Db = new SqlSugarClient(new ConnectionConfig
-            {
-                ConnectionString = $"Data Source={Path.Combine(Root, "retention.db")};Pooling=False",
-                DbType = DbType.Sqlite, IsAutoCloseConnection = true, InitKeyType = InitKeyType.Attribute,
-                ConfigureExternalServices = new ConfigureExternalServices
-                {
-                    EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                    EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-                }
-            });
+            Db = database.CreateClient();
             Db.CodeFirst.InitTables(typeof(Track), typeof(MediaAsset), typeof(Artwork), typeof(Album), typeof(Artist),
                 typeof(TrackArtist), typeof(TrackGenre), typeof(EditorialCollection), typeof(LibraryWorkflowReview),
                 typeof(TrackComment), typeof(TrackCommentLike), typeof(Favorite), typeof(UserPlaylistTrack),
@@ -229,6 +222,6 @@ public sealed class StorageReviewRetentionTests
         }
 
         internal bool Exists(string key) => System.IO.File.Exists(Path.Combine(LibraryRoot, key));
-        public void Dispose() { Db.Dispose(); Directory.Delete(Root, recursive: true); }
+        public void Dispose() { Db.Dispose(); database.Dispose(); Directory.Delete(Root, recursive: true); }
     }
 }

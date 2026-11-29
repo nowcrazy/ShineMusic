@@ -172,6 +172,15 @@ public sealed class LibraryImportItem
     /// <summary>外部歌词源返回的记录 ID（如 LRCLIB 的 id），用于回溯匹配结果；非外部来源为 null。</summary>
     [SugarColumn(IsNullable = true)]
     public string? LyricsProviderId { get; set; }
+    /// <summary>与当前原文配对的中文译文；缺失时不阻断入库或播放。</summary>
+    [SugarColumn(ColumnDataType = "text", IsNullable = true)]
+    public string? TranslatedLyrics { get; set; }
+    /// <summary>译文来源，与原文来源独立记录。</summary>
+    [SugarColumn(IsNullable = true)]
+    public string? TranslationSource { get; set; }
+    /// <summary>译文来源平台记录标识。</summary>
+    [SugarColumn(IsNullable = true)]
+    public string? TranslationProviderId { get; set; }
     /// <summary>碟内曲目序号（标签 Track）。</summary>
     [SugarColumn(IsNullable = true)]
     public int? TrackNumber { get; set; }
@@ -196,6 +205,9 @@ public sealed class LibraryImportItem
     /// <summary>逐字段来源、人工锁与冲突审计。</summary>
     [SugarColumn(ColumnDataType = "text", IsNullable = true)]
     public string? MetadataAuditJson { get; set; }
+    /// <summary>用户定义的扩展元数据 JSON 对象；核心曲名、艺人、专辑和歌词单独保存。</summary>
+    [SugarColumn(ColumnDataType = "text", IsNullable = true)]
+    public string? ExtensionMetadataJson { get; set; }
     /// <summary>iTunes 曲目 ID（溯源用）；来自外部元数据源，非必须。</summary>
     [SugarColumn(IsNullable = true)]
     public long? ItunesTrackId { get; set; }
@@ -244,13 +256,13 @@ public sealed class LibraryImportItem
     /// <summary>上传者是否明确选择将此曲目送入高质量公共曲库候选审核。</summary>
     public bool ParticipatesInPublicReview { get; set; }
     /// <summary>外部音源标识（audius/jamendo）：仅音源抓歌条目有值，null 表示手动上传/用户上传；
-    /// 导入流水线据此对音源条目启用「评分直通入库」闸门。</summary>
+    /// 导入流水线据此选择音源评分阈值和自动发布策略。</summary>
     [SugarColumn(IsNullable = true)]
     public string? SourceProvider { get; set; }
     /// <summary>音源条目的自动评分（0-100）；转码完成后计算，未评分为 null。人工审核页展示辅助决策。</summary>
     [SugarColumn(IsNullable = true)]
     public int? AutoScore { get; set; }
-    /// <summary>评分分项明细（JSON），记录音质/元数据/歌词各维度得分与扣分原因。</summary>
+    /// <summary>评分分项明细（JSON），记录歌曲名、歌手、专辑、时长、地区、歌词各维度得分与原因。</summary>
     [SugarColumn(ColumnDataType = "text", IsNullable = true)]
     public string? AutoScoreBreakdownJson { get; set; }
     /// <summary>入库发布时创建的曲目 Id：用户上传私有入库与管理员发布（含音源直通）均回填，供反查曲目/歌词状态与预览回退使用。</summary>

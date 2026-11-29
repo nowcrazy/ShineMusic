@@ -1,5 +1,6 @@
 import { t } from '@/locale'
 import { getAccessToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
 import { API_PREFIX, ApiError, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, refreshAccessToken, resolveUrl, trackApiRequest } from './http'
 import { isOriginalAudioContentType, originalAudioFileName, saveOriginalAudioBlob } from './original-audio-file'
 // #ifdef APP-PLUS
@@ -19,7 +20,7 @@ export async function downloadMyOriginalAudio(trackId: string, title: string): P
         assertApiRequestOrigin(context, target)
         const token = getAccessToken()
         return fetch(target, {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          headers: { ...clientInfoHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
           signal: controller.signal,
           redirect: 'error',
         })

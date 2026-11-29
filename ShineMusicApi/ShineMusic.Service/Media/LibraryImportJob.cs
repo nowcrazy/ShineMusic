@@ -141,16 +141,12 @@ public sealed class LibraryImportJob(
             var warnings = metadata.Warnings.ToList();
             var sourceTask = item.SourceProvider is null ? null : await db.Queryable<ExternalDownloadTask>()
                 .FirstAsync(task => task.ImportItemId == item.Id, cancellationToken);
-            var lyricsQuery = CreateLyricsQuery(item, metadata.Lyrics, sourcePath, sourceTask);
-            var lyricsMatch = MetadataMerge.Locked(item, "lyrics") || !string.IsNullOrWhiteSpace(item.Lyrics)
-                ? null : await lyricsResolver.ResolveAsync(lyricsQuery, cancellationToken);
-            if (lyricsMatch is not null && !MetadataMerge.Locked(item, "lyrics") && string.IsNullOrWhiteSpace(item.Lyrics))
-            {
-                item.Lyrics = lyricsMatch.Content;
-                item.LyricsSource = lyricsMatch.Source;
-                item.LyricsConfidence = lyricsMatch.Confidence;
-                item.LyricsProviderId = lyricsMatch.ProviderId;
-            }
+            var lyricsQuery = CreateLyricsQuery(item, item.Lyrics ?? metadata.Lyrics, sourcePath, sourceTask);
+            var shouldResolveLyrics = string.IsNullOrWhiteSpace(item.Lyrics)
+                ? !MetadataMerge.Locked(item, "lyrics")
+                : string.IsNullOrWhiteSpace(item.TranslatedLyrics) && !MetadataMerge.Locked(item, "translatedLyrics");
+            var lyricsMatch = shouldResolveLyrics ? await lyricsResolver.ResolveAsync(lyricsQuery, cancellationToken) : null;
+            ImportLyrics.ApplyMatch(item, lyricsMatch);
             if (lyricsQuery.Diagnostics.Count > 0)
             {
                 var audit = MetadataMerge.Audit(item.MetadataAuditJson);
@@ -231,12 +227,15 @@ public sealed class LibraryImportJob(
                 // 未达标/开关关闭/直通失败一律转人工审核（不自动丢弃）。
                 if (item.SourceProvider is not null)
                 {
-                    var identityDecision = await ResolveIdentityDecisionAsync(item, cancellationToken);
-                    var score = SourceDownload.SourceScoreCalculator.Calculate(item, identityDecision, sourceDownloadOptions.Value.ScoreWeights);
+                    var identity = SourceDownload.SourceScoreCalculator.EvaluateTaskIdentity(item, sourceTask);
+                    var score = SourceDownload.SourceScoreCalculator.Calculate(item, sourceDownloadOptions.Value.ScoreWeights, identity);
                     item.AutoScore = score.Total;
                     item.AutoScoreBreakdownJson = score.ToBreakdownJson();
 
-                    if (sourceDownloadOptions.Value.AutoPublishEnabled)
+                    if (AutoPublishPolicy.ShouldAutoPublish(
+                            hasSourceProvider: true,
+                            score.Total,
+                            Thresholds()))
                     {
                         // PublishAsync 的前置守卫要求「已审核 + ReadyToPublish」，直通即视为评分审核通过。
                         item.IsMetadataReviewed = true;
@@ -272,8 +271,8 @@ public sealed class LibraryImportJob(
                 else
                 {
                     // 管理员手动导入：与音源抓歌相同，转码完成后评分；达标直通发布，未达标转人工审核。
-                    var identityDecision = await ResolveIdentityDecisionAsync(item, cancellationToken);
-                    var score = SourceDownload.SourceScoreCalculator.Calculate(item, identityDecision, sourceDownloadOptions.Value.ScoreWeights);
+                    var identity = SourceDownload.SourceScoreCalculator.EvaluateTaskIdentity(item, sourceTask);
+                    var score = SourceDownload.SourceScoreCalculator.Calculate(item, sourceDownloadOptions.Value.ScoreWeights, identity);
                     item.AutoScore = score.Total;
                     item.AutoScoreBreakdownJson = score.ToBreakdownJson();
 
@@ -453,10 +452,12 @@ public sealed class LibraryImportJob(
             DiscNumber = item.DiscNumber,
             ReleaseYear = item.ReleaseYear,
             ReleaseDate = item.ReleaseDate,
+            RegionCategory = item.RegionCategory,
             Isrc = item.Isrc,
             AlbumArtistsJson = item.AlbumArtistsJson,
             OriginalGenresJson = item.OriginalGenresJson,
             MetadataAuditJson = item.MetadataAuditJson,
+            ExtensionMetadataJson = item.ExtensionMetadataJson,
             DurationMs = item.DurationMs,
             AddedAtUtc = DateTimeOffset.UtcNow,
             // 私有：PublishedAt 为空，前台查询天然不可见，仅上传者本人可播放。
@@ -550,22 +551,7 @@ public sealed class LibraryImportJob(
         }
 
         // 歌词：内嵌/旁挂/外部源自动匹配的结果直接落库（来源与置信度一并保留）。
-        Lyric? lyric = null;
-        if (!string.IsNullOrWhiteSpace(item.Lyrics))
-        {
-            var isLrc = System.Text.RegularExpressions.Regex.IsMatch(item.Lyrics, @"\[\d{1,2}:\d{1,2}");
-            lyric = new Lyric
-            {
-                TrackId = track.Id,
-                Language = null,
-                Format = isLrc ? LyricFormats.Lrc : LyricFormats.Plain,
-                Content = item.Lyrics,
-                IsDefault = true,
-                Source = item.LyricsSource ?? LyricsSources.Manual,
-                Confidence = item.LyricsConfidence ?? 1.0,
-                ProviderId = item.LyricsProviderId
-            };
-        }
+        var importedLyrics = ImportLyrics.CreateRecords(item, track.Id);
 
         // 曲目创建链路（封面/专辑/艺人/流派/歌词/资产/用户引用）同事务提交，等价原先单次 SaveChanges 的原子性。
         await db.Ado.BeginTranAsync();
@@ -632,7 +618,7 @@ public sealed class LibraryImportJob(
                     .ToStorage()
                     .AsInsertable.ExecuteCommandAsync(cancellationToken);
             }
-            if (lyric is not null)
+            foreach (var lyric in importedLyrics)
                 await db.Insertable(lyric).ExecuteCommandAsync(cancellationToken);
             await db.Insertable(playbackAsset).ExecuteCommandAsync(cancellationToken);
             await db.Insertable(new UserLibraryItem { UserId = uploaderId, TrackId = track.Id }).ExecuteCommandAsync(cancellationToken);
@@ -679,7 +665,7 @@ public sealed class LibraryImportJob(
     }
 
     /// <summary>仅把与当前条目身份一致的关联下载任务ID用于同源歌词查询。</summary>
-    internal static LyricsQuery CreateLyricsQuery(LibraryImportItem item, string? embedded, string? path,
+    public static LyricsQuery CreateLyricsQuery(LibraryImportItem item, string? embedded, string? path,
         ExternalDownloadTask? sourceTask)
     {
         var artists = DeserializeArtistsList(item.ArtistsJson);
@@ -691,38 +677,6 @@ public sealed class LibraryImportJob(
                 .Verdict == IdentityVerdict.Matched;
         return new(item.Title, artists, item.AlbumTitle, item.DurationMs, embedded, path,
             trusted ? sourceTask!.SourceProvider : null, trusted ? sourceTask!.ProviderTrackId : null);
-    }
-
-    /// <summary>反查原始目标身份，供导入评分与审核使用。</summary>
-    private async Task<IdentityDecision?> ResolveIdentityDecisionAsync(
-        LibraryImportItem item, CancellationToken cancellationToken)
-    {
-        var taskSnapshot = await db.Queryable<ExternalDownloadTask>()
-            .Where(task => task.ImportItemId == item.Id)
-            .Select(task => new { task.Title, task.ArtistsJson, task.DurationMs,
-                task.ExpectedTitle, task.ExpectedArtistsJson, task.ExpectedDurationMs })
-            .FirstAsync(cancellationToken);
-        if (taskSnapshot is null)
-            return null;
-        var expectedTitle = taskSnapshot.ExpectedTitle ?? taskSnapshot.Title;
-        var expectedArtistsJson = taskSnapshot.ExpectedArtistsJson ?? taskSnapshot.ArtistsJson;
-        var expectedDuration = taskSnapshot.ExpectedTitle is not null ? taskSnapshot.ExpectedDurationMs : taskSnapshot.DurationMs;
-        if (string.IsNullOrWhiteSpace(expectedTitle))
-            return null;
-
-        var expectedArtists = DeserializeArtistsList(expectedArtistsJson);
-        if (expectedArtists.Count == 0)
-            return null;
-
-        var expected = new TrackIdentity(expectedTitle, expectedArtists, expectedDuration);
-
-        var candidateArtists = PublishGate.DeserializeList(item.ArtistsJson);
-        var candidate = new TrackIdentity(
-            item.Title ?? string.Empty,
-            candidateArtists,
-            item.DurationMs);
-
-        return TrackIdentityMatcher.Evaluate(expected, candidate);
     }
 
     /// <summary>反序列化艺人 JSON 列表（与 PublishGate.DeserializeList 逻辑一致，但本类已有该方法）。</summary>
@@ -896,11 +850,12 @@ public sealed class LibraryImportRetrySweepJob(
                 && item.UpdatedAtUtc < autoPublishStuckThreshold
                 && (item.SourceProvider != null || item.AutoScore != null)
                 && (
-                    // 音源抓歌条目：AutoPublishEnabled 开 + 分数 ≥ 阈值
+                    // 音源抓歌条目：评分开关开启且分数达到音源阈值
                     (item.SourceProvider != null
-                        && sourceDownloadOptions.Value.AutoPublishEnabled)
+                        && sourceDownloadOptions.Value.AutoPublishEnabled
+                        && item.AutoScore >= srcThreshold)
                     ||
-                    // 管理员手动导入条目：AutoPublishEnabled 开 + 分数 ≥ 阈值
+                    // 管理员手动导入条目：评分开关开启且分数达到手动导入阈值
                     (item.SourceProvider == null
                         && libraryImportOptions.Value.AutoPublishEnabled
                         && item.AutoScore >= libThreshold)

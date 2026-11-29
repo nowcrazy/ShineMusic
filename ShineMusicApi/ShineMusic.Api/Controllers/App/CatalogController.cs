@@ -468,7 +468,8 @@ public sealed class CatalogController : ControllerBase
             track.DurationMs,
             ArtworkUrl(track.ArtworkId ?? track.Album?.ArtworkId),
             primaryAsset is null ? null : new AudioDto(primaryAsset.Container, primaryAsset.Codec, primaryAsset.BitrateKbps),
-            track.ReleaseDate, track.Isrc, MetadataMerge.List(track.AlbumArtistsJson), MetadataMerge.List(track.OriginalGenresJson).Where(name => !name.Contains('\uFFFD')).ToArray());
+            track.ReleaseDate, track.Isrc, MetadataMerge.List(track.AlbumArtistsJson), MetadataMerge.List(track.OriginalGenresJson).Where(name => !name.Contains('\uFFFD')).ToArray(),
+            ExtensionMetadataDocument.Read(track.ExtensionMetadataJson), track.RegionCategory);
     }
 
     /// <summary>批量构造歌单摘要：按集合 Id 统计各自「已发布曲目」数量（数据库行数口径），再映射 DTO。</summary>

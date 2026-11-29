@@ -671,4 +671,32 @@ async function handleLogout() {
   display: flex;
   gap: 12px;
 }
+/* 视觉升级：以更强的层次和低对比边界区分导航与工作区 */
+.layout {
+  background: radial-gradient(circle at 88% -12%, rgba(22, 166, 106, 0.1), transparent 34%), var(--adm-page-bg);
+}
+
+.aside { box-shadow: 10px 0 32px rgba(5, 25, 18, 0.12); position: relative; z-index: 2; }
+.brand { height: 72px; padding: 0 20px; border-bottom-color: rgba(180, 229, 207, 0.12); }
+.brand-mark { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(145deg, #7af0ae, #16a66a 70%); box-shadow: 0 8px 20px rgba(22, 166, 106, 0.25); color: #082417; }
+.brand-name { letter-spacing: 0.5px; }
+.brand-sub { margin-top: 2px; color: #78988b; }
+.menu { padding: 18px 10px; }
+.menu :deep(.el-sub-menu__title), .menu :deep(.el-menu-item) { height: 46px; margin-bottom: 5px; border-radius: 11px; color: var(--adm-sidebar-text); }
+.menu :deep(.el-sub-menu__title:hover), .menu :deep(.el-menu-item:hover) { background: rgba(152, 228, 188, 0.1); color: #eafff2; }
+.menu :deep(.el-menu-item.is-active) { background: linear-gradient(100deg, rgba(77, 224, 139, 0.26), rgba(77, 224, 139, 0.07)); box-shadow: inset 3px 0 0 #67e59d, 0 8px 20px rgba(0, 0, 0, 0.12); color: #f2fff7; }
+.header { height: 72px; padding: 0 28px; background: rgba(255, 255, 255, 0.86); backdrop-filter: blur(16px); }
+.collapse-btn { width: 36px; height: 36px; border: 1px solid var(--adm-border); border-radius: 10px; background: #fff; }
+.collapse-btn:hover { border-color: #b8d9ca; color: var(--adm-primary); background: var(--adm-primary-soft); }
+.tabstrip { gap: 8px; max-width: 65vw; }
+.tab { padding: 7px 12px; border: 1px solid transparent; border-radius: 10px; }
+.tab.active { border-color: #ccebdc; background: #effaf4; box-shadow: 0 4px 12px rgba(22, 166, 106, 0.08); }
+.account { padding: 6px 10px 6px 7px; border: 1px solid transparent; border-radius: 12px; }
+.account:hover { border-color: var(--adm-border); background: #f5faf7; }
+.main { padding: 28px 32px 40px; }
+@media (max-width: 720px) {
+  .header { padding: 0 14px; }
+  .main { padding: 18px 14px 28px; }
+  .account-name { display: none; }
+}
 </style>

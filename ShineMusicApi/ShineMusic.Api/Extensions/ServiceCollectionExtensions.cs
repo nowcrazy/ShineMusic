@@ -331,17 +331,10 @@ public static class ServiceCollectionExtensions
                 "SourceDownload:Jamendo:ClientId is required when Jamendo is enabled.")
             .Validate(options => options.AutoPublishThreshold is >= 0 and <= 100,
                 "SourceDownload:AutoPublishThreshold must be between 0 and 100.")
-            // 评分权重逐项配置化（用户追加裁决）：四项必须非负且合计 100，
+            // 评分权重逐项配置化：六项必须非负且合计 100，
             // 否则「总分 100」与阈值 90 的语义会漂移，启动即拒绝。
             .Validate(options => options.ScoreWeights.AllNonNegative && options.ScoreWeights.Total == 100,
-                "SourceDownload:ScoreWeights 的四项分值必须非负且合计 100（Identity/Quality/Metadata/Lyrics）。")
-            // 质量闸门不变量：身份 Rejected 或低码率（<256kbps）的理论总分上限由当前权重动态推导
-            // = max(Identity, Quality) + Metadata + Lyrics（默认 40+15+5=60）。
-            // 阈值若被误调到该上限及以下，身份不符或低质量文件会重新获得自动发布资格。
-            .Validate(options => !options.AutoPublishEnabled
-                || options.AutoPublishThreshold > options.ScoreWeights.LowQualityCeiling,
-                "SourceDownload:AutoPublishThreshold must be greater than ScoreWeights.LowQualityCeiling " +
-                "(max(Identity,Quality)+Metadata+Lyrics), otherwise identity-rejected or sub-256kbps audio can be auto-published.")
+                "SourceDownload:ScoreWeights 的六项分值必须非负且合计 100（Title/Artists/Album/Duration/Region/Lyrics）。")
             // 咪咕档位只允许 PQ/HQ/SQ；拼错时原实现会静默按 PQ 取流，属于典型的「配置漂移」。
             .Validate(options => !options.Migu.Enabled
                 || new[] { "PQ", "HQ", "SQ" }.Contains(options.Migu.ToneFlag, StringComparer.OrdinalIgnoreCase),

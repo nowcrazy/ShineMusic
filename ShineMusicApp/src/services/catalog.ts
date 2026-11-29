@@ -361,3 +361,12 @@ export async function getTrackDefaultLyric(trackId: string): Promise<ApiLyric | 
     return null
   }
 }
+
+/** Fetch all lyric versions so the player can pair an original with its Chinese translation. */
+export async function getTrackLyrics(trackId: string): Promise<ApiLyric[]> {
+  try {
+    return await http.get<ApiLyric[]>(`${API_PREFIX}/tracks/${trackId}/lyrics`, false)
+  } catch {
+    return []
+  }
+}

@@ -222,6 +222,8 @@ export interface ApiCreateLyric {
   format?: string | null
   content: string
   isDefault: boolean
+  role?: string | null
+  translationOfLyricId?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/UserLibraryDtos.cs` */
@@ -365,14 +367,20 @@ export interface ApiImportMetadata {
   albumArtists?: readonly string[] | null
   originalGenres?: readonly string[] | null
   fieldAudit?: readonly ApiMetadataFieldAudit[] | null
+  translatedLyrics?: string | null
+  translationSource?: string | null
+  extensionMetadata?: Record<string, unknown> | null
+  regionCategory?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
 export interface ApiImportScoreBreakdown {
   total: number
-  identity: ApiScoreSegment
-  quality: ApiScoreSegment
-  metadata: ApiScoreSegment
+  title: ApiScoreSegment
+  artists: ApiScoreSegment
+  album: ApiScoreSegment
+  duration: ApiScoreSegment
+  region: ApiScoreSegment
   lyrics: ApiScoreSegment
 }
 
@@ -529,6 +537,9 @@ export interface ApiLoginAuditItem {
   clientType?: string | null
   deviceInfo?: string | null
   createdAtUtc: string
+  clientPlatform?: string | null
+  publicIpv4?: string | null
+  localIpv4?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AuthController.cs` */
@@ -547,6 +558,8 @@ export interface ApiLyric {
   content: string
   isDefault: boolean
   updatedAtUtc: string
+  role: string
+  translationOfLyricId?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/MessageDeadLetterDtos.cs` */
@@ -672,6 +685,9 @@ export interface ApiOperationAuditItem {
   clientType?: string | null
   deviceInfo?: string | null
   createdAtUtc: string
+  clientPlatform?: string | null
+  publicIpv4?: string | null
+  localIpv4?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogDtos.cs` */
@@ -1156,6 +1172,8 @@ export interface ApiTrack {
   isrc?: string | null
   albumArtists?: readonly string[] | null
   originalGenres?: readonly string[] | null
+  extensionMetadata?: Record<string, unknown> | null
+  regionCategory?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/SourceDownloadDtos.cs` */
@@ -1211,6 +1229,8 @@ export interface ApiUpdateAdminTrack {
   releaseYear?: number | null
   genres?: readonly string[] | null
   artworkId?: string | null
+  extensionMetadata?: Record<string, unknown> | null
+  regionCategory?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/CollectionManagementController.cs` */
@@ -1241,6 +1261,9 @@ export interface ApiUpdateImportItem {
   isrc?: string | null
   albumArtists?: readonly string[] | null
   originalGenres?: readonly string[] | null
+  translatedLyrics?: string | null
+  extensionMetadata?: Record<string, unknown> | null
+  regionCategory?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogDtos.cs` */
@@ -1249,6 +1272,8 @@ export interface ApiUpdateLyric {
   format?: string | null
   content?: string | null
   isDefault?: boolean | null
+  role?: string | null
+  translationOfLyricId?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/UserLibraryDtos.cs` */

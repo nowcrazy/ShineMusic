@@ -81,51 +81,47 @@ public sealed class SourceDownloadOptions
 
     /// <summary>
     /// 自动入库评分阈值（0-100）：评分达到该值的音源条目跳过人工审核直接发布。
-    /// 默认 90（V2.0 Phase 2 评分重构：身份40/音质40/元数据15/歌词5）。
-    /// 身份 Rejected 或低码率（&lt;256kbps）的理论上限 = 60，
-    /// 阈值必须高于该上限，否则低质量或身份不符的文件会重新获得自动发布资格（启动校验会拦截）。
+    /// 默认 90；自动入库同时要求身份、音频质量和发布前完整性校验通过。
     /// </summary>
     public int AutoPublishThreshold { get; set; } = 90;
 
     /// <summary>
-    /// V2.0 Phase 2 评分权重（用户 2026-11-12 追加裁决）：四个维度**逐项单独配置**，
-    /// 合计必须为 100，由 <c>ValidateOnStart</c> 拦截。数值调整须单独评审，本轮只做配置化不改默认值。
-    /// 低质量 / 身份 Rejected 的理论上限由 <see cref="ScoreWeightsOptions.LowQualityCeiling"/> 动态推导，
-    /// 不再依赖评分器里的硬编码常量。
+    /// 自动评分权重：六个元数据/身份维度逐项配置，
+    /// 合计必须为 100，由 <c>ValidateOnStart</c> 拦截。
+    /// 文件质量和目标身份确认由独立发布规则校验，不折入此信息评分。
     /// </summary>
     public ScoreWeightsOptions ScoreWeights { get; set; } = new();
 }
 
 /// <summary>
-/// 自动评分的四维权重。每一项都是独立的配置键（<c>SourceDownload:ScoreWeights:Identity</c> 等），
+/// 自动评分的六维权重。每一项都是独立的配置键（<c>SourceDownload:ScoreWeights:Title</c> 等），
 /// 便于在不改代码的前提下单独调分值；<see cref="Total"/> 必须恒为 100。
 /// </summary>
 public sealed class ScoreWeightsOptions
 {
-    /// <summary>身份维度满分（Matched 得满分 / Ambiguous 半分 / Rejected 0）。</summary>
-    public int Identity { get; set; } = 40;
+    /// <summary>歌曲名维度满分；目标歌曲已知时按与目标标题的匹配结果计分。</summary>
+    public int Title { get; set; } = 25;
 
-    /// <summary>音质维度满分（无损满分；有损按 320kbps 绝对基准折算；低于 256kbps 记 0）。</summary>
-    public int Quality { get; set; } = 40;
+    /// <summary>歌手维度满分；目标歌曲已知时按艺人匹配结果计分。</summary>
+    public int Artists { get; set; } = 20;
 
-    /// <summary>元数据维度满分（标题 / 艺人 / 专辑 / 流派，按 5:5:3:2 的基准比例分配）。</summary>
-    public int Metadata { get; set; } = 15;
+    /// <summary>专辑维度满分；目标歌曲已知时按专辑匹配结果计分。</summary>
+    public int Album { get; set; } = 15;
 
-    /// <summary>歌词维度满分（按歌词置信度线性折算）。</summary>
-    public int Lyrics { get; set; } = 5;
+    /// <summary>时长维度满分；目标歌曲已知时按时长偏差计分。</summary>
+    public int Duration { get; set; } = 15;
 
-    /// <summary>四项合计；启动校验要求恒等于 100。</summary>
-    public int Total => Identity + Quality + Metadata + Lyrics;
+    /// <summary>地区/市场维度满分（可识别地区分类得满分）。</summary>
+    public int Region { get; set; } = 5;
 
-    /// <summary>每项都必须非负，否则总分与上限推导失去意义。</summary>
-    public bool AllNonNegative => Identity >= 0 && Quality >= 0 && Metadata >= 0 && Lyrics >= 0;
+    /// <summary>歌词维度满分；按歌词匹配置信度线性折算，明确伴奏/纯音乐按不适用处理。</summary>
+    public int Lyrics { get; set; } = 20;
 
-    /// <summary>
-    /// 身份 Rejected（身份 0）或低码率（音质 0）条目能拿到的理论最高分：
-    /// 取两个主维度的较大者 + 两个次要维度。默认 40+15+5 = 60。
-    /// 自动发布阈值必须严格大于此值，否则质量闸门会被配置悄悄打开。
-    /// </summary>
-    public int LowQualityCeiling => Math.Max(Identity, Quality) + Metadata + Lyrics;
+    /// <summary>六项合计；启动校验要求恒等于 100。</summary>
+    public int Total => Title + Artists + Album + Duration + Region + Lyrics;
+
+    /// <summary>每项都必须非负。</summary>
+    public bool AllNonNegative => Title >= 0 && Lyrics >= 0 && Artists >= 0 && Album >= 0 && Duration >= 0 && Region >= 0;
 }
 
 /// <summary>Audius 音源配置。</summary>

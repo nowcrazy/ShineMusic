@@ -20,4 +20,23 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
+  <!-- Tests build their own copy of the complete application graph. Never copy over
+       assemblies loaded by an API/Worker launched from VS or dotnet run. NuGet
+       assets stay in obj/ because package references are identical in both graphs. -->
+  <PropertyGroup>
+    <ShineMusicTestBuild Condition="'$(MSBuildProjectName)' == 'ShineMusic.Tests'">true</ShineMusicTestBuild>
+    <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)/bin/**;$(MSBuildProjectDirectory)/obj/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(ShineMusicTestBuild)' == 'true' and '$(ArtifactsPath)' == '' and '$(UseArtifactsOutput)' != 'true'">
+    <Configuration Condition="'$(Configuration)' == ''">Debug</Configuration>
+    <BaseOutputPath>bin/tests/</BaseOutputPath>
+    <IntermediateOutputPath>obj/tests/$(Configuration)/</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup Condition="'$(MSBuildProjectName)' == 'ShineMusic.Tests'">
+    <ProjectReference>
+      <AdditionalProperties>ShineMusicTestBuild=true</AdditionalProperties>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+
 </Project>

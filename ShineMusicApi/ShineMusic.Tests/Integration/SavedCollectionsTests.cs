@@ -15,26 +15,23 @@ using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using ShineMusic.Service;
 using SqlSugar;
+using ShineMusic.Tests.Infrastructure;
 using Xunit;
 
 namespace ShineMusic.Tests.Integration;
 
 public sealed class SavedCollectionsTests : IDisposable
 {
-    private readonly SqlSugarClient db = new(new ConnectionConfig
-    {
-        ConnectionString = "Data Source=:memory:", DbType = DbType.Sqlite,
-        IsAutoCloseConnection = false, InitKeyType = InitKeyType.Attribute,
-        ConfigureExternalServices = new ConfigureExternalServices
-        {
-            EntityNameService = (_, entity) => entity.DbTableName = JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-            EntityService = (property, column) => column.DbColumnName = JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-        }
-    });
+    private readonly PostgresTestDatabase database = new();
+    private readonly SqlSugarClient db;
     private readonly Guid userId = Guid.NewGuid();
 
-    public SavedCollectionsTests() => db.CodeFirst.InitTables(typeof(SavedCollection), typeof(EditorialCollection),
-        typeof(CollectionTrack), typeof(Track), typeof(UserPlaylist));
+    public SavedCollectionsTests()
+    {
+        db = database.CreateClient();
+        db.CodeFirst.InitTables(typeof(SavedCollection), typeof(EditorialCollection),
+            typeof(CollectionTrack), typeof(Track), typeof(UserPlaylist));
+    }
 
     [Fact]
     public async Task Put_and_delete_are_idempotent_and_isolated_by_user()
@@ -180,5 +177,9 @@ public sealed class SavedCollectionsTests : IDisposable
     private static void Status(int expected, IResult result) =>
         Assert.Equal(expected, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
 
-    public void Dispose() => db.Dispose();
+    public void Dispose()
+    {
+        db.Dispose();
+        database.Dispose();
+    }
 }

@@ -14,7 +14,12 @@ export interface LoginAuditItem {
   result: 'success' | 'failure'
   reason: string
   ip: string
+  /** 公网 IPv4；客户端探测与请求来源独立保存，旧记录可能为空。 */
+  publicIpv4?: string | null
+  /** 局域网 IPv4；仅保存实际可获取的地址，浏览器未提供时为空。 */
+  localIpv4?: string | null
   clientType: string | null
+  clientPlatform?: string | null
   deviceInfo: string | null
   createdAtUtc: string
 }
@@ -30,7 +35,10 @@ export interface OperationAuditItem {
   resourceName: string | null
   detailsJson: string | null
   ip: string | null
+  publicIpv4?: string | null
+  localIpv4?: string | null
   clientType: string | null
+  clientPlatform?: string | null
   deviceInfo: string | null
   createdAtUtc: string
 }
@@ -53,8 +61,8 @@ export const LoginReasonLabel: Record<string, string> = {
 
 /** 客户端类型 → 中文标签。 */
 export const ClientTypeLabel: Record<string, string> = {
-  'web-admin': 'PC 后台',
-  'web-app': 'PC 网页',
+  'web-admin': '管理后台',
+  'web-app': '网页',
   app: 'App',
   unknown: '未知',
 }

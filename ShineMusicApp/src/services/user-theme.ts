@@ -15,6 +15,7 @@
 import { t } from '@/locale'
 import { API_PREFIX, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, http, refreshAccessToken, resolveUrl, trackApiRequest } from './http'
 import { getAccessToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
 import {
   applyCustomTheme,
   applyTheme,
@@ -67,7 +68,7 @@ export async function uploadWallpaper(filePath: string): Promise<ApiUserTheme> {
       assertApiRequestOrigin(context, target)
       const form = new FormData()
       form.append('wallpaper', blob, 'wallpaper')
-      const headers: Record<string, string> = {}
+      const headers: Record<string, string> = clientInfoHeaders()
       const token = getAccessToken()
       if (token) headers.Authorization = `Bearer ${token}`
       return fetch(target, { method: 'POST', headers, body: form, signal: controller.signal })
@@ -106,7 +107,7 @@ export async function uploadWallpaper(filePath: string): Promise<ApiUserTheme> {
         fn(value)
       }
       const token = getAccessToken()
-      const header: Record<string, string> = {}
+      const header: Record<string, string> = clientInfoHeaders()
       if (token) header.Authorization = `Bearer ${token}`
       const target = resolveUrl(`${API_PREFIX}/me/theme/wallpaper`)
       assertApiRequestOrigin(context, target)
@@ -199,7 +200,7 @@ export async function fetchWallpaperObjectUrl(): Promise<string | null> {
     const send = async () => {
       const target = resolveUrl(`${API_PREFIX}/me/theme/wallpaper`)
       assertApiRequestOrigin(context, target)
-      const headers: Record<string, string> = {}
+      const headers: Record<string, string> = clientInfoHeaders()
       const token = getAccessToken()
       if (token) headers.Authorization = `Bearer ${token}`
       return fetch(target, { headers, signal: controller.signal })
@@ -238,7 +239,7 @@ export async function fetchWallpaperObjectUrl(): Promise<string | null> {
           if (!isCurrent(context)) return reject(new Error(t('services.apiContextChanged')))
           fn(value)
         }
-        const headers: Record<string, string> = {}
+        const headers: Record<string, string> = clientInfoHeaders()
         const token = getAccessToken()
         if (token) headers.Authorization = `Bearer ${token}`
         const target = resolveUrl(`${API_PREFIX}/me/theme/wallpaper`)

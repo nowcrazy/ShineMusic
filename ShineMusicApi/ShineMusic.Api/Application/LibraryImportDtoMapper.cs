@@ -7,6 +7,7 @@
 // =============================================================================
 using System.Text.Json;
 using ShineMusic.Model.Contracts;
+using ShineMusic.Model.Domain;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using ShineMusic.Repository.Data;
@@ -52,7 +53,8 @@ public static class LibraryImportDtoMapper
             item.Lyrics,
             item.LyricsSource,
             item.LyricsConfidence, item.ReleaseDate, item.Isrc,
-            MetadataMerge.List(item.AlbumArtistsJson), MetadataMerge.List(item.OriginalGenresJson), MetadataMerge.Audit(item.MetadataAuditJson)),
+            MetadataMerge.List(item.AlbumArtistsJson), MetadataMerge.List(item.OriginalGenresJson), MetadataMerge.Audit(item.MetadataAuditJson),
+            item.TranslatedLyrics, item.TranslationSource, ExtensionMetadataDocument.Read(item.ExtensionMetadataJson), item.RegionCategory),
         new ImportTranscodeDto(item.TranscodeStatus, item.TranscodeFormat, item.TranscodeBitrateKbps, item.ErrorCode,
             item.ErrorCode is null ? null : ImportFormatting.SafeErrorMessage(item.ErrorCode)),
         DeserializeList(item.WarningsJson).Concat(item.ErrorCode is null ? [] : [item.ErrorCode]).ToArray(),
@@ -93,17 +95,15 @@ public static class LibraryImportDtoMapper
                     TryGet(seg, "reason", out var r) ? r.GetString() ?? string.Empty : string.Empty);
             }
 
-            var identity = ReadSeg(root, "identity");
-            var quality = ReadSeg(root, "quality");
-            var metadata = ReadSeg(root, "metadata");
+            var title = ReadSeg(root, "title");
+            var artists = ReadSeg(root, "artists");
+            var album = ReadSeg(root, "album");
+            var duration = ReadSeg(root, "duration");
+            var region = ReadSeg(root, "region");
             var lyrics = ReadSeg(root, "lyrics");
-            if (quality is null || metadata is null || lyrics is null) return null;
+            if (title is null || artists is null || album is null || duration is null || region is null || lyrics is null) return null;
 
-            // identity 维度是 V2 Phase 2 新增的，旧数据可能没有——缺失时默认满分（40），
-            // 因为旧数据是在身份闸门改为评分维度之前写入的，身份判定当时不影响评分。
-            identity ??= new ScoreSegmentDto(40, 40, "历史数据：身份维度未评估（按满分计）");
-
-            return new ImportScoreBreakdownDto(total.GetDouble(), identity, quality, metadata, lyrics);
+            return new ImportScoreBreakdownDto(total.GetDouble(), title, artists, album, duration, region, lyrics);
         }
         catch { return null; }
     }

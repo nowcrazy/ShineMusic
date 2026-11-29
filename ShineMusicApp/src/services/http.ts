@@ -15,6 +15,9 @@
  */
 import { t } from '@/locale'
 import { clearTokens, getAccessToken, getRefreshToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
+import { detectPublicIpv4 } from './client-public-ip'
+import { detectLocalIpv4 } from './client-local-ip'
 
 /** 后端 API 统一版本前缀，所有业务路径均以此开头，与后端路由 /api/v1 对齐 */
 export const API_PREFIX = '/api/v1'
@@ -265,34 +268,6 @@ interface ErrorBody {
   error?: { code?: string; message?: string; traceId?: string }
 }
 
-// 设备信息头（审计日志用）：模块级缓存一次，形如 "Xiaomi 14 - Android 14" / "iPhone - iOS 17"。
-// 注意：OkHttp 的 Headers.checkValue 只允许 ASCII 可打印字符（0x20-0x7E），
-// 非 ASCII 字符（如中文品牌名、U+00B7 中点等）会抛 IllegalArgumentException 导致请求发送失败。
-// 因此所有字段都需经过 sanitizeHeaderValue 清洗为纯 ASCII。
-let cachedDeviceInfo: string | null = null
-/** 把任意字符串清洗为 OkHttp 可接受的 HTTP header 值：只保留 ASCII 可打印字符，其余替换为空格 */
-function sanitizeHeaderValue(raw: string): string {
-  return raw.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim()
-}
-function deviceInfoHeader(): string {
-  if (cachedDeviceInfo !== null) return cachedDeviceInfo
-  try {
-    const info = uni.getSystemInfoSync() as {
-      brand?: string
-      model?: string
-      osName?: string
-      osVersion?: string
-      platform?: string
-    }
-    const device = sanitizeHeaderValue([info.brand, info.model].filter(Boolean).join(' '))
-    const os = sanitizeHeaderValue([info.osName ?? info.platform, info.osVersion].filter(Boolean).join(' '))
-    cachedDeviceInfo = [device, os].filter(Boolean).join(' - ').slice(0, 250)
-  } catch {
-    cachedDeviceInfo = ''
-  }
-  return cachedDeviceInfo
-}
-
 /**
  * 执行单次 uni.request（Promise 化），负责内容类型与鉴权头注入。
  * @param method HTTP 方法
@@ -316,18 +291,8 @@ function sendRequest(method: HttpMethod, url: string, data: unknown, withAuth: b
       }
       handler(value)
     }
-    const header: Record<string, string> = {}
+    const header: Record<string, string> = clientInfoHeaders()
     if (data !== undefined && method !== 'GET') header['Content-Type'] = 'application/json'
-    // 显式声明客户端类型与设备信息，后端审计日志据此区分 PC / App 并记录机型。
-    // 值需与后端 ClientInfo.Resolve 白名单（web-admin / app / web-app）对齐：
-    // H5（浏览器预览）声明为 web-app，设备描述由后端按 UA 解析浏览器与系统。
-    // #ifdef H5
-    header['X-Client-Type'] = 'web-app'
-    // #endif
-    // #ifndef H5
-    header['X-Client-Type'] = 'app'
-    // #endif
-    header['X-Device-Info'] = deviceInfoHeader()
     let target: URL
     try {
       target = new URL(url, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
@@ -437,6 +402,20 @@ export async function request<T>(
   if (withAuth && path !== `${API_PREFIX}/me`) assertSessionAvailable()
   let response: { status: number; data: unknown }
   try {
+    if (method !== 'GET') {
+      // 探测可能跨过登出/切服；恢复后重新检查原有请求边界，避免旧写操作发送。
+      const targetUrl = resolveUrl(path)
+      let target: URL
+      try {
+        target = new URL(targetUrl, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
+      } catch {
+        throw new ApiError(0, 'invalid_url', t('services.invalidRequestUrl'))
+      }
+      if (target.origin !== context.origin) throw new ApiError(0, 'untrusted_origin', t('services.untrustedOrigin'))
+      await Promise.all([detectPublicIpv4(), detectLocalIpv4()])
+      assertApiContextCurrent(context)
+      if (withAuth && path !== `${API_PREFIX}/me`) assertSessionAvailable()
+    }
     response = await sendRequest(method, resolveUrl(path), data, withAuth, context, timeoutMs)
   } catch (error) {
     if (withAuth && isApiContextCurrent(context) && error instanceof ApiError && error.code === 'network_error') {

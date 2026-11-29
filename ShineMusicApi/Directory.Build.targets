@@ -1,0 +1,15 @@
+<Project>
+  <!-- The IDE normally asks project references only for GetTargetPath because it
+       already built the regular solution graph. Those are different outputs:
+       explicitly build the isolated graph before resolving test references. -->
+  <Target Name="BuildIsolatedTestDependencies"
+          BeforeTargets="ResolveProjectReferences"
+          DependsOnTargets="PrepareProjectReferences"
+          Condition="'$(MSBuildProjectName)' == 'ShineMusic.Tests' and '$(BuildingInsideVisualStudio)' == 'true' and '$(DesignTimeBuild)' != 'true'">
+    <MSBuild Projects="@(_MSBuildProjectReferenceExistent)"
+             Targets="Build"
+             BuildInParallel="$(BuildInParallel)"
+             Properties="%(_MSBuildProjectReferenceExistent.SetConfiguration);%(_MSBuildProjectReferenceExistent.SetPlatform);%(_MSBuildProjectReferenceExistent.SetTargetFramework);ShineMusicTestBuild=true;BuildingInsideVisualStudio=false;BuildProjectReferences=true"
+             RemoveProperties="%(_MSBuildProjectReferenceExistent.GlobalPropertiesToRemove)$(_GlobalPropertiesToRemoveFromProjectReferences)" />
+  </Target>
+</Project>

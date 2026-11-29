@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShineMusic.Model.Contracts;
+using ShineMusic.Model.Domain;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using ShineMusic.Repository.Data;
@@ -97,6 +98,13 @@ public sealed class CatalogManagementController : ControllerBase
             return ApiResults.ValidationError(HttpContext, "genres", "At most 30 non-empty genre names of 100 characters are allowed.");
         if (update.TrackNumber is <= 0 || update.DiscNumber is <= 0 || update.ReleaseYear is < 1800 or > 2200)
             return ApiResults.ValidationError(HttpContext, "metadata", "Track and disc numbers must be positive and release year must be between 1800 and 2200.");
+        if (update.RegionCategory?.Trim().Length > 32)
+            return ApiResults.ValidationError(HttpContext, "regionCategory", "Region category must be at most 32 characters.");
+        if (!string.IsNullOrWhiteSpace(update.RegionCategory)
+            && update.RegionCategory.Trim() is not ("华语" or "欧美" or "日韩" or "其他"))
+            return ApiResults.ValidationError(HttpContext, "regionCategory", "Choose 华语, 欧美, 日韩 or 其他.");
+        if (!ExtensionMetadataDocument.IsValid(update.ExtensionMetadata))
+            return ApiResults.ValidationError(HttpContext, "extensionMetadata", "Extension metadata must contain at most 50 named fields and 16 KB of JSON.");
 
         var track = await db.Queryable<Track>()
             .FirstAsync(item => item.Id == trackId && item.PublishedAt.HasValue, cancellationToken);
@@ -113,6 +121,10 @@ public sealed class CatalogManagementController : ControllerBase
         if (update.DiscNumber.HasValue) track.DiscNumber = update.DiscNumber;
         if (update.ReleaseYear.HasValue) track.ReleaseYear = update.ReleaseYear;
         if (update.ArtworkId.HasValue) track.ArtworkId = update.ArtworkId;
+        if (update.RegionCategory is not null)
+            track.RegionCategory = string.IsNullOrWhiteSpace(update.RegionCategory) ? null : update.RegionCategory.Trim();
+        if (update.ExtensionMetadata is not null)
+            track.ExtensionMetadataJson = ExtensionMetadataDocument.Write(update.ExtensionMetadata);
 
         // 标量更新 + 关联整体重建 + 审计同事务提交。
         await db.Ado.BeginTranAsync();
@@ -480,7 +492,9 @@ public sealed record UpdateAdminTrackRequest(
     int? DiscNumber,
     int? ReleaseYear,
     IReadOnlyList<string>? Genres,
-    Guid? ArtworkId);
+    Guid? ArtworkId,
+    IReadOnlyDictionary<string, System.Text.Json.JsonElement>? ExtensionMetadata = null,
+    string? RegionCategory = null);
 
 public sealed record UpdateAdminAlbumRequest(string? Title, IReadOnlyList<string>? Artists, int? ReleaseYear, Guid? ArtworkId);
 public sealed record UpdateAdminArtistRequest(string? Name, string? Biography);

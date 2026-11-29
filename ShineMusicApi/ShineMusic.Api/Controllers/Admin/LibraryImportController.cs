@@ -272,7 +272,8 @@ public sealed class LibraryImportController : ControllerBase
         UpdateImportItemRequest update,
         ISqlSugarClient db,
         IOptions<SongRequestFulfillmentOptions> fulfillmentOptions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromServices] IOptions<SourceDownloadOptions>? sourceOptions = null)
     {
         var item = await db.Queryable<LibraryImportItem>().FirstAsync(candidate => candidate.Id == itemId && !candidate.IsUserUpload, cancellationToken);
         if (item is null)
@@ -288,6 +289,16 @@ public sealed class LibraryImportController : ControllerBase
             return ApiResults.ValidationError(HttpContext, "artists", "At most 10 non-empty artist names of 200 characters are allowed.");
         if (update.AlbumTitle?.Length > 300 || update.Genres is { Count: > 30 } || update.Genres?.Any(genre => genre.Trim().Length > 100) == true)
             return ApiResults.ValidationError(HttpContext, "metadata", "Album or genre metadata exceeds its limit.");
+        if (update.RegionCategory?.Trim().Length > 32)
+            return ApiResults.ValidationError(HttpContext, "regionCategory", "Region category must be at most 32 characters.");
+        if (!string.IsNullOrWhiteSpace(update.RegionCategory)
+            && update.RegionCategory.Trim() is not ("华语" or "欧美" or "日韩" or "其他"))
+            return ApiResults.ValidationError(HttpContext, "regionCategory", "Choose 华语, 欧美, 日韩 or 其他.");
+        if (update.Lyrics?.Length > 20000 || update.TranslatedLyrics?.Length > 20000)
+            return ApiResults.ValidationError(HttpContext, "lyrics", "Each lyric must be at most 20000 characters.");
+        if (!string.IsNullOrWhiteSpace(update.TranslatedLyrics) &&
+            string.IsNullOrWhiteSpace(update.Lyrics ?? item.Lyrics))
+            return ApiResults.ValidationError(HttpContext, "translatedLyrics", "Add the original lyrics before a translation.");
 
         if (!string.IsNullOrWhiteSpace(update.ReleaseDate) && !DateOnly.TryParseExact(update.ReleaseDate,
                 "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _))
@@ -300,6 +311,8 @@ public sealed class LibraryImportController : ControllerBase
         if (update.AlbumArtists is { Count: > 10 } || update.AlbumArtists?.Any(v => string.IsNullOrWhiteSpace(v) || v.Length > 200) == true
             || update.OriginalGenres is { Count: > 30 } || update.OriginalGenres?.Any(v => string.IsNullOrWhiteSpace(v) || v.Length > 100) == true)
             return ApiResults.ValidationError(HttpContext, "metadata", "Album artists or original genres exceed limits.");
+        if (!ExtensionMetadataDocument.IsValid(update.ExtensionMetadata))
+            return ApiResults.ValidationError(HttpContext, "extensionMetadata", "Extension metadata must contain at most 50 named fields and 16 KB of JSON.");
         item.Title = update.Title?.Trim() ?? item.Title;
         if (update.Artists is not null)
             item.ArtistsJson = JsonSerializer.Serialize(update.Artists.Select(artist => artist.Trim()).Distinct(StringComparer.OrdinalIgnoreCase));
@@ -310,10 +323,22 @@ public sealed class LibraryImportController : ControllerBase
         if (update.Lyrics is not null)
         {
             var lyrics = string.IsNullOrWhiteSpace(update.Lyrics) ? null : update.Lyrics.Trim();
+            if (!string.Equals(item.Lyrics, lyrics, StringComparison.Ordinal))
+                ImportLyrics.ClearTranslation(item);
             item.Lyrics = lyrics;
             item.LyricsSource = lyrics is null ? null : LyricsSources.Manual;
             item.LyricsConfidence = lyrics is null ? null : 1.0;
             item.LyricsProviderId = null;
+        }
+        if (update.TranslatedLyrics is not null)
+        {
+            ImportLyrics.ClearTranslation(item);
+            if (!string.IsNullOrWhiteSpace(update.TranslatedLyrics))
+            {
+                item.TranslatedLyrics = update.TranslatedLyrics.Trim();
+                item.TranslationSource = LyricsSources.Manual;
+            }
+            MetadataMerge.Manual(item, "translatedLyrics", item.TranslatedLyrics);
         }
         if (update.TrackNumber.HasValue) item.TrackNumber = update.TrackNumber.Value > 0 ? update.TrackNumber : null;
         if (update.DiscNumber.HasValue) item.DiscNumber = update.DiscNumber.Value > 0 ? update.DiscNumber : null;
@@ -341,6 +366,13 @@ public sealed class LibraryImportController : ControllerBase
         if (update.Isrc is not null) item.Isrc = string.IsNullOrWhiteSpace(update.Isrc) ? null : update.Isrc.Trim().ToUpperInvariant();
         if (update.AlbumArtists is not null) item.AlbumArtistsJson = JsonSerializer.Serialize(update.AlbumArtists.Select(v => v.Trim()).Distinct());
         if (update.OriginalGenres is not null) item.OriginalGenresJson = JsonSerializer.Serialize(update.OriginalGenres.Select(v => v.Trim()).Distinct());
+        if (update.ExtensionMetadata is not null)
+            item.ExtensionMetadataJson = ExtensionMetadataDocument.Write(update.ExtensionMetadata);
+        if (update.RegionCategory is not null)
+        {
+            item.RegionCategory = string.IsNullOrWhiteSpace(update.RegionCategory) ? null : update.RegionCategory.Trim();
+            MetadataMerge.Manual(item, "regionCategory", item.RegionCategory);
+        }
         if (update.Title is not null) MetadataMerge.Manual(item, "title", item.Title);
         if (update.Artists is not null) MetadataMerge.Manual(item, "artists", DeserializeList(item.ArtistsJson));
         if (update.AlbumTitle is not null) MetadataMerge.Manual(item, "album", item.AlbumTitle);
@@ -353,6 +385,7 @@ public sealed class LibraryImportController : ControllerBase
         if (update.Isrc is not null) MetadataMerge.Manual(item, "isrc", item.Isrc);
         if (update.AlbumArtists is not null) MetadataMerge.Manual(item, "albumArtists", MetadataMerge.List(item.AlbumArtistsJson));
         if (update.OriginalGenres is not null) MetadataMerge.Manual(item, "originalGenres", MetadataMerge.List(item.OriginalGenresJson));
+        await RecalculateScoreAsync(db, item, sourceOptions, cancellationToken);
         item.IsMetadataReviewed = LibraryImportStateMachine.IsMetadataComplete(item.Title, PublishGate.DeserializeList(item.ArtistsJson).Count);
         item.Status = LibraryImportStateMachine.StatusAfterReview(item.Status, item.IsMetadataReviewed);
         item.UpdatedAtUtc = DateTime.UtcNow;
@@ -388,7 +421,8 @@ public sealed class LibraryImportController : ControllerBase
         ImportMetadataEnricher metadataEnricher,
         QuarantineStoragePaths storagePaths,
         IOptions<SongRequestFulfillmentOptions> fulfillmentOptions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromServices] IOptions<SourceDownloadOptions>? sourceOptions = null)
     {
         var item = await db.Queryable<LibraryImportItem>().FirstAsync(candidate => candidate.Id == itemId && !candidate.IsUserUpload, cancellationToken);
         if (item is null)
@@ -402,21 +436,19 @@ public sealed class LibraryImportController : ControllerBase
         var filled = new List<string>();
         var artists = DeserializeList(item.ArtistsJson);
 
-        // —— 歌词链：仅当当前无歌词时才跑外部源 ——
-        if (string.IsNullOrWhiteSpace(item.Lyrics) && !MetadataMerge.Locked(item, "lyrics"))
+        // 原文和译文分别补空；人工原文也可继续查译文，但绝不覆盖。
+        var shouldResolveLyrics = string.IsNullOrWhiteSpace(item.Lyrics)
+            ? !MetadataMerge.Locked(item, "lyrics")
+            : string.IsNullOrWhiteSpace(item.TranslatedLyrics) && !MetadataMerge.Locked(item, "translatedLyrics");
+        if (shouldResolveLyrics)
         {
             storagePaths.TryResolve(item.SourceStorageKey, out var sourcePath);
+            var sourceTask = await db.Queryable<ExternalDownloadTask>()
+                .FirstAsync(task => task.ImportItemId == item.Id, cancellationToken);
             var match = await lyricsResolver.ResolveAsync(
-                new LyricsQuery(item.Title, artists, item.AlbumTitle, item.DurationMs, EmbeddedLyrics: null, SourcePath: sourcePath),
+                LibraryImportJob.CreateLyricsQuery(item, item.Lyrics, sourcePath, sourceTask),
                 cancellationToken);
-            if (match is not null && !string.IsNullOrWhiteSpace(match.Content))
-            {
-                item.Lyrics = match.Content;
-                item.LyricsSource = match.Source;
-                item.LyricsConfidence = match.Confidence;
-                item.LyricsProviderId = match.ProviderId;
-                filled.Add("lyrics");
-            }
+            filled.AddRange(ImportLyrics.ApplyMatch(item, match));
         }
 
         var priorAudit = item.MetadataAuditJson;
@@ -425,6 +457,7 @@ public sealed class LibraryImportController : ControllerBase
 
         if (filled.Count > 0 || item.MetadataAuditJson != priorAudit || item.WarningsJson != priorWarnings)
         {
+            await RecalculateScoreAsync(db, item, sourceOptions, cancellationToken);
             // 补全不是人工审核；保留原审核状态，冲突由管理员明确确认。
             item.UpdatedAtUtc = DateTime.UtcNow;
             // 条目更新 + 审计同事务提交。
@@ -459,7 +492,8 @@ public sealed class LibraryImportController : ControllerBase
         Guid itemId,
         ISqlSugarClient db,
         IOptions<SongRequestFulfillmentOptions> fulfillmentOptions,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromServices] IOptions<SourceDownloadOptions>? sourceOptions = null)
     {
         var item = await db.Queryable<LibraryImportItem>().FirstAsync(candidate => candidate.Id == itemId && !candidate.IsUserUpload, cancellationToken);
         if (item is null)
@@ -492,11 +526,14 @@ public sealed class LibraryImportController : ControllerBase
         if (string.IsNullOrWhiteSpace(content))
             return ApiResults.ValidationError(HttpContext, "file", "The lyrics file is empty.");
 
+        if (!string.Equals(item.Lyrics, content.Trim(), StringComparison.Ordinal))
+            ImportLyrics.ClearTranslation(item);
         item.Lyrics = content.Trim();
         // 人工上传的歌词文件，来源标记为 manual，置信度视为最高。
         item.LyricsSource = LyricsSources.Manual;
         item.LyricsConfidence = 1.0;
         item.LyricsProviderId = null;
+        await RecalculateScoreAsync(db, item, sourceOptions, cancellationToken);
         item.UpdatedAtUtc = DateTime.UtcNow;
         // 条目更新 + 审计同事务提交。
         await db.Ado.BeginTranAsync();
@@ -947,6 +984,27 @@ public sealed class LibraryImportController : ControllerBase
 
 
     private static bool HasActiveLease(LibraryImportItem item) => item.LeaseUntilUtc > DateTime.UtcNow;
+
+    /// <summary>审核或补全改变元数据后，刷新同一条记录上的总分与分项，避免入库流程使用旧分数。</summary>
+    private static async Task RecalculateScoreAsync(
+        ISqlSugarClient db,
+        LibraryImportItem item,
+        IOptions<SourceDownloadOptions>? sourceOptions,
+        CancellationToken cancellationToken)
+    {
+        if (!string.Equals(item.TranscodeStatus, "succeeded", StringComparison.OrdinalIgnoreCase)) return;
+
+        ExternalDownloadTask? sourceTask = null;
+        if (item.SourceProvider is not null)
+            sourceTask = await db.Queryable<ExternalDownloadTask>()
+                .FirstAsync(task => task.ImportItemId == item.Id, cancellationToken);
+
+        var identity = ShineMusic.Service.SourceDownload.SourceScoreCalculator.EvaluateTaskIdentity(item, sourceTask);
+        var score = ShineMusic.Service.SourceDownload.SourceScoreCalculator.Calculate(
+            item, sourceOptions?.Value.ScoreWeights, identity);
+        item.AutoScore = score.Total;
+        item.AutoScoreBreakdownJson = score.ToBreakdownJson();
+    }
 
     private static async Task<bool> TrySaveUnownedAsync(ISqlSugarClient db, LibraryImportItem item,
         ImportItemEditSnapshot snapshot, CancellationToken cancellationToken)

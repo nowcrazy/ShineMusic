@@ -23,6 +23,7 @@ import type {
 import type { ApiUserUploadBatch } from '@/types/api.generated'
 import { API_PREFIX, ApiContextChangedError, ApiError, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, http, refreshAccessToken, resolveUrl, trackApiRequest } from './http'
 import { getAccessToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
 import { t } from '@/locale'
 
 // ---- 我的曲库状态（module 级单例，全局共享） ----
@@ -77,7 +78,7 @@ export function uploadFiles(
       handler(value)
     }
     const token = getAccessToken()
-    const header: Record<string, string> = {}
+    const header: Record<string, string> = clientInfoHeaders()
     if (token) header.Authorization = `Bearer ${token}`
     const target = resolveUrl(`${API_PREFIX}/me/uploads`)
     assertApiRequestOrigin(context, target)

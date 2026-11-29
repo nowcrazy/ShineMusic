@@ -6,7 +6,7 @@
 // 跑 CodeFirst / 角色播种 / 队列恢复，再用真实 HTTP 管道打业务端点。
 //
 // 前置：专用 PostgreSQL 测试库可用；支持空数据库，不要求已有业务表或管理员账号。
-// SHINEMUSIC_TEST_POSTGRES_CONNECTION 必须显式指定 shinemusic_test* 测试库，不回退开发库配置。
+// 可显式指定 shinemusic_test* 测试库；未指定时测试进程自动启动独占临时 PostgreSQL 容器。
 // 与 L3a 共用禁并行集合，避免进程级环境变量与工作目录互相污染。
 
 using System.Net;
@@ -22,7 +22,7 @@ using ShineMusic.Repository.Data;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Reflection;
 using SqlSugar;
-using Npgsql;
+using ShineMusic.Tests.Infrastructure;
 using Xunit;
 
 namespace ShineMusic.Tests.Integration;
@@ -140,6 +140,16 @@ public sealed class RealDatabaseStartupTests : IClassFixture<RealApiFactory>
         Assert.DoesNotContain(_factory.Services.GetServices<IHostedService>(),
             service => service.GetType().Namespace?.StartsWith("ShineMusic.Tasks", StringComparison.Ordinal) == true);
     }
+
+    [Fact]
+    public void Test_host_uses_memory_cache_instead_of_the_running_apis_redis()
+    {
+        _factory.EnsureHost();
+
+        Assert.Null(_factory.Services.GetService<StackExchange.Redis.IConnectionMultiplexer>());
+        Assert.IsType<Microsoft.Extensions.Caching.Distributed.MemoryDistributedCache>(
+            _factory.Services.GetRequiredService<Microsoft.Extensions.Caching.Distributed.IDistributedCache>());
+    }
 }
 
 /// <summary>
@@ -156,17 +166,31 @@ public sealed class RealApiFactory : WebApplicationFactory<Program>
 
     private readonly Dictionary<string, string?> _previousEnvironment = [];
     private readonly string _previousWorkingDirectory = Environment.CurrentDirectory;
+    private readonly PostgresTestDatabase _database = new();
+    private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "shine-real-api-" + Guid.NewGuid().ToString("N"));
 
     public RealApiFactory()
     {
-        // Validate before changing process-wide settings so a missing test database leaves no residue.
-        var connectionString = GetTestConnectionString();
-        foreach (var (key, value) in EnvironmentOverrides.Append((Key: "Database__ConnectionString", Value: connectionString)))
+        try
         {
-            _previousEnvironment[key] = Environment.GetEnvironmentVariable(key);
-            Environment.SetEnvironmentVariable(key, value);
+            var values = EnvironmentOverrides.Concat(new (string Key, string Value)[]
+            {
+                ("Database__ConnectionString", _database.ConnectionString),
+                ("Redis__ConnectionString", ""),
+                ("Storage__LibraryRoot", Path.Combine(_temporaryRoot, "library")),
+                ("Storage__QuarantineRoot", Path.Combine(_temporaryRoot, "quarantine")),
+                ("TemporaryPlayback__CacheDirectory", Path.Combine(_temporaryRoot, "temporary-playback"))
+            });
+            Directory.CreateDirectory(Path.Combine(_temporaryRoot, "library"));
+            Directory.CreateDirectory(Path.Combine(_temporaryRoot, "quarantine"));
+            foreach (var (key, value) in values)
+            {
+                _previousEnvironment[key] = Environment.GetEnvironmentVariable(key);
+                Environment.SetEnvironmentVariable(key, value);
+            }
+            Environment.CurrentDirectory = ResolveApiProjectDirectory();
         }
-        Environment.CurrentDirectory = ResolveApiProjectDirectory();
+        catch { Dispose(); throw; }
     }
 
     public void EnsureHost() => _ = Server;
@@ -176,18 +200,26 @@ public sealed class RealApiFactory : WebApplicationFactory<Program>
         builder.UseEnvironment("Testing");
         builder.UseContentRoot(ResolveApiProjectDirectory());
         builder.ConfigureLogging(logging => logging.ClearProviders());
-        // 刻意不调用 ConfigureTestServices：生产 StartupBootstrap 会连库并恢复队列。
+        // 刻意不调用 ConfigureTestServices：保留生产 StartupBootstrap 的建表与播种流程。
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        try { base.Dispose(disposing); }
+        finally
         {
-            Environment.CurrentDirectory = _previousWorkingDirectory;
-            foreach (var (key, previous) in _previousEnvironment)
-                Environment.SetEnvironmentVariable(key, previous);
+            if (disposing)
+            {
+                Environment.CurrentDirectory = _previousWorkingDirectory;
+                foreach (var (key, previous) in _previousEnvironment)
+                    Environment.SetEnvironmentVariable(key, previous);
+                try { _database.Dispose(); }
+                finally
+                {
+                    if (Directory.Exists(_temporaryRoot)) Directory.Delete(_temporaryRoot, recursive: true);
+                }
+            }
         }
-        base.Dispose(disposing);
     }
 
     private static string ResolveApiProjectDirectory()
@@ -201,25 +233,5 @@ public sealed class RealApiFactory : WebApplicationFactory<Program>
         }
         throw new InvalidOperationException(
             "找不到 ShineMusic.Api/appsettings.json：真机测试需要从测试输出目录上溯到 Api 项目。");
-    }
-
-    private static string GetTestConnectionString()
-    {
-        var configured = Environment.GetEnvironmentVariable("SHINEMUSIC_TEST_POSTGRES_CONNECTION");
-        if (string.IsNullOrWhiteSpace(configured))
-            throw new InvalidOperationException("Set SHINEMUSIC_TEST_POSTGRES_CONNECTION to a dedicated PostgreSQL database whose name starts with shinemusic_test before running real database integration tests.");
-        NpgsqlConnectionStringBuilder connection;
-        try
-        {
-            connection = new NpgsqlConnectionStringBuilder(configured);
-        }
-        catch (ArgumentException)
-        {
-            throw new InvalidOperationException("SHINEMUSIC_TEST_POSTGRES_CONNECTION must be a valid PostgreSQL connection string.");
-        }
-        if (string.IsNullOrWhiteSpace(connection.Database)
-            || !connection.Database.StartsWith("shinemusic_test", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Real database integration tests require a dedicated database whose name starts with shinemusic_test; development databases are not accepted.");
-        return connection.ConnectionString;
     }
 }

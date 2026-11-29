@@ -110,7 +110,7 @@ public static class DeliveryContractVerifier
         };
         if (identityCode is not null)
             warnings.Add($"{identityCode}: 身份判定 {contract.IdentityVerdict}（{contract.IdentityReasonCode ?? "unknown"}），" +
-                         "自动发布要求身份 Matched，请人工审核；评分仅用于展示。");
+                         "自动发布要求身份 Matched 且达到对应评分阈值，请人工审核。");
 
         // —— 容器 / Content-Type ——
         if (string.IsNullOrWhiteSpace(contract.ExpectedContentType))

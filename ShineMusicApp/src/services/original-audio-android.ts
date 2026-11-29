@@ -1,5 +1,6 @@
 import { t } from '@/locale'
 import { getAccessToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
 import { ApiError, assertApiContextCurrent, assertApiRequestOrigin, refreshAccessToken, trackApiRequest, type ApiRequestContext } from './http'
 import { isOriginalAudioContentType, originalAudioFileName } from './original-audio-file'
 
@@ -39,6 +40,7 @@ async function downloadTemporary(context: ApiRequestContext, target: string): Pr
       task = plus.downloader.createDownload(target, { filename: path, timeout: 120, retry: 0 }, (completed, status) => finish(undefined, completed, status))
       const token = getAccessToken()
       if (token) task.setRequestHeader('Authorization', `Bearer ${token}`)
+      for (const [name, value] of Object.entries(clientInfoHeaders())) task.setRequestHeader(name, value)
       unregister = trackApiRequest(context, () => {
         finish(new ApiError(0, 'api_context_changed', t('services.apiContextChanged')))
         abortDownload(task)

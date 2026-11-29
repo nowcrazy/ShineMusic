@@ -287,7 +287,7 @@ public sealed class MessageOutboxTests
 
     private sealed class OutboxFixture : IDisposable
     {
-        private readonly string _root = Path.Combine(Path.GetTempPath(), "shine-outbox-" + Guid.NewGuid().ToString("N"));
+        private readonly PostgresTestDatabase _database = new();
         public SqlSugarClient Db { get; }
         public ControlledBus Bus { get; } = new();
         public DateTime Past { get; } = new(DateTime.UtcNow.AddMinutes(-5).Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond,
@@ -295,24 +295,12 @@ public sealed class MessageOutboxTests
 
         public OutboxFixture()
         {
-            Directory.CreateDirectory(_root);
             Db = NewClient();
             Db.CodeFirst.InitTables<MessageOutboxEntry, OutboxBusinessState>();
             Db.CodeFirst.InitTables<MessageDeadLetter>();
         }
 
-        public SqlSugarClient NewClient() => new(new ConnectionConfig
-        {
-            ConnectionString = $"Data Source={Path.Combine(_root, "outbox.db")};Pooling=False",
-            DbType = DbType.Sqlite,
-            IsAutoCloseConnection = true,
-            InitKeyType = InitKeyType.Attribute,
-            ConfigureExternalServices = new ConfigureExternalServices
-            {
-                EntityNameService = (_, entity) => entity.DbTableName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                EntityService = (property, column) => column.DbColumnName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-            }
-        });
+        public SqlSugarClient NewClient() => _database.CreateClient();
 
         public OutboxBusinessState SeedBusiness()
         {
@@ -339,7 +327,7 @@ public sealed class MessageOutboxTests
         {
             if (Db.Ado.Transaction is not null) Db.Ado.RollbackTran();
             Db.Dispose();
-            Directory.Delete(_root, recursive: true);
+            _database.Dispose();
         }
     }
 

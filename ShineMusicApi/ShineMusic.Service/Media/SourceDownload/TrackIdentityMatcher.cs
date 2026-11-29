@@ -14,7 +14,7 @@
 //
 // 【裁决记录】用户本轮选「评分制取代硬闸门」，D1「身份做前置闸门」被修订：
 // 三态仍由本类产出并记录（结果可追溯），但不再由 DeliveryContractVerifier 硬阻断；
-// 发布决策改由 SourceScoreCalculator 的身份 40 分维度 + 90 分阈值决定。
+// 身份各字段结果交由 SourceScoreCalculator 计入六项元数据评分；自动发布还受评分阈值和独立交付校验约束。
 // 本类不感知评分、不感知发布，只负责把判定说清楚。
 
 namespace ShineMusic.Service.SourceDownload;
@@ -59,7 +59,24 @@ public sealed record IdentityDecision(
     string ReasonCode,
     string? Detail = null,
     string? ExpectedTitle = null,
-    string? CandidateTitle = null);
+    string? CandidateTitle = null,
+    IdentityFieldDecision? Title = null,
+    IdentityFieldDecision? Artists = null,
+    IdentityFieldDecision? Album = null,
+    IdentityFieldDecision? Duration = null);
+
+/// <summary>单个身份字段的比对状态，供评分明细说明具体匹配结果。</summary>
+public sealed record IdentityFieldDecision(IdentityFieldMatchStatus Status, string Reason);
+
+/// <summary>一个身份字段相对期望值的匹配状态。</summary>
+public enum IdentityFieldMatchStatus
+{
+    Matched,
+    Mismatched,
+    Ambiguous,
+    Missing,
+    NotCompared,
+}
 
 /// <summary>标题解析结果：去掉装饰后的核心标题 + 装饰分类 + 原始装饰文本。</summary>
 internal sealed record TitleAnalysis(string Core, TrackVersionKind VersionKind, string? Decoration);
@@ -78,6 +95,7 @@ public static class TrackIdentityMatcher
     public const string ReasonMatched = "identity_matched";
     public const string ReasonTitleMismatch = "title_mismatch";
     public const string ReasonArtistMismatch = "artist_mismatch";
+    public const string ReasonAlbumMismatch = "album_mismatch";
     public const string ReasonVersionMismatch = "version_mismatch";
     public const string ReasonDurationMismatch = "duration_mismatch";
     public const string ReasonAmbiguous = "identity_ambiguous";
@@ -111,65 +129,83 @@ public static class TrackIdentityMatcher
         var expectedAnalysis = AnalyzeTitle(expected.Title);
         var candidateAnalysis = AnalyzeTitle(candidate.Title);
         var context = (Expected: expected.Title, Candidate: candidate.Title);
-
-        // —— 标题：归一化后必须完全相等 ——
-        if (!TitleMatches(expected.Title, candidate.Title))
-            return new IdentityDecision(IdentityVerdict.Rejected, ReasonTitleMismatch,
-                $"期望「{expected.Title}」与候选「{candidate.Title}」归一化后不完全相等。",
-                context.Expected, context.Candidate);
-
-        // —— 版本装饰：Rejected 优先，且歌单原曲自带相同装饰时放行 ——
         var sameDecoration = !string.IsNullOrWhiteSpace(expectedAnalysis.Decoration)
                              && string.Equals(expectedAnalysis.Decoration, candidateAnalysis.Decoration,
                                  StringComparison.OrdinalIgnoreCase);
-        if (candidateAnalysis.VersionKind == TrackVersionKind.RejectedVersion && !sameDecoration)
-            return new IdentityDecision(IdentityVerdict.Rejected, ReasonVersionMismatch,
-                $"候选含明确非录音室版本装饰「{candidateAnalysis.Decoration}」，歌单原曲未带相同装饰。",
-                context.Expected, context.Candidate);
-
-        // —— 艺人：精确元素匹配 / 子串命中 / 完全不同 ——
         var primaryArtist = expected.Artists.FirstOrDefault(artist => !string.IsNullOrWhiteSpace(artist));
         var artistKind = primaryArtist is null
             ? ArtistMatchKind.Exact
             : ArtistsMatch(candidate.Artists, primaryArtist);
-        if (artistKind == ArtistMatchKind.None)
-            return new IdentityDecision(IdentityVerdict.Rejected, ReasonArtistMismatch,
-                $"主艺人「{primaryArtist}」与候选艺人列表完全不同。",
-                context.Expected, context.Candidate);
 
-        // —— 时长：硬性拒绝优先，其余按不确定处理 ——
-        var ambiguousReasons = new List<string>();
+        var titleMatches = TitleMatches(expected.Title, candidate.Title);
+        var versionMismatch = candidateAnalysis.VersionKind == TrackVersionKind.RejectedVersion && !sameDecoration;
+        var versionAmbiguous = candidateAnalysis.VersionKind == TrackVersionKind.AmbiguousDecoration && !sameDecoration
+            || expectedAnalysis.VersionKind != TrackVersionKind.None && candidateAnalysis.VersionKind == TrackVersionKind.None;
+        var titleField = Field(!titleMatches || versionMismatch
+                ? IdentityFieldMatchStatus.Mismatched
+                : versionAmbiguous ? IdentityFieldMatchStatus.Ambiguous : IdentityFieldMatchStatus.Matched,
+            !titleMatches ? $"expected title '{expected.Title}' does not match candidate title '{candidate.Title}'"
+                : versionMismatch ? $"candidate has a different recording version '{candidateAnalysis.Decoration}'"
+                : versionAmbiguous ? "recording version cannot be confirmed"
+                : "title matches");
+
+        var artistField = primaryArtist is null
+            ? Field(IdentityFieldMatchStatus.NotCompared, "expected artist is unavailable")
+            : artistKind switch
+            {
+                ArtistMatchKind.Exact => Field(IdentityFieldMatchStatus.Matched, $"artist matches '{primaryArtist}'"),
+                ArtistMatchKind.Partial => Field(IdentityFieldMatchStatus.Ambiguous, $"artist only partially matches '{primaryArtist}'"),
+                _ => Field(IdentityFieldMatchStatus.Mismatched, $"artist does not match '{primaryArtist}'"),
+            };
+
+        var albumField = string.IsNullOrWhiteSpace(expected.AlbumTitle)
+            ? Field(IdentityFieldMatchStatus.NotCompared, "expected album is unavailable")
+            : string.IsNullOrWhiteSpace(candidate.AlbumTitle)
+                ? Field(IdentityFieldMatchStatus.Missing, "candidate album is unavailable")
+                : MetadataTextMatches(expected.AlbumTitle, candidate.AlbumTitle)
+                    ? Field(IdentityFieldMatchStatus.Matched, "album matches")
+                    : Field(IdentityFieldMatchStatus.Mismatched,
+                        $"expected album '{expected.AlbumTitle}' does not match candidate album '{candidate.AlbumTitle}'");
+
+        IdentityFieldDecision durationField;
         if (expected.DurationMs is > 0 && candidate.DurationMs is > 0)
         {
             var diffMs = Math.Abs(expected.DurationMs.Value - candidate.DurationMs.Value);
-            if (diffMs > expected.DurationMs.Value * 0.25 && diffMs > 15_000)
-                return new IdentityDecision(IdentityVerdict.Rejected, ReasonDurationMismatch,
-                    $"时长偏差 {diffMs / 1000}s 超过 25% 且 >15s，疑似试听片段或错误版本。",
-                    context.Expected, context.Candidate);
-            if (diffMs > 5_000)
-                ambiguousReasons.Add($"时长偏差 {diffMs / 1000}s > 5s");
+            durationField = diffMs > expected.DurationMs.Value * 0.25 && diffMs > 15_000
+                ? Field(IdentityFieldMatchStatus.Mismatched, $"duration differs by {diffMs / 1000}s (over 25% and 15s)")
+                : diffMs > 5_000
+                    ? Field(IdentityFieldMatchStatus.Ambiguous, $"duration differs by {diffMs / 1000}s")
+                    : Field(IdentityFieldMatchStatus.Matched, "duration matches");
         }
         else if (expected.DurationMs is > 0)
-        {
-            ambiguousReasons.Add("候选缺少时长数据，无法确认完整性");
-        }
+            durationField = Field(IdentityFieldMatchStatus.Missing, "candidate duration is unavailable");
+        else
+            durationField = Field(IdentityFieldMatchStatus.NotCompared, "expected duration is unavailable");
 
-        // —— 汇总：任何不确定都降级为 Ambiguous，绝不折叠成 Matched ——
-        if (candidateAnalysis.VersionKind == TrackVersionKind.AmbiguousDecoration && !sameDecoration)
-            ambiguousReasons.Add($"候选含不确定版本装饰「{candidateAnalysis.Decoration}」");
-        if (expectedAnalysis.VersionKind != TrackVersionKind.None
-            && candidateAnalysis.VersionKind == TrackVersionKind.None)
-            ambiguousReasons.Add("歌单原曲带版本装饰而候选未标注，版本无法确认");
-        if (artistKind == ArtistMatchKind.Partial)
-            ambiguousReasons.Add($"主艺人「{primaryArtist}」仅子串命中，未精确匹配");
+        var fields = (Title: titleField, Artists: artistField, Album: albumField, Duration: durationField);
+        IdentityDecision Decision(IdentityVerdict verdict, string reasonCode, string? detail) =>
+            new(verdict, reasonCode, detail, context.Expected, context.Candidate,
+                fields.Title, fields.Artists, fields.Album, fields.Duration);
 
-        if (ambiguousReasons.Count > 0)
-            return new IdentityDecision(IdentityVerdict.Ambiguous, ReasonAmbiguous,
-                string.Join("；", ambiguousReasons), context.Expected, context.Candidate);
+        // Preserve stable, actionable rejection codes while retaining every field result for scoring.
+        if (!titleMatches) return Decision(IdentityVerdict.Rejected, ReasonTitleMismatch, titleField.Reason);
+        if (versionMismatch) return Decision(IdentityVerdict.Rejected, ReasonVersionMismatch, titleField.Reason);
+        if (artistField.Status == IdentityFieldMatchStatus.Mismatched)
+            return Decision(IdentityVerdict.Rejected, ReasonArtistMismatch, artistField.Reason);
+        if (albumField.Status == IdentityFieldMatchStatus.Mismatched)
+            return Decision(IdentityVerdict.Rejected, ReasonAlbumMismatch, albumField.Reason);
+        if (durationField.Status == IdentityFieldMatchStatus.Mismatched)
+            return Decision(IdentityVerdict.Rejected, ReasonDurationMismatch, durationField.Reason);
 
-        return new IdentityDecision(IdentityVerdict.Matched, ReasonMatched, null,
-            context.Expected, context.Candidate);
+        var ambiguousReasons = new[] { fields.Title, fields.Artists, fields.Album, fields.Duration }
+            .Where(field => field.Status is IdentityFieldMatchStatus.Ambiguous or IdentityFieldMatchStatus.Missing)
+            .Select(field => field.Reason).ToArray();
+        return ambiguousReasons.Length > 0
+            ? Decision(IdentityVerdict.Ambiguous, ReasonAmbiguous, string.Join("; ", ambiguousReasons))
+            : Decision(IdentityVerdict.Matched, ReasonMatched, null);
     }
+
+    private static IdentityFieldDecision Field(IdentityFieldMatchStatus status, string reason) => new(status, reason);
 
     /// <summary>
     /// 标题核心匹配：分类并剥离版本装饰后必须**完全相等**才算匹配。
@@ -182,6 +218,14 @@ public static class TrackIdentityMatcher
         if (left.Length == 0 || right.Length == 0)
             return false;
         return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>专辑名称按 Unicode 宽度、大小写和空白差异归一化后比较。</summary>
+    private static bool MetadataTextMatches(string expected, string candidate)
+    {
+        static string Normalize(string value) => string.Concat(value.Normalize(System.Text.NormalizationForm.FormKC)
+            .Where(character => !char.IsWhiteSpace(character))).ToUpperInvariant();
+        return string.Equals(Normalize(expected), Normalize(candidate), StringComparison.Ordinal);
     }
 
     /// <summary>

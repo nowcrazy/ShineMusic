@@ -16,7 +16,8 @@ import { reactive, readonly, ref } from 'vue'
 /** 全屏播放器是否展开（供 App.vue 全局返回拦截使用） */
 export const playerExpanded = ref(false)
 import type { ApiLyric, Track } from '@/types/music'
-import { checkTrackExists, getTrackDefaultLyric } from './catalog'
+import { checkTrackExists, getTrackLyrics } from './catalog'
+import { selectPlaybackLyrics } from '@/utils/lyrics'
 import { captureApiContext, currentApiBase, isApiContextCurrent, subscribeApiContextChange } from './http'
 import { getAccessToken } from './tokens'
 import { reportPlayEvent } from './feedback'
@@ -86,6 +87,8 @@ interface PlayerState {
   currentTrack: Track | null
   /** 当前曲目的默认歌词；null 表示无歌词或尚未加载 */
   currentLyric: ApiLyric | null
+  /** Chinese translation explicitly linked to the original; missing translations do not block playback. */
+  currentTranslation: ApiLyric | null
   /** 播放队列（顺序即播放顺序） */
   queue: readonly Track[]
   /** 当前曲目在队列中的下标，-1 表示空队列 */
@@ -120,6 +123,7 @@ function loadInitialEqPreset(): string {
 const state = reactive<PlayerState>({
   currentTrack: null,
   currentLyric: null,
+  currentTranslation: null,
   queue: [],
   queueIndex: -1,
   isPlaying: false,
@@ -156,6 +160,16 @@ function persistState(force = false) {
 
 let lastPersistedAt = 0
 
+/** Keep late lyric results scoped to the same track, playback generation, server, and user. */
+function loadTrackLyrics(trackId: string, generation: number, context = captureApiContext()) {
+  void getTrackLyrics(trackId).then((lyrics) => {
+    if (!isApiContextCurrent(context) || playbackGeneration !== generation || state.currentTrack?.id !== trackId) return
+    const { original, translation } = selectPlaybackLyrics(lyrics)
+    state.currentLyric = original
+    state.currentTranslation = translation
+  })
+}
+
 /**
  * 冷启动时恢复上次的播放现场：曲目、队列、进度与播放模式。
  * 恢复后为暂停态（不自动发声），用户点播放即从上次进度继续。
@@ -188,10 +202,7 @@ function restoreState() {
   state.playMode = saved.playMode === 'shuffle' || saved.playMode === 'one' ? saved.playMode : 'order'
   state.isPlaying = false
   // 歌词不走持久化，按需重新拉取
-  void getTrackDefaultLyric(track.id).then((lyric) => {
-    if (isApiContextCurrent(context) && playbackGeneration === generation && state.currentTrack?.id === track.id)
-      state.currentLyric = lyric
-  })
+  loadTrackLyrics(track.id, generation, context)
   // App 端：若原生音频服务仍在播放，同步它的真实状态（可能比本地持久化更新）
   // 先把持久化 queue 暴露给下面的匹配逻辑（restoreState 此时还没 state.queue）
   _restoreQueueRef = queue
@@ -225,6 +236,7 @@ export function resetPlayerForIdentityChange() {
   compatibilityTrackId = null
   state.currentTrack = null
   state.currentLyric = null
+  state.currentTranslation = null
   state.queue = []
   state.queueIndex = -1
   state.isPlaying = false
@@ -301,12 +313,11 @@ export function syncFromBackgroundAudio() {
     }
     if (match && match.id !== state.currentTrack?.id) {
       state.currentTrack = match
+      state.currentLyric = null
+      state.currentTranslation = null
       state.queueIndex = queueForMatch.findIndex((t) => t.id === match.id)
       const generation = playbackGeneration
-      void getTrackDefaultLyric(match.id).then((lyric) => {
-        if (isApiContextCurrent(context) && playbackGeneration === generation && state.currentTrack?.id === match.id)
-          state.currentLyric = lyric
-      })
+      loadTrackLyrics(match.id, generation, context)
     }
     if (!isApiContextCurrent(context)) return
     // 以 BGM 为权威源纠正播放态/进度/时长
@@ -738,6 +749,7 @@ function purgeDeadTrack(trackId: string, autoplayNext: boolean) {
   resetAutoRetry()
   state.currentTrack = null
   state.currentLyric = null
+  state.currentTranslation = null
   state.currentTime = 0
   state.duration = 0
   state.audioError = false
@@ -939,6 +951,7 @@ export function playTrack(track: Track, queue?: readonly Track[]) {
   }
   state.currentTrack = track
   state.currentLyric = null
+  state.currentTranslation = null
   state.currentTime = 0
   state.duration = track.duration || 0
   state.audioError = false
@@ -949,12 +962,8 @@ export function playTrack(track: Track, queue?: readonly Track[]) {
   persistState(true)
   // 上报一次“开始播放”（用于统计播放次数与歌手偏好）
   reportPlayEvent(track.id, 'play', 0)
-  // 异步拉取该曲目的默认歌词（不阻塞播放）
-  void getTrackDefaultLyric(track.id).then((lyric) => {
-    // 仅当当前曲目仍是这首时才写入，避免竞态覆盖
-    if (isApiContextCurrent(playerContext) && playbackGeneration === generation && state.currentTrack?.id === track.id)
-      state.currentLyric = lyric
-  })
+  // 异步拉取原文和关联译文（不阻塞播放）。
+  loadTrackLyrics(track.id, generation)
 }
 
 /**

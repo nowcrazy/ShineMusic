@@ -13,6 +13,7 @@ public sealed class ImportMetadataEnricher(ArtworkFetcher artworkFetcher, Quaran
     {
         bool Missing(string field, bool empty) => empty && !MetadataMerge.Locked(item, field);
         return Missing("cover", string.IsNullOrWhiteSpace(item.ArtworkStorageKey))
+            || Missing("regionCategory", string.IsNullOrWhiteSpace(item.RegionCategory))
             || Missing("album", string.IsNullOrWhiteSpace(item.AlbumTitle))
             || (Missing("releaseDate", item.ReleaseDate is null) && !MetadataMerge.Locked(item, "releaseYear"))
             || Missing("releaseYear", item.ReleaseYear is null)
@@ -25,6 +26,14 @@ public sealed class ImportMetadataEnricher(ArtworkFetcher artworkFetcher, Quaran
 
     public async Task<IReadOnlyList<string>> EnrichFieldsAsync(LibraryImportItem item, CancellationToken cancellationToken)
     {
+        var locallyDerivedRegion = ItunesMetadataHelper.DeriveRegion(
+            item.ItunesCountry,
+            MetadataMerge.List(item.OriginalGenresJson).FirstOrDefault() ?? MetadataMerge.List(item.GenresJson).FirstOrDefault(),
+            MetadataMerge.List(item.ArtistsJson).FirstOrDefault());
+        if (locallyDerivedRegion is not null)
+            MetadataMerge.Fill(item, "regionCategory", item.RegionCategory, locallyDerivedRegion,
+                string.IsNullOrWhiteSpace(item.RegionCategory), value => item.RegionCategory = value,
+                "derived:market", item.ItunesTrackId?.ToString(CultureInfo.InvariantCulture));
         if (!NeedsEnrichment(item)) return [];
         var artists = MetadataMerge.List(item.ArtistsJson);
         if (string.IsNullOrWhiteSpace(item.Title) || artists.Length == 0) return [];
@@ -78,6 +87,10 @@ public sealed class ImportMetadataEnricher(ArtworkFetcher artworkFetcher, Quaran
         Fill("explicit", item.IsExplicit, ItunesMetadataHelper.ParseExplicit(result.Explicitness), item.IsExplicit is null, v => item.IsExplicit = v);
         Fill("itunesTrackId", item.ItunesTrackId, result.ItunesTrackId, item.ItunesTrackId is null, v => item.ItunesTrackId = v);
         Fill("itunesCountry", item.ItunesCountry, result.Country, string.IsNullOrWhiteSpace(item.ItunesCountry), v => item.ItunesCountry = v);
+        var regionCategory = ItunesMetadataHelper.DeriveRegion(result.Country, result.Genre,
+            result.ArtistName ?? MetadataMerge.List(item.ArtistsJson).FirstOrDefault());
+        Fill("regionCategory", item.RegionCategory, regionCategory,
+            string.IsNullOrWhiteSpace(item.RegionCategory), v => item.RegionCategory = v);
         return filled;
     }
 }

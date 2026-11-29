@@ -190,7 +190,20 @@ internal sealed class FileWriter : IDisposable
             if (!string.IsNullOrEmpty(traceId))
             {
                 _writer.Write("[trace:");
-                _writer.Write(traceId);
+                _writer.Write(CorrelationContext.SanitizeValue(traceId, 100));
+                _writer.Write("] ");
+            }
+            var client = CorrelationContext.CurrentClientInfo;
+            if (client is not null)
+            {
+                _writer.Write("[Ip=");
+                _writer.Write(CorrelationContext.SanitizeValue(CorrelationContext.CurrentClientIp, 64));
+                _writer.Write(" | ClientType=");
+                _writer.Write(CorrelationContext.SanitizeValue(client.ClientType, 32));
+                _writer.Write(" | ClientPlatform=");
+                _writer.Write(CorrelationContext.SanitizeValue(client.ClientPlatform, 32));
+                _writer.Write(" | DeviceInfo=");
+                _writer.Write(CorrelationContext.SanitizeValue(client.DeviceInfo, 256));
                 _writer.Write("] ");
             }
             _writer.WriteLine(message);

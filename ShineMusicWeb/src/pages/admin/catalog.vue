@@ -55,6 +55,8 @@ const form = reactive({
   discNumber: '' as string | number,
   releaseYear: '' as string | number,
   genres: '',
+  regionCategory: '',
+  extensionMetadataText: '{}',
   artworkUrl: '' as string | null,
   artworkId: '' as string | null,
 })
@@ -69,7 +71,24 @@ const lyricForm = reactive({
   format: 'plain' as 'plain' | 'lrc',
   content: '',
   isDefault: false,
+  role: 'original',
+  translationOfLyricId: '',
 })
+const originalLyrics = computed(() => lyrics.value.filter(lyric => lyric.role !== 'translation' && lyric.id !== lyricForm.id))
+
+function changeLyricRole() {
+  if (lyricForm.role === 'translation') {
+    lyricForm.language = 'zh-CN'
+    lyricForm.isDefault = false
+    lyricForm.translationOfLyricId = originalLyrics.value.find(lyric => lyric.isDefault)?.id ?? originalLyrics.value[0]?.id ?? ''
+  } else {
+    lyricForm.translationOfLyricId = ''
+  }
+}
+
+function originalLyricLabel(lyric: ApiLyric) {
+  return `${lyric.language || '未指定语言'} · ${lyric.format.toUpperCase()} · ${lyric.content.replace(/\s+/g, ' ').slice(0, 45)}`
+}
 
 const artistText = (track: ApiTrack) => track.artists.map((artist) => artist.name).join('、') || '未知艺人'
 
@@ -105,6 +124,8 @@ function openEditor(track: ApiTrack) {
   form.discNumber = track.discNumber ?? ''
   form.releaseYear = track.releaseYear ?? ''
   form.genres = track.genres.join('、')
+  form.regionCategory = track.regionCategory ?? ''
+  form.extensionMetadataText = JSON.stringify(track.extensionMetadata ?? {}, null, 2)
   form.artworkUrl = track.artworkUrl ?? ''
   form.artworkId = ''
   drawerOpen.value = true
@@ -122,11 +143,24 @@ function optionalNumber(value: string | number) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null
 }
 
+function parseExtensionMetadata(value: string): Record<string, unknown> {
+  const parsed: unknown = value.trim() ? JSON.parse(value) : {}
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('扩展元数据必须是 JSON 对象')
+  return parsed as Record<string, unknown>
+}
+
 async function saveTrack() {
   const track = editing.value
   if (!track || saving.value) return
   if (!form.title.trim() || !form.artists.trim()) {
     ElMessage.warning('曲名与艺人不能为空')
+    return
+  }
+  let extensionMetadata: Record<string, unknown>
+  try {
+    extensionMetadata = parseExtensionMetadata(form.extensionMetadataText)
+  } catch {
+    ElMessage.warning('扩展元数据必须是有效的 JSON 对象')
     return
   }
   saving.value = true
@@ -138,6 +172,8 @@ async function saveTrack() {
       discNumber: optionalNumber(form.discNumber),
       releaseYear: optionalNumber(form.releaseYear),
       genres: splitValues(form.genres),
+      regionCategory: form.regionCategory || null,
+      extensionMetadata,
       ...(form.artworkId ? { artworkId: form.artworkId } : {}),
     })
     const index = tracks.value.findIndex((item) => item.id === updated.id)
@@ -212,6 +248,8 @@ function resetLyricForm() {
   lyricForm.format = 'plain'
   lyricForm.content = ''
   lyricForm.isDefault = false
+  lyricForm.role = 'original'
+  lyricForm.translationOfLyricId = ''
 }
 
 function openLyricDialog(lyric?: ApiLyric) {
@@ -221,6 +259,8 @@ function openLyricDialog(lyric?: ApiLyric) {
     lyricForm.format = lyric.format
     lyricForm.content = lyric.content
     lyricForm.isDefault = lyric.isDefault
+    lyricForm.role = lyric.role || 'original'
+    lyricForm.translationOfLyricId = lyric.translationOfLyricId ?? ''
   } else {
     resetLyricForm()
   }
@@ -249,6 +289,10 @@ async function saveLyric() {
     ElMessage.warning('歌词内容不能为空')
     return
   }
+  if (lyricForm.role === 'translation' && !originalLyrics.value.some(lyric => lyric.id === lyricForm.translationOfLyricId)) {
+    ElMessage.warning('请先添加原文歌词，再选择这份译文对应的原文')
+    return
+  }
   lyricSaving.value = true
   try {
     if (lyricForm.id) {
@@ -256,14 +300,18 @@ async function saveLyric() {
         language: lyricForm.language || null,
         format: lyricForm.format,
         content: lyricForm.content,
-        isDefault: lyricForm.isDefault,
+        isDefault: lyricForm.role === 'translation' ? false : lyricForm.isDefault,
+        role: lyricForm.role,
+        translationOfLyricId: lyricForm.role === 'translation' ? lyricForm.translationOfLyricId : null,
       })
     } else {
       await createTrackLyric(track.id, {
         language: lyricForm.language || null,
         format: lyricForm.format,
         content: lyricForm.content,
-        isDefault: lyricForm.isDefault,
+        isDefault: lyricForm.role === 'translation' ? false : lyricForm.isDefault,
+        role: lyricForm.role,
+        translationOfLyricId: lyricForm.role === 'translation' ? lyricForm.translationOfLyricId : null,
       })
     }
     ElMessage.success(lyricForm.id ? '歌词已更新' : '歌词已新增')
@@ -406,12 +454,22 @@ onMounted(loadTracks)
         </div>
 
         <el-form label-position="top" class="edit-form">
+          <el-divider content-position="left">核心信息</el-divider>
           <el-form-item label="曲名" required>
             <el-input v-model="form.title" maxlength="300" />
           </el-form-item>
           <el-form-item label="艺人（用顿号或逗号分隔）" required>
             <el-input v-model="form.artists" placeholder="例如：周杰伦、方文山" />
           </el-form-item>
+          <el-form-item label="地区">
+            <el-select v-model="form.regionCategory" clearable placeholder="选择地区">
+              <el-option label="华语" value="华语" />
+              <el-option label="欧美" value="欧美" />
+              <el-option label="日韩" value="日韩" />
+              <el-option label="其他" value="其他" />
+            </el-select>
+          </el-form-item>
+          <el-divider content-position="left">扩展元数据</el-divider>
           <div class="form-row">
             <el-form-item label="曲序">
               <el-input v-model="form.trackNumber" type="number" />
@@ -426,6 +484,10 @@ onMounted(loadTracks)
           <el-form-item label="风格（用顿号或逗号分隔）">
             <el-input v-model="form.genres" placeholder="例如：流行、摇滚" />
           </el-form-item>
+          <el-divider content-position="left">扩展元数据</el-divider>
+          <el-form-item label="自定义扩展字段（JSON 对象，可留空）">
+            <el-input v-model="form.extensionMetadataText" type="textarea" :rows="6" maxlength="16384" placeholder="{&#10;  &quot;mood&quot;: &quot;calm&quot;&#10;}" />
+          </el-form-item>
           <el-button type="primary" :loading="saving" @click="saveTrack">保存修改</el-button>
         </el-form>
 
@@ -438,6 +500,8 @@ onMounted(loadTracks)
           <el-empty v-if="!lyricsLoading && lyrics.length === 0" description="暂无歌词" :image-size="64" />
           <div v-for="lyric in lyrics" :key="lyric.id" class="lyric-item">
             <div class="lyric-meta">
+              <el-tag size="small" :type="lyric.role === 'translation' ? 'success' : 'info'">{{ lyric.role === 'translation' ? '译文' : '原文' }}</el-tag>
+              <el-tag v-if="lyric.role === 'translation' && !lyric.translationOfLyricId" size="small" type="warning">待关联原文</el-tag>
               <el-tag size="small" type="info">{{ lyric.language || '未指定语言' }}</el-tag>
               <el-tag size="small" :type="lyric.format === 'lrc' ? 'warning' : 'success'">
                 {{ lyric.format === 'lrc' ? 'LRC' : '纯文本' }}
@@ -456,6 +520,18 @@ onMounted(loadTracks)
 
     <el-dialog v-model="lyricDialogOpen" :title="lyricForm.id ? '编辑歌词' : '新增歌词'" width="620px">
       <el-form label-position="top">
+        <el-form-item label="歌词类型">
+          <el-radio-group v-model="lyricForm.role" @change="changeLyricRole">
+            <el-radio-button value="original">原文</el-radio-button>
+            <el-radio-button value="translation">译文</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="lyricForm.role === 'translation'" label="对应原文（必选）">
+          <el-select v-model="lyricForm.translationOfLyricId" placeholder="请选择对应原文" style="width: 100%">
+            <el-option v-for="lyric in originalLyrics" :key="lyric.id" :value="lyric.id" :label="originalLyricLabel(lyric)" />
+          </el-select>
+          <span class="text-muted">{{ originalLyrics.length ? '中文译文与原文按 LRC 时间轴对照；纯文本译文可单独阅读。' : '请先为这首歌添加原文歌词。' }}</span>
+        </el-form-item>
         <div class="form-row">
           <el-form-item label="语言">
             <el-input v-model="lyricForm.language" placeholder="zh / en 等，可留空" />
@@ -466,7 +542,7 @@ onMounted(loadTracks)
               <el-radio-button value="lrc">LRC</el-radio-button>
             </el-radio-group>
           </el-form-item>
-          <el-form-item label="设为默认">
+          <el-form-item v-if="lyricForm.role !== 'translation'" label="设为默认">
             <el-switch v-model="lyricForm.isDefault" />
           </el-form-item>
         </div>
@@ -477,6 +553,7 @@ onMounted(loadTracks)
             :rows="12"
             :placeholder="lyricForm.format === 'lrc' ? '[00:12.34]歌词内容' : '每行一句歌词'"
           />
+          <span v-if="lyricForm.id && lyricForm.role !== 'translation'" class="text-muted">修改原文内容、格式或语言后，已有译文会保留并解除关联；请编辑译文重新选择原文确认。删除原文也会解除关联。</span>
         </el-form-item>
         <el-form-item>
           <label class="file-pick">

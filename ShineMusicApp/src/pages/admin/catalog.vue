@@ -14,6 +14,7 @@ import { resolveUrl } from '@/services/http'
 import { describeError } from '@/services/errors'
 import { uploadArtwork } from '@/services/admin-artwork'
 import { isAdmin } from '@/services/session'
+import { REGION_CATEGORY_VALUES } from '@/constants/region-category'
 import type { ApiLyric, ApiTrack } from '@/types/music'
 
 // —— 列表 / 选择 / 搜索过滤状态 ——
@@ -27,16 +28,32 @@ const loadError = ref('')
 // —— 编辑表单字段（数字类以字符串承载，保存时再解析） ——
 const title = ref('')
 const artists = ref('')
+const regionCategory = ref('')
 const trackNumber = ref('')
 const discNumber = ref('')
 const releaseYear = ref('')
 const genres = ref('')
+const extensionMetadataText = ref('{}')
 // —— 封面管理 ——
 const coverUploading = ref(false)
 // 歌词文件导入：隐藏的 <input type="file">（仅 H5 平台可用，App/小程序请用文本输入）
 const lyricFileInput = ref<HTMLInputElement | null>(null)
 
 const { t } = useI18n()
+
+const regionCategoryOptions = computed(() => [
+  { value: '', label: t('importReview.regionUnspecified') },
+  { value: REGION_CATEGORY_VALUES.chinese, label: t('importReview.regionChinese') },
+  { value: REGION_CATEGORY_VALUES.western, label: t('importReview.regionWestern') },
+  { value: REGION_CATEGORY_VALUES.japaneseKorean, label: t('importReview.regionJapaneseKorean') },
+  { value: REGION_CATEGORY_VALUES.other, label: t('importReview.regionOther') },
+])
+const regionCategoryPickerIndex = computed(() => Math.max(0,
+  regionCategoryOptions.value.findIndex(option => option.value === regionCategory.value)))
+const regionCategoryLabel = computed(() => regionCategoryOptions.value[regionCategoryPickerIndex.value]?.label ?? '')
+function chooseRegionCategory(event: { detail: { value: string | number } }) {
+  regionCategory.value = regionCategoryOptions.value[Number(event.detail.value)]?.value ?? ''
+}
 
 // 当前选中的曲目对象（由 selectedId 在列表中派生）
 const selectedTrack = computed(() => tracks.value.find((track) => track.id === selectedId.value) ?? null)
@@ -96,6 +113,12 @@ function splitValues(value: string) {
   return [...new Set(value.split(/[、,，]/).map((item) => item.trim()).filter(Boolean))]
 }
 
+function parseExtensionMetadata(value: string): Record<string, unknown> {
+  const parsed: unknown = value.trim() ? JSON.parse(value) : {}
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid_extension_metadata')
+  return parsed as Record<string, unknown>
+}
+
 /**
  * 保存当前曲目元数据：校验曲名/艺人必填，提交成功后就地替换列表项并重填表单
  * 关键副作用：saving 防重复提交；失败 toast 提示
@@ -108,15 +131,24 @@ async function saveTrack() {
     uni.showToast({ title: t('catalogAdmin.titleArtistRequired'), icon: 'none' })
     return
   }
+  let extensionMetadata: Record<string, unknown>
+  try {
+    extensionMetadata = parseExtensionMetadata(extensionMetadataText.value)
+  } catch {
+    uni.showToast({ title: t('catalogAdmin.extensionMetadataInvalid'), icon: 'none' })
+    return
+  }
   saving.value = true
   try {
     const updated = await updateAdminTrack(track.id, {
       title: title.value.trim(),
       artists: splitValues(artists.value),
+      regionCategory: regionCategory.value || null,
       trackNumber: parseOptionalNumber(trackNumber.value),
       discNumber: parseOptionalNumber(discNumber.value),
       releaseYear: parseOptionalNumber(releaseYear.value),
       genres: splitValues(genres.value),
+      extensionMetadata,
     })
     const index = tracks.value.findIndex((item) => item.id === updated.id)
     if (index >= 0) tracks.value.splice(index, 1, updated)
@@ -198,7 +230,28 @@ const lyricForm = ref({
   format: 'plain' as 'plain' | 'lrc',
   content: '',
   isDefault: false,
+  role: 'original',
+  translationOfLyricId: '',
 })
+const originalLyrics = computed(() => lyrics.value
+  .filter(lyric => lyric.role !== 'translation' && lyric.id !== lyricForm.value.id)
+  .map(lyric => ({ ...lyric, label: `${lyric.language || t('catalogAdmin.unspecifiedLanguage')} · ${lyric.format.toUpperCase()} · ${lyric.content.replace(/\s+/g, ' ').slice(0, 35)}` })))
+const originalLyricIndex = computed(() => originalLyrics.value.findIndex(lyric => lyric.id === lyricForm.value.translationOfLyricId))
+
+function changeLyricRole(role: string) {
+  lyricForm.value.role = role
+  if (role === 'translation') {
+    lyricForm.value.language = 'zh-CN'
+    lyricForm.value.isDefault = false
+    lyricForm.value.translationOfLyricId = originalLyrics.value.find(lyric => lyric.isDefault)?.id ?? originalLyrics.value[0]?.id ?? ''
+  } else {
+    lyricForm.value.translationOfLyricId = ''
+  }
+}
+
+function chooseOriginalLyric(event: { detail: { value: string | number } }) {
+  lyricForm.value.translationOfLyricId = originalLyrics.value[Number(event.detail.value)]?.id ?? ''
+}
 const lyricSaving = ref(false)
 // 歌词内容输入框占位符：按格式（LRC/纯文本）拼接两行示例
 const lyricPlaceholder = computed(() => {
@@ -226,17 +279,19 @@ function selectTrack(track: ApiTrack | null) {
   selectedId.value = track?.id ?? ''
   title.value = track?.title ?? ''
   artists.value = track?.artists.map((artist) => artist.name).join(t('catalogAdmin.valueSeparator')) ?? ''
+  regionCategory.value = track?.regionCategory ?? ''
   trackNumber.value = track?.trackNumber?.toString() ?? ''
   discNumber.value = track?.discNumber?.toString() ?? ''
   releaseYear.value = track?.releaseYear?.toString() ?? ''
   genres.value = track?.genres.join(t('catalogAdmin.valueSeparator')) ?? ''
+  extensionMetadataText.value = JSON.stringify(track?.extensionMetadata ?? {}, null, 2)
   resetLyricForm()
   void loadLyrics(track?.id ?? '')
 }
 
 /** 重置歌词表单为新增模式 */
 function resetLyricForm() {
-  lyricForm.value = { id: '', language: '', format: 'plain', content: '', isDefault: false }
+  lyricForm.value = { id: '', language: '', format: 'plain', content: '', isDefault: false, role: 'original', translationOfLyricId: '' }
 }
 
 /** 把已有歌词填入表单进入编辑模式 */
@@ -247,6 +302,8 @@ function editLyric(lyric: ApiLyric) {
     format: lyric.format,
     content: lyric.content,
     isDefault: lyric.isDefault,
+    role: lyric.role || 'original',
+    translationOfLyricId: lyric.translationOfLyricId ?? '',
   }
   uni.pageScrollTo({ selector: '.lyric-form', duration: 200 })
 }
@@ -259,6 +316,10 @@ async function saveLyric() {
     uni.showToast({ title: t('catalogAdmin.lyricsEmpty'), icon: 'none' })
     return
   }
+  if (lyricForm.value.role === 'translation' && !originalLyrics.value.some(lyric => lyric.id === lyricForm.value.translationOfLyricId)) {
+    uni.showToast({ title: t('catalogAdmin.translationOriginalRequired'), icon: 'none' })
+    return
+  }
   lyricSaving.value = true
   try {
     if (lyricForm.value.id) {
@@ -267,7 +328,9 @@ async function saveLyric() {
         language: lyricForm.value.language || null,
         format: lyricForm.value.format,
         content: lyricForm.value.content,
-        isDefault: lyricForm.value.isDefault,
+        isDefault: lyricForm.value.role === 'translation' ? false : lyricForm.value.isDefault,
+        role: lyricForm.value.role,
+        translationOfLyricId: lyricForm.value.role === 'translation' ? lyricForm.value.translationOfLyricId : null,
       })
       uni.showToast({ title: t('catalogAdmin.lyricUpdated'), icon: 'success' })
     } else {
@@ -276,7 +339,9 @@ async function saveLyric() {
         language: lyricForm.value.language || null,
         format: lyricForm.value.format,
         content: lyricForm.value.content,
-        isDefault: lyricForm.value.isDefault,
+        isDefault: lyricForm.value.role === 'translation' ? false : lyricForm.value.isDefault,
+        role: lyricForm.value.role,
+        translationOfLyricId: lyricForm.value.role === 'translation' ? lyricForm.value.translationOfLyricId : null,
       })
       uni.showToast({ title: t('catalogAdmin.lyricAdded'), icon: 'success' })
     }
@@ -382,14 +447,22 @@ async function removeLyric(lyric: ApiLyric) {
             </view>
           </view>
         </view>
+        <text class="lyric-title">{{ $t('catalogAdmin.coreMetadataHeading') }}</text>
         <label class="form-field"><text>{{ $t('catalogAdmin.fieldTitle') }}</text><input v-model="title" maxlength="300" /></label>
         <label class="form-field"><text>{{ $t('admin.catalog.artist') }}</text><input v-model="artists" :placeholder="$t('catalogAdmin.artistsPlaceholder')" maxlength="2000" /></label>
+        <label class="form-field"><text>{{ $t('importReview.fieldRegion') }}</text><picker :range="regionCategoryOptions" range-key="label" :value="regionCategoryPickerIndex" @change="chooseRegionCategory"><view class="region-picker-value">{{ regionCategoryLabel }}</view></picker></label>
+        <text class="lyric-title">{{ $t('catalogAdmin.extensionsHeading') }}</text>
         <view class="number-grid">
           <label class="form-field"><text>{{ $t('catalogAdmin.trackNumberLabel') }}</text><input v-model="trackNumber" type="number" /></label>
           <label class="form-field"><text>{{ $t('catalogAdmin.discNumberLabel') }}</text><input v-model="discNumber" type="number" /></label>
           <label class="form-field"><text>{{ $t('catalogAdmin.yearLabel') }}</text><input v-model="releaseYear" type="number" /></label>
         </view>
         <label class="form-field"><text>{{ $t('admin.catalog.genre') }}</text><input v-model="genres" :placeholder="$t('catalogAdmin.genresPlaceholder')" maxlength="3000" /></label>
+        <label class="form-field">
+          <text>{{ $t('catalogAdmin.extensionMetadata') }}</text>
+          <textarea v-model="extensionMetadataText" class="lyric-textarea" :maxlength="16384" :placeholder="$t('catalogAdmin.extensionMetadataPlaceholder')" />
+          <text class="lyric-file-hint">{{ $t('catalogAdmin.extensionMetadataHint') }}</text>
+        </label>
         <view class="save-button" :class="{ disabled: saving }" @tap="saveTrack">
           <Check :size="17" /><text>{{ saving ? $t('catalogAdmin.saving') : $t('catalogAdmin.saveChanges') }}</text>
         </view>
@@ -404,6 +477,20 @@ async function removeLyric(lyric: ApiLyric) {
 
         <!-- 新增/编辑歌词表单 -->
         <view class="lyric-form">
+          <label class="form-field">
+            <text>{{ $t('catalogAdmin.roleLabel') }}</text>
+            <view class="format-switch">
+              <view :class="{ active: lyricForm.role !== 'translation' }" @tap="changeLyricRole('original')">{{ $t('catalogAdmin.originalRole') }}</view>
+              <view :class="{ active: lyricForm.role === 'translation' }" @tap="changeLyricRole('translation')">{{ $t('catalogAdmin.translationRole') }}</view>
+            </view>
+          </label>
+          <label v-if="lyricForm.role === 'translation'" class="form-field">
+            <text>{{ $t('catalogAdmin.translationOriginalLabel') }}</text>
+            <picker :range="originalLyrics" range-key="label" :value="Math.max(0, originalLyricIndex)" @change="chooseOriginalLyric">
+              <view class="original-picker">{{ originalLyrics[originalLyricIndex]?.label || $t('catalogAdmin.translationOriginalRequired') }}</view>
+            </picker>
+            <text class="lyric-file-hint">{{ $t('catalogAdmin.translationPairingHint') }}</text>
+          </label>
           <view class="form-row">
             <label class="form-field small">
               <text>{{ $t('catalogAdmin.languageLabel') }}</text>
@@ -416,14 +503,15 @@ async function removeLyric(lyric: ApiLyric) {
                 <view :class="{ active: lyricForm.format === 'lrc' }" @tap="lyricForm.format = 'lrc'">LRC</view>
               </view>
             </label>
-            <label class="form-field checkbox-field" @tap="lyricForm.isDefault = !lyricForm.isDefault">
+            <label v-if="lyricForm.role !== 'translation'" class="form-field checkbox-field" @tap="lyricForm.isDefault = !lyricForm.isDefault">
               <view class="filter-check" :class="{ checked: lyricForm.isDefault }"><Check v-if="lyricForm.isDefault" :size="13" /></view>
               <text>{{ $t('catalogAdmin.setDefaultLyric') }}</text>
             </label>
           </view>
           <label class="form-field">
             <text>{{ $t('catalogAdmin.lyricsContentLabel') }} {{ lyricForm.format === 'lrc' ? $t('catalogAdmin.lyricsContentLrcHint') : $t('catalogAdmin.lyricsContentPlainHint') }}</text>
-            <textarea v-model="lyricForm.content" class="lyric-textarea" :placeholder="lyricPlaceholder" />
+            <textarea v-model="lyricForm.content" class="lyric-textarea" :maxlength="-1" :placeholder="lyricPlaceholder" />
+            <text v-if="lyricForm.id && lyricForm.role !== 'translation'" class="lyric-file-hint">{{ $t('catalogAdmin.originalEditHint') }}</text>
           </label>
           <view class="lyric-file-row">
             <view class="lyric-file-button" @tap="pickLyricFile"><FileUp :size="16" /><text>{{ $t('catalogAdmin.importFromFile') }}</text></view>
@@ -446,6 +534,8 @@ async function removeLyric(lyric: ApiLyric) {
           <view v-for="lyric in lyrics" :key="lyric.id" class="lyric-item">
             <view class="lyric-item-head">
               <view class="lyric-tags">
+                <text class="tag">{{ lyric.role === 'translation' ? $t('catalogAdmin.translationRole') : $t('catalogAdmin.originalRole') }}</text>
+                <text v-if="lyric.role === 'translation' && !lyric.translationOfLyricId" class="tag">{{ $t('catalogAdmin.translationUnlinked') }}</text>
                 <text class="tag lang">{{ lyric.language || $t('catalogAdmin.unspecifiedLanguage') }}</text>
                 <text class="tag" :class="lyric.format">{{ lyric.format === 'lrc' ? 'LRC' : $t('catalogAdmin.formatPlain') }}</text>
                 <text v-if="lyric.isDefault" class="tag default">{{ $t('catalogAdmin.defaultTag') }}</text>
@@ -465,6 +555,8 @@ async function removeLyric(lyric: ApiLyric) {
 </template>
 
 <style lang="scss" scoped>
+.original-picker { min-height: 72rpx; display: flex; align-items: center; padding: 8rpx 14rpx; border: 1rpx solid var(--sm-surface-3); border-radius: 10rpx; background: var(--sm-surface-2); color: var(--sm-text); }
+.region-picker-value { min-height: 72rpx; display: flex; align-items: center; padding: 0 14rpx; border: 1rpx solid var(--sm-surface-3); border-radius: 10rpx; background: var(--sm-surface-2); color: var(--sm-text); font-size: 17rpx; }
 /* 曲库维护（方向 B · 玻璃质感）：深色底 + 彩色光晕 + 毛玻璃卡片 */
 .admin-page { height: 100vh; padding: 30rpx 34rpx 0; box-sizing: border-box; background: var(--sm-page-bg); }
 .page-heading { display: flex; align-items: center; gap: 16rpx; padding: 10rpx 0 28rpx; }

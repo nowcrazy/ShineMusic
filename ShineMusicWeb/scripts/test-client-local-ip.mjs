@@ -1,0 +1,311 @@
+/** Exercise real WebRTC metadata and HTTP boundaries with deterministic browser mocks. */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+const services = fileURLToPath(new URL('../src/services/', import.meta.url))
+const localIp = '192.168.1.113'
+const publicIp = '117.185.162.50'
+const probeUrl = 'https://ipv4.icanhazip.com'
+const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
+
+function harness({ unsupported = false, failAt, brokenClose = false } = {}) {
+  let now = 1000
+  let timerId = 0
+  const peers = []
+  const timers = new Map()
+  const listeners = new Map()
+  const modules = new Map()
+  const requests = []
+  const fetches = []
+  let token = 'private-token'
+  class Peer {
+    constructor(configuration) {
+      if (failAt === 'constructor') throw new Error('WebRTC blocked')
+      this.configuration = configuration
+      this.iceGatheringState = 'gathering'
+      this.closed = 0
+      this.channelClosed = 0
+      this.descriptions = []
+      peers.push(this)
+    }
+    createDataChannel() {
+      if (failAt === 'channel') throw new Error('channel blocked')
+      return { close: () => { this.channelClosed++; if (brokenClose) throw new Error('already closed') } }
+    }
+    createOffer() {
+      if (failAt === 'offer-sync') throw new Error('offer blocked')
+      if (failAt === 'offer') return Promise.reject(new Error('offer blocked'))
+      return Promise.resolve({ type: 'offer', sdp: 'test-offer' })
+    }
+    setLocalDescription(value) {
+      this.descriptions.push(value)
+      return failAt === 'description' ? Promise.reject(new Error('description blocked')) : Promise.resolve()
+    }
+    close() { this.closed++; if (brokenClose) throw new Error('already closed') }
+    candidate(address = localIp, type = 'host', properties = true) {
+      const candidate = { candidate: `candidate:1 1 udp 2122260223 ${address} 50000 typ ${type}` }
+      if (properties) Object.assign(candidate, { address, type })
+      this.onicecandidate?.({ candidate })
+    }
+    end() { this.onicecandidate?.({ candidate: null }) }
+    complete() { this.iceGatheringState = 'complete'; this.onicegatheringstatechange?.() }
+  }
+  const context = vm.createContext({
+    URL, Headers, Response, AbortController, console,
+    Date: class extends Date { static now() { return now } },
+    __SM_API_BASE__: 'https://music.test',
+    location: { origin: 'https://music.test' },
+    window: {
+      addEventListener(name, fn) { const callbacks = listeners.get(name) ?? []; callbacks.push(fn); listeners.set(name, callbacks) },
+    },
+    ...(unsupported ? {} : { RTCPeerConnection: Peer }),
+    setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, time: now + delay }); return id },
+    clearTimeout(id) { timers.delete(id) },
+    uni: {
+      getStorageSync: () => '', setStorageSync() {}, removeStorageSync() {},
+      request(options) { requests.push(options); return { abort() {} } },
+    },
+    fetch(url, options) {
+      return new Promise((resolve, reject) => fetches.push({ url, options, resolve, reject }))
+    },
+  })
+  function load(name) {
+    if (name === '@/locale') return { t: value => value }
+    if (name === './tokens') return { getAccessToken: () => token, getRefreshToken: () => '' }
+    const file = path.resolve(services, name.endsWith('.ts') ? name : `${name}.ts`)
+    if (modules.has(file)) return modules.get(file).exports
+    const module = { exports: {} }
+    modules.set(file, module)
+    const code = ts.transpileModule(fs.readFileSync(file, 'utf8').replaceAll('import.meta.env', '({})'), {
+      compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
+    }).outputText
+    vm.runInContext(`(function(require,module,exports){${code}\n})`, context, { filename: file })(load, module, module.exports)
+    return module.exports
+  }
+  function advance(ms) {
+    now += ms
+    for (const [id, timer] of [...timers]) {
+      if (timer.time <= now) { timers.delete(id); timer.callback() }
+    }
+  }
+  return {
+    load, peers, timers, requests, fetches, advance,
+    networkChange(name = 'online') { for (const fn of listeners.get(name) ?? []) fn() },
+    changeToken(value) { token = value },
+    answerPublic(value = publicIp) {
+      const probe = fetches.find(item => item.url === probeUrl)
+      assert.ok(probe)
+      probe.resolve(new Response(`${value}\n`))
+    },
+  }
+}
+
+test('accepts only canonical RFC 1918 IPv4 literals', () => {
+  const normalize = harness().load('./client-local-ip').normalizeLocalIpv4
+  for (const address of [localIp, '10.0.0.1', '172.16.0.1', '172.31.255.254']) assert.equal(normalize(address), address)
+  for (const value of [null, undefined, {}, '', ' 192.168.1.1', '192.168.1.1\n', '192.168.001.1', '10.1',
+    '10.0.0.256', '192.168.1.1:80', '192.168.1.1, 10.0.0.1', '100.110.31.122', '127.0.0.1',
+    '169.254.1.1', '172.15.255.255', '172.32.0.1', publicIp, '2409:8a1e::1', '::ffff:192.168.1.1',
+    'private.local', '224.0.0.1']) assert.equal(normalize(value), null, String(value))
+})
+
+test('uses host-only ICE with no servers or media and closes all resources after a result', async () => {
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const first = local.detectLocalIpv4()
+  assert.equal(local.detectLocalIpv4(), first)
+  const peer = h.peers[0]
+  assert.equal(JSON.stringify(peer.configuration), JSON.stringify({ iceServers: [], iceCandidatePoolSize: 0 }))
+  await flush()
+  assert.equal(peer.descriptions.length, 1)
+  peer.candidate(localIp)
+  assert.equal(await first, localIp)
+  assert.equal(local.cachedLocalIpv4(), localIp)
+  assert.equal(peer.closed, 1)
+  assert.equal(peer.channelClosed, 1)
+  assert.equal(peer.onicecandidate, null)
+  assert.equal(peer.onicegatheringstatechange, null)
+  assert.equal(h.timers.size, 0)
+  assert.equal(await local.detectLocalIpv4(), localIp)
+  assert.equal(h.peers.length, 1)
+  h.advance(60_000)
+  assert.equal(local.cachedLocalIpv4(), null)
+  const next = local.detectLocalIpv4()
+  h.peers[1].candidate('10.0.0.5', 'host', false)
+  assert.equal(await next, '10.0.0.5')
+})
+
+test('ignores mDNS, IPv6, shared addresses and non-host ICE candidates', async () => {
+  const h = harness()
+  const result = h.load('./client-local-ip').detectLocalIpv4()
+  const peer = h.peers[0]
+  for (const address of ['private.local', '2409:8a1e::1', '100.110.31.122', '127.0.0.1', publicIp]) peer.candidate(address)
+  peer.candidate(localIp, 'srflx')
+  peer.candidate(localIp, 'relay')
+  peer.candidate(localIp, 'prflx')
+  assert.equal(peer.closed, 0)
+  peer.end()
+  assert.equal(await result, null)
+  assert.equal(peer.closed, 1)
+  assert.equal(h.timers.size, 0)
+})
+
+test('a browser that only exposes mDNS returns unknown on gathering completion', async () => {
+  const h = harness()
+  const result = h.load('./client-local-ip').detectLocalIpv4()
+  h.peers[0].candidate('private.local')
+  h.peers[0].complete()
+  assert.equal(await result, null)
+  assert.equal(h.peers[0].closed, 1)
+})
+
+for (const failAt of ['constructor', 'channel', 'offer-sync', 'offer', 'description']) {
+  test(`WebRTC failure at ${failAt} returns null without leaking resources`, async () => {
+    const h = harness({ failAt })
+    assert.equal(await h.load('./client-local-ip').detectLocalIpv4(), null)
+    if (h.peers.length) assert.equal(h.peers[0].closed, 1)
+    assert.equal(h.timers.size, 0)
+  })
+}
+
+test('unsupported WebRTC and throwing resource cleanup cannot reject the probe', async () => {
+  const unsupported = harness({ unsupported: true })
+  assert.equal(await unsupported.load('./client-local-ip').detectLocalIpv4(), null)
+  assert.equal(unsupported.timers.size, 0)
+  const h = harness({ brokenClose: true })
+  const result = h.load('./client-local-ip').detectLocalIpv4()
+  h.peers[0].candidate()
+  assert.equal(await result, localIp)
+  assert.equal(h.peers[0].closed, 1)
+  assert.equal(h.timers.size, 0)
+})
+
+test('times out at 500ms, caches failures briefly, and prevents late candidate writes', async () => {
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const first = local.detectLocalIpv4()
+  const lateCandidate = h.peers[0].onicecandidate
+  h.advance(499)
+  assert.equal(h.peers[0].closed, 0)
+  h.advance(1)
+  assert.equal(await first, null)
+  assert.equal(h.peers[0].closed, 1)
+  lateCandidate({ candidate: { address: localIp, type: 'host', candidate: '' } })
+  assert.equal(local.cachedLocalIpv4(), null)
+  assert.equal(await local.detectLocalIpv4(), null)
+  assert.equal(h.peers.length, 1)
+  h.advance(5000)
+  const retry = local.detectLocalIpv4()
+  h.peers[1].candidate()
+  assert.equal(await retry, localIp)
+})
+
+test('network changes cancel and close old probes and discard their results', async () => {
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const old = local.detectLocalIpv4()
+  const lateCandidate = h.peers[0].onicecandidate
+  h.networkChange('offline')
+  assert.equal(await old, null)
+  assert.equal(h.peers[0].closed, 1)
+  const current = local.detectLocalIpv4()
+  lateCandidate({ candidate: { address: localIp, type: 'host', candidate: '' } })
+  assert.equal(local.cachedLocalIpv4(), null)
+  h.peers[1].candidate('10.0.0.3')
+  assert.equal(await current, '10.0.0.3')
+  h.networkChange('online')
+  assert.equal(local.cachedLocalIpv4(), null)
+})
+
+test('JSON writes start public and local probes in parallel and attach cached results', async () => {
+  const h = harness()
+  const http = h.load('./http')
+  const read = http.http.get('/api/v1/me')
+  assert.equal(h.peers.length, 0)
+  assert.equal(h.fetches.length, 0)
+  h.requests[0].success({ statusCode: 200, data: {} })
+  await read
+  const write = http.http.post('/api/v1/auth/login', {}, false)
+  assert.equal(h.peers.length, 1)
+  assert.equal(h.fetches.length, 1)
+  assert.equal(h.requests.length, 1)
+  h.peers[0].candidate()
+  h.answerPublic()
+  await flush()
+  const request = h.requests[1]
+  assert.equal(request.header['X-Client-Local-IPv4'], localIp)
+  assert.equal(request.header['X-Client-Public-IPv4'], publicIp)
+  assert.equal(request.header.Authorization, undefined)
+  request.success({ statusCode: 200, data: { ok: true } })
+  assert.equal((await write).ok, true)
+  const headers = h.load('./client-info').clientInfoHeaders()
+  assert.equal(headers['X-Client-Local-IPv4'], localIp)
+  h.advance(60_000)
+  assert.equal(h.load('./client-info').clientInfoHeaders()['X-Client-Local-IPv4'], undefined)
+})
+
+test('local probe failure does not block the original login or invent an address', async () => {
+  const h = harness()
+  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  h.answerPublic()
+  h.advance(500)
+  await flush()
+  assert.equal(h.requests[0].header['X-Client-Local-IPv4'], undefined)
+  assert.equal(h.requests[0].header['X-Client-Public-IPv4'], publicIp)
+  h.requests[0].success({ statusCode: 200, data: {} })
+  await write
+})
+
+for (const change of ['account', 'server']) {
+  test(`a ${change} change while probing rejects the old JSON write before sending`, async () => {
+    const h = harness()
+    const http = h.load('./http')
+    const write = http.http.post('/api/v1/auth/login', {}, false)
+    const rejected = assert.rejects(write, error => error.code === 'session_changed')
+    if (change === 'account') { h.changeToken('new-account-token'); http.invalidateSessionRequests() }
+    else http.setApiBaseOverride('https://another.test')
+    h.peers[0].candidate()
+    h.answerPublic()
+    await rejected
+    assert.equal(h.requests.length, 0)
+  })
+}
+
+test('fetch writes probe in parallel, attach both IPs, and retain caller headers', async () => {
+  const h = harness()
+  const work = h.load('./http').fetchWithSession('https://music.test/api/v1/artwork', {
+    method: 'POST', body: 'test', headers: { 'X-Caller': 'retained' },
+  })
+  assert.equal(h.peers.length, 1)
+  assert.equal(h.fetches.length, 1)
+  h.peers[0].candidate()
+  h.answerPublic()
+  await flush()
+  const request = h.fetches[1]
+  assert.equal(request.options.headers.get('X-Client-Local-IPv4'), localIp)
+  assert.equal(request.options.headers.get('X-Client-Public-IPv4'), publicIp)
+  assert.equal(request.options.headers.get('X-Caller'), 'retained')
+  assert.equal(request.options.headers.get('Authorization'), 'Bearer private-token')
+  request.resolve(new Response('{}'))
+  assert.equal((await work).status, 200)
+})
+
+for (const change of ['account', 'server']) {
+  test(`a ${change} change while probing rejects an old fetch write`, async () => {
+    const h = harness()
+    const http = h.load('./http')
+    const work = http.fetchWithSession('https://music.test/api/v1/artwork', { method: 'POST' })
+    const rejected = assert.rejects(work, error => error.code === 'session_changed')
+    if (change === 'account') http.invalidateSessionRequests()
+    else http.setApiBaseOverride('https://another.test')
+    h.peers[0].candidate()
+    h.answerPublic()
+    await rejected
+    assert.equal(h.fetches.length, 1, 'only the anonymous public probe was sent')
+  })
+}

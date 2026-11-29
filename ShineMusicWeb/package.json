@@ -9,6 +9,8 @@
     "build:only": "vite build",
     "typecheck": "vue-tsc --noEmit",
     "test:session": "node scripts/test-session.mjs",
+    "test:public-ip": "node --test scripts/test-public-ip.mjs scripts/test-client-ip.mjs scripts/test-client-info.mjs",
+    "test:local-ip": "node --test scripts/test-client-local-ip.mjs",
     "test:original-audio": "node scripts/test-original-audio.mjs",
     "preview": "vite preview",
     "import:from-app": "node scripts/import-from-app.mjs",

@@ -43,6 +43,19 @@ public sealed class TrackIdentityRegressionTests
         Assert.Equal(IdentityVerdict.Matched, TrackIdentityMatcher.Evaluate(
             new("爱", ["烟（许佳豪）"], 200000), new("爱", [" 烟(许佳豪) "], 200000)).Verdict);
     }
+
+    [Fact]
+    public void ExpectedAlbumMustMatchWhenAvailable()
+    {
+        var expected = new TrackIdentity("晴天", ["周杰伦"], 269000, "叶惠美");
+
+        Assert.Equal(IdentityVerdict.Matched, TrackIdentityMatcher.Evaluate(expected,
+            new TrackIdentity("晴天", ["周杰伦"], 269000, " 叶惠美 ")).Verdict);
+        Assert.Equal(TrackIdentityMatcher.ReasonAlbumMismatch, TrackIdentityMatcher.Evaluate(expected,
+            new TrackIdentity("晴天", ["周杰伦"], 269000, "范特西")).ReasonCode);
+        Assert.Equal(IdentityVerdict.Ambiguous, TrackIdentityMatcher.Evaluate(expected,
+            new TrackIdentity("晴天", ["周杰伦"], 269000)).Verdict);
+    }
     [Fact]
     public void All216OriginalPlaylistIdentities_MatchThemselves()
     {

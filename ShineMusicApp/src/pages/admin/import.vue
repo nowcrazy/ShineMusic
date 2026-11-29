@@ -10,7 +10,7 @@
  *
  * 访问控制：onShow 校验 isAdmin，非管理员 redirectTo 首页。
  */
-import { computed, ref, onUnmounted } from 'vue'
+import { computed, ref, onUnmounted, watch } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
 import {
@@ -28,6 +28,7 @@ import { isAdmin } from '@/services/session'
 import { pickLocalFiles } from '@/utils/app-file-picker'
 import { ApiError } from '@/services/http'
 import { describeError, ErrorCodes } from '@/services/errors'
+import { REGION_CATEGORY_VALUES } from '@/constants/region-category'
 import {
   enrichImportItem,
   getImportBatches,
@@ -86,11 +87,31 @@ const activeBatches = computed<LibraryImportBatch[]>(() => {
 const title = ref('')
 const artists = ref('')
 const albumTitle = ref('')
+const regionCategory = ref('')
+const regionCategoryOptions = computed(() => [
+  { value: '', label: t('importReview.regionUnspecified') },
+  { value: REGION_CATEGORY_VALUES.chinese, label: t('importReview.regionChinese') },
+  { value: REGION_CATEGORY_VALUES.western, label: t('importReview.regionWestern') },
+  { value: REGION_CATEGORY_VALUES.japaneseKorean, label: t('importReview.regionJapaneseKorean') },
+  { value: REGION_CATEGORY_VALUES.other, label: t('importReview.regionOther') },
+])
+const regionCategoryPickerIndex = computed(() => Math.max(0,
+  regionCategoryOptions.value.findIndex(option => option.value === regionCategory.value)))
+const regionCategoryLabel = computed(() => regionCategoryOptions.value[regionCategoryPickerIndex.value]?.label ?? '')
+function chooseRegionCategory(event: { detail: { value: string | number } }) {
+  regionCategory.value = regionCategoryOptions.value[Number(event.detail.value)]?.value ?? ''
+}
 const trackNumber = ref('')
 const discNumber = ref('')
 const releaseYear = ref('')
 const genres = ref('')
 const lyrics = ref('')
+const extensionMetadataText = ref('{}')
+const translatedLyrics = ref('')
+const translationFileInput = ref<HTMLInputElement | null>(null)
+const translationConfirmed = ref(false)
+const originalLyricsChanged = computed(() => lyrics.value.trim() !== (selectedItem.value?.metadata.lyrics ?? ''))
+watch(lyrics, () => { translationConfirmed.value = false })
 
 // 当前选中的条目（在过滤后的批次 items 中查找）
 const selectedItem = computed<LibraryImportItem | null>(() => {
@@ -100,6 +121,19 @@ const selectedItem = computed<LibraryImportItem | null>(() => {
   }
   return null
 })
+
+function scoreSegments(item: LibraryImportItem) {
+  const breakdown = item.scoreBreakdown
+  if (!breakdown) return []
+  return [
+    { label: t('importReview.scoreTitle'), ...breakdown.title },
+    { label: t('importReview.scoreArtist'), ...breakdown.artists },
+    { label: t('importReview.scoreAlbum'), ...breakdown.album },
+    { label: t('importReview.scoreDuration'), ...breakdown.duration },
+    { label: t('importReview.scoreRegion'), ...breakdown.region },
+    { label: t('importReview.scoreLyrics'), ...breakdown.lyrics },
+  ]
+}
 
 // 发布前完整性校验：管理员导入要求歌名、艺人、时长齐全；
 // 用户上传的私有曲目（待审核转公开）曲目已存在，由后端把关，前端不拦截
@@ -331,20 +365,30 @@ async function doUpload(files: PickedFile[]) {
 
 /** 选中条目并填充编辑表单 */
 function selectItem(item: LibraryImportItem) {
+  translationConfirmed.value = false
   selectedItemId.value = item.id
   title.value = item.metadata.title ?? ''
   artists.value = item.metadata.artists.join('、')
   albumTitle.value = item.metadata.albumTitle ?? ''
+  regionCategory.value = item.metadata.regionCategory ?? ''
   trackNumber.value = item.metadata.trackNumber?.toString() ?? ''
   discNumber.value = item.metadata.discNumber?.toString() ?? ''
   releaseYear.value = item.metadata.releaseYear?.toString() ?? ''
   genres.value = item.metadata.genres.join('、')
+  extensionMetadataText.value = JSON.stringify(item.metadata.extensionMetadata ?? {}, null, 2)
   lyrics.value = item.metadata.lyrics ?? ''
+  translatedLyrics.value = item.metadata.translatedLyrics ?? ''
 }
 
 /** 拆分多值文本（顿号/中英文逗号） */
 function splitValues(value: string): string[] {
   return [...new Set(value.split(/[、,，]/).map((s) => s.trim()).filter(Boolean))]
+}
+
+function parseExtensionMetadata(value: string): Record<string, unknown> {
+  const parsed: unknown = value.trim() ? JSON.parse(value) : {}
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid_extension_metadata')
+  return parsed as Record<string, unknown>
 }
 
 /** 解析可选正整数 */
@@ -379,6 +423,7 @@ async function handleEnrich() {
     if (!releaseYear.value.trim() && m.releaseYear) releaseYear.value = String(m.releaseYear)
     if (!genres.value.trim() && m.genres.length > 0) genres.value = m.genres.join('、')
     if (!lyrics.value.trim() && m.lyrics) lyrics.value = m.lyrics
+    if (!translatedLyrics.value.trim() && m.translatedLyrics) translatedLyrics.value = m.translatedLyrics
     uni.showToast({
       title: result.filled.length > 0
         ? t('importReview.autoFillFilled', { count: result.filled.length })
@@ -396,8 +441,19 @@ async function handleEnrich() {
 async function saveMetadata() {
   const item = selectedItem.value
   if (!item || saving.value) return
+  if (lyrics.value.length > 20000 || translatedLyrics.value.length > 20000) {
+    uni.showToast({ title: t('importReview.lyricsTextTooLong'), icon: 'none' })
+    return
+  }
   if (!title.value.trim() || !artists.value.trim()) {
     uni.showToast({ title: t('importReview.titleArtistRequired'), icon: 'none' })
+    return
+  }
+  let extensionMetadata: Record<string, unknown>
+  try {
+    extensionMetadata = parseExtensionMetadata(extensionMetadataText.value)
+  } catch {
+    uni.showToast({ title: t('importReview.extensionMetadataInvalid'), icon: 'none' })
     return
   }
   saving.value = true
@@ -406,11 +462,14 @@ async function saveMetadata() {
       title: title.value.trim(),
       artists: splitValues(artists.value),
       albumTitle: albumTitle.value.trim() || null,
+      regionCategory: regionCategory.value || null,
       trackNumber: parseOptionalNumber(trackNumber.value),
       discNumber: parseOptionalNumber(discNumber.value),
       releaseYear: parseOptionalNumber(releaseYear.value),
       genres: splitValues(genres.value),
-      lyrics: lyrics.value || null,
+      lyrics: lyrics.value.trim() !== (item.metadata.lyrics ?? '') ? lyrics.value.trim() : undefined,
+      translatedLyrics: translationConfirmed.value || translatedLyrics.value.trim() !== (item.metadata.translatedLyrics ?? '') ? translatedLyrics.value.trim() : undefined,
+      extensionMetadata,
     })
     // 就地更新列表中的条目
     for (const batch of batches.value) {
@@ -420,6 +479,7 @@ async function saveMetadata() {
         break
       }
     }
+    if (selectedItemId.value === updated.id) selectItem(updated)
     uni.showToast({ title: t('importReview.metadataSaved'), icon: 'success' })
   } catch {
     uni.showToast({ title: t('importReview.saveFailed'), icon: 'none' })
@@ -428,7 +488,75 @@ async function saveMetadata() {
   }
 }
 
+function acceptTranslation(text: string, itemId: string) {
+  if (selectedItemId.value !== itemId) return
+  if (text.length > 20000) {
+    uni.showToast({ title: t('importReview.translationTextTooLong'), icon: 'none' })
+    return
+  }
+  translatedLyrics.value = text
+  uni.showToast({ title: t('importReview.translationLoaded'), icon: 'none' })
+}
+
+async function onTranslationFilePicked(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!/\.(lrc|txt)$/i.test(file.name) || file.size > 512 * 1024) {
+    uni.showToast({ title: t('importReview.translationFileInvalid'), icon: 'none' })
+    return
+  }
+  const itemId = selectedItemId.value
+  try {
+    acceptTranslation(await file.text(), itemId)
+  } catch {
+    uni.showToast({ title: t('catalogAdmin.fileReadFailed'), icon: 'none' })
+  }
+}
+
+function pickTranslationFile() {
+  // #ifdef H5
+  translationFileInput.value?.click()
+  // #endif
+  // #ifdef APP-PLUS
+  const itemId = selectedItemId.value
+  void pickLocalFiles().then(files => {
+    const file = files[0]
+    if (!file) return
+    if (!/\.(lrc|txt)$/i.test(file.name) || file.size > 512 * 1024) {
+      uni.showToast({ title: t('importReview.translationFileInvalid'), icon: 'none' })
+      return
+    }
+    plus.io.resolveLocalFileSystemURL(file.path, entry => {
+      if (!entry.isFile) {
+        uni.showToast({ title: t('catalogAdmin.fileReadFailed'), icon: 'none' })
+        return
+      }
+      const fileEntry = entry as unknown as PlusIoFileEntry
+      fileEntry.file(localFile => {
+        const reader = new plus.io.FileReader()
+        reader.onload = () => acceptTranslation(String(reader.result ?? ''), itemId)
+        reader.onerror = () => uni.showToast({ title: t('catalogAdmin.fileReadFailed'), icon: 'none' })
+        reader.readAsText(localFile, 'UTF-8')
+      }, () => uni.showToast({ title: t('catalogAdmin.fileReadFailed'), icon: 'none' }))
+    }, () => uni.showToast({ title: t('catalogAdmin.fileReadFailed'), icon: 'none' }))
+  }).catch(() => uni.showToast({ title: t('catalogAdmin.fileReadFailed'), icon: 'none' }))
+  // #endif
+}
+
 /** 上传歌词文件（.lrc / .txt），后端解析后写入歌词字段 */
+function syncUploadedLyrics(updated: LibraryImportItem) {
+  for (const batch of batches.value) {
+    const idx = batch.items.findIndex(item => item.id === updated.id)
+    if (idx >= 0) { batch.items.splice(idx, 1, updated); break }
+  }
+  if (selectedItemId.value !== updated.id) return
+  lyrics.value = updated.metadata.lyrics ?? ''
+  translatedLyrics.value = updated.metadata.translatedLyrics ?? ''
+  translationConfirmed.value = false
+}
+
 function handleUploadLyrics() {
   const item = selectedItem.value
   if (!item) return
@@ -441,11 +569,7 @@ function handleUploadLyrics() {
       if (!path) return
       try {
         const updated = await uploadLyricsFile(item.id, path)
-        for (const batch of batches.value) {
-          const idx = batch.items.findIndex((i) => i.id === updated.id)
-          if (idx >= 0) { batch.items.splice(idx, 1, updated); break }
-        }
-        lyrics.value = updated.metadata.lyrics ?? ''
+        syncUploadedLyrics(updated)
         uni.showToast({ title: t('importReview.lyricsImported'), icon: 'success' })
       } catch (err) {
         uni.showToast({ title: t('importReview.lyricsUploadFailed', { message: (err as Error).message }), icon: 'none' })
@@ -460,11 +584,7 @@ function handleUploadLyrics() {
       if (!path) return
       try {
         const updated = await uploadLyricsFile(item.id, path)
-        for (const batch of batches.value) {
-          const idx = batch.items.findIndex((i) => i.id === updated.id)
-          if (idx >= 0) { batch.items.splice(idx, 1, updated); break }
-        }
-        lyrics.value = updated.metadata.lyrics ?? ''
+        syncUploadedLyrics(updated)
         uni.showToast({ title: t('importReview.lyricsImported'), icon: 'success' })
       } catch (err) {
         uni.showToast({ title: t('importReview.lyricsUploadFailed', { message: (err as Error).message }), icon: 'none' })
@@ -484,11 +604,7 @@ function handleUploadLyrics() {
       if (!path) return
       try {
         const updated = await uploadLyricsFile(item.id, path)
-        for (const batch of batches.value) {
-          const idx = batch.items.findIndex((i) => i.id === updated.id)
-          if (idx >= 0) { batch.items.splice(idx, 1, updated); break }
-        }
-        lyrics.value = updated.metadata.lyrics ?? ''
+        syncUploadedLyrics(updated)
         uni.showToast({ title: t('importReview.lyricsImported'), icon: 'success' })
       } catch (err) {
         uni.showToast({ title: t('importReview.lyricsUploadFailed', { message: (err as Error).message }), icon: 'none' })
@@ -805,12 +921,31 @@ function statusClass(status: string): string {
         />
       </view>
 
+      <view v-if="selectedItem.autoScore != null" class="score-card-app">
+        <view class="score-card-app-head">
+          <text class="score-card-app-title">{{ $t('importReview.scoreHeading') }}</text>
+          <text class="score-card-app-total">{{ selectedItem.autoScore }}/100</text>
+          <text v-if="selectedItem.autoPublished" class="score-card-app-badge">{{ $t('importReview.autoPublishedBadge') }}</text>
+        </view>
+        <view v-if="selectedItem.scoreBreakdown" class="score-card-app-rows">
+          <view v-for="segment in scoreSegments(selectedItem)" :key="segment.label" class="score-card-app-row">
+            <text class="score-card-app-label">{{ segment.label }}</text>
+            <text class="score-card-app-value">{{ segment.score }}/{{ segment.maxScore }}</text>
+            <text class="score-card-app-reason">{{ segment.reason }}</text>
+          </view>
+        </view>
+        <text v-else class="score-card-app-reason">{{ $t('importReview.scoreBreakdownUnavailable') }}</text>
+      </view>
+
       <!-- 元数据编辑表单 -->
       <view class="edit-form">
         <text class="form-heading">{{ $t('importReview.fixMetadata') }}</text>
+        <text class="lyric-title">{{ $t('importReview.coreMetadataHeading') }}</text>
         <label class="form-field"><text>{{ $t('importReview.fieldTitleRequired') }}</text><input v-model="title" maxlength="300" :placeholder="$t('importReview.titlePlaceholder')" /></label>
         <label class="form-field"><text>{{ $t('importReview.fieldArtistRequired') }}</text><input v-model="artists" :placeholder="$t('importReview.artistsPlaceholder')" maxlength="2000" /></label>
         <label class="form-field"><text>{{ $t('importReview.fieldAlbum') }}</text><input v-model="albumTitle" maxlength="300" :placeholder="$t('importReview.albumPlaceholder')" /></label>
+        <label class="form-field"><text>{{ $t('importReview.fieldRegion') }}</text><picker :range="regionCategoryOptions" range-key="label" :value="regionCategoryPickerIndex" @change="chooseRegionCategory"><view class="region-picker-value">{{ regionCategoryLabel }}</view></picker></label>
+        <text class="lyric-title">{{ $t('importReview.extensionsHeading') }}</text>
         <view class="number-grid">
           <label class="form-field"><text>{{ $t('importReview.trackNumberLabel') }}</text><input v-model="trackNumber" type="number" /></label>
           <label class="form-field"><text>{{ $t('importReview.discNumberLabel') }}</text><input v-model="discNumber" type="number" /></label>
@@ -818,6 +953,12 @@ function statusClass(status: string): string {
         </view>
         <label class="form-field"><text>{{ $t('importReview.fieldGenre') }}</text><input v-model="genres" :placeholder="$t('importReview.genresPlaceholder')" maxlength="3000" /></label>
         <label class="form-field">
+          <text>{{ $t('importReview.extensionMetadata') }}</text>
+          <textarea v-model="extensionMetadataText" class="lyrics-textarea" :maxlength="16384" :placeholder="$t('importReview.extensionMetadataPlaceholder')" />
+          <text class="translation-hint">{{ $t('importReview.extensionMetadataHint') }}</text>
+        </label>
+        <label class="form-field">
+          <text class="lyric-title">{{ $t('importReview.lyricsHeading') }}</text>
           <view class="field-label-row">
             <view class="lyrics-label">
               <text>{{ $t('importReview.lyricsLabel') }}</text>
@@ -829,7 +970,23 @@ function statusClass(status: string): string {
               <FileUp :size="13" /><text>{{ $t('importReview.uploadLyricsFile') }}</text>
             </view>
           </view>
-          <textarea v-model="lyrics" :placeholder="$t('importReview.lyricsPlaceholder')" class="lyrics-textarea" />
+          <textarea v-model="lyrics" :maxlength="-1" :placeholder="$t('importReview.lyricsPlaceholder')" class="lyrics-textarea" />
+          <text v-if="originalLyricsChanged && selectedItem.metadata.translatedLyrics" class="translation-hint">{{ $t('importReview.translationOriginalChanged') }}</text>
+        </label>
+        <label class="form-field">
+          <view class="field-label-row">
+            <view class="lyrics-label">
+              <text>{{ $t('importReview.translationLabel') }}</text>
+              <text v-if="selectedItem.metadata.translationSource" class="lyrics-source">{{ selectedItem.metadata.translationSource }}</text>
+            </view>
+            <view class="upload-lyrics-btn" @tap="pickTranslationFile"><FileUp :size="13" /><text>{{ $t('importReview.uploadTranslationFile') }}</text></view>
+          </view>
+          <textarea v-model="translatedLyrics" :maxlength="-1" :placeholder="$t('importReview.translationPlaceholder')" class="lyrics-textarea" />
+          <text class="translation-hint">{{ translatedLyrics.trim() ? $t('importReview.translationPresent') : $t('importReview.translationMissing') }}</text>
+          <view v-if="originalLyricsChanged && translatedLyrics.trim()" class="upload-lyrics-btn" @tap="translationConfirmed = !translationConfirmed">{{ translationConfirmed ? $t('importReview.translationConfirmed') : $t('importReview.confirmTranslation') }}</view>
+          <!-- #ifdef H5 -->
+          <input ref="translationFileInput" class="translation-file-input" type="file" accept=".lrc,.txt" @change="onTranslationFilePicked" />
+          <!-- #endif -->
         </label>
 
         <!-- 发布前完整性校验提示 -->
@@ -892,6 +1049,23 @@ function statusClass(status: string): string {
 </template>
 
 <style lang="scss" scoped>
+.score-card-app {
+  margin: 20rpx 0;
+  padding: 22rpx;
+  border-radius: 18rpx;
+  background: var(--surface-secondary, rgba(127, 127, 127, .08));
+}
+.score-card-app-head { display: flex; align-items: center; gap: 14rpx; margin-bottom: 14rpx; }
+.score-card-app-title { font-weight: 700; }
+.score-card-app-total { font-size: 34rpx; font-weight: 800; }
+.score-card-app-badge { color: #16a34a; font-size: 22rpx; }
+.score-card-app-rows { display: grid; gap: 8rpx; }
+.score-card-app-row { display: grid; grid-template-columns: 80rpx 110rpx 1fr; align-items: baseline; gap: 8rpx; }
+.score-card-app-label, .score-card-app-value { font-weight: 600; }
+.score-card-app-reason { color: var(--text-secondary, #888); font-size: 22rpx; }
+
+.translation-hint { color: var(--sm-text-3); font-size: 13rpx; line-height: 1.6; }
+.translation-file-input { display: none; }
 .file-details-toggle { width: 100%; margin: 20rpx 0; text-align: left; font-size: 26rpx; color: var(--sm-text-2); background: var(--sm-surface-2); border-radius: 16rpx; }
 .file-details-toggle::after { border: 0; }
 /* 曲库导入审核（方向 B · 玻璃质感）：深色底 + 彩色光晕 + 毛玻璃卡片 */
@@ -973,6 +1147,7 @@ function statusClass(status: string): string {
 .form-field { display: flex; flex-direction: column; gap: 8rpx; margin-top: 14rpx; color: var(--sm-text-2); font-size: 15rpx; }
 .form-field input { height: 72rpx; padding: 0 14rpx; border: 1rpx solid var(--sm-surface-3); border-radius: 10rpx; background: var(--sm-surface-2); color: var(--sm-text); font-size: 17rpx; }
 .form-field input::placeholder { color: var(--sm-text-3); }
+.region-picker-value { min-height: 72rpx; display: flex; align-items: center; padding: 0 14rpx; border: 1rpx solid var(--sm-surface-3); border-radius: 10rpx; background: var(--sm-surface-2); color: var(--sm-text); font-size: 17rpx; }
 .lyrics-textarea { min-height: 200rpx; padding: 12rpx 14rpx; border: 1rpx solid var(--sm-surface-3); border-radius: 10rpx; background: var(--sm-surface-2); color: var(--sm-text); font-size: 15rpx; line-height: 1.6; resize: vertical; }
 .field-label-row { display: flex; align-items: center; justify-content: space-between; }
 .lyrics-label { display: flex; align-items: center; gap: 8rpx; }

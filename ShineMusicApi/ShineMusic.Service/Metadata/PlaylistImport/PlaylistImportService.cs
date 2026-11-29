@@ -1164,7 +1164,7 @@ public sealed partial class PlaylistImportService(
 
     /// <summary>
     /// 候选是否与期望身份不一致（Rejected）。Ambiguous 不在此拒绝——搜索阶段宁可多召回，
-    /// 交由发布时的评分闸门（身份 40 分维度）和交付契约做最终判定。
+    /// 交由发布时的六项元数据评分和独立交付契约做最终判定。
     /// </summary>
     private static bool IsRejected(
         string expectedTitle,

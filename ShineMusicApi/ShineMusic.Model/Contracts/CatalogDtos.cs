@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 // 音乐目录（曲目/艺人/专辑/合集）对外契约：定义查询类 DTO、分页包装、统一错误响应以及系统能力快照。
 namespace ShineMusic.Model.Contracts;
 
@@ -65,6 +67,8 @@ public sealed record AudioDto(string Container, string Codec, int? BitrateKbps);
 /// <param name="Isrc">ISRC。</param>
 /// <param name="AlbumArtists">专辑艺人。</param>
 /// <param name="OriginalGenres">原始流派。</param>
+/// <param name="ExtensionMetadata">用户定义的扩展元数据；播放和索引所需字段仍使用专用属性。</param>
+/// <param name="RegionCategory">地区分类；未知时为 null。</param>
 public sealed record TrackDto(
     Guid Id,
     string Title,
@@ -80,7 +84,9 @@ public sealed record TrackDto(
     string? ReleaseDate = null,
     string? Isrc = null,
     IReadOnlyList<string>? AlbumArtists = null,
-    IReadOnlyList<string>? OriginalGenres = null);
+    IReadOnlyList<string>? OriginalGenres = null,
+    IReadOnlyDictionary<string, JsonElement>? ExtensionMetadata = null,
+    string? RegionCategory = null);
 
 /// <summary>
 /// 艺人详情页数据。
@@ -197,6 +203,8 @@ public sealed record SystemCapabilitiesDto(
 /// <param name="Content">歌词正文内容。</param>
 /// <param name="IsDefault">是否为该曲目默认展示的歌词。</param>
 /// <param name="UpdatedAtUtc">最后更新时间（UTC）。</param>
+/// <param name="Role">original 原文或 translation 译文。</param>
+/// <param name="TranslationOfLyricId">译文对应的原文歌词标识。</param>
 public sealed record LyricDto(
     Guid Id,
     Guid TrackId,
@@ -204,7 +212,9 @@ public sealed record LyricDto(
     string Format,
     string Content,
     bool IsDefault,
-    DateTimeOffset UpdatedAtUtc);
+    DateTimeOffset UpdatedAtUtc,
+    string Role = "original",
+    Guid? TranslationOfLyricId = null);
 
 /// <summary>
 /// 管理端创建歌词请求体。
@@ -213,11 +223,15 @@ public sealed record LyricDto(
 /// <param name="Format">歌词格式：plain 或 lrc，默认 plain。</param>
 /// <param name="Content">歌词正文，不能为空。</param>
 /// <param name="IsDefault">是否设为该曲目默认歌词。</param>
+/// <param name="Role">original 或 translation，默认 original。</param>
+/// <param name="TranslationOfLyricId">译文必须关联同曲目的原文。</param>
 public sealed record CreateLyricRequest(
     string? Language,
     string? Format,
     string Content,
-    bool IsDefault);
+    bool IsDefault,
+    string? Role = null,
+    Guid? TranslationOfLyricId = null);
 
 /// <summary>
 /// 管理端更新歌词请求体（所有字段可选，仅更新提供的字段）。
@@ -226,8 +240,12 @@ public sealed record CreateLyricRequest(
 /// <param name="Format">歌词格式：plain 或 lrc。</param>
 /// <param name="Content">歌词正文。</param>
 /// <param name="IsDefault">是否设为默认歌词。</param>
+/// <param name="Role">original 或 translation；不传保持原值。</param>
+/// <param name="TranslationOfLyricId">译文关联的原文；改为 original 时清空关联。</param>
 public sealed record UpdateLyricRequest(
     string? Language,
     string? Format,
     string? Content,
-    bool? IsDefault);
+    bool? IsDefault,
+    string? Role = null,
+    Guid? TranslationOfLyricId = null);

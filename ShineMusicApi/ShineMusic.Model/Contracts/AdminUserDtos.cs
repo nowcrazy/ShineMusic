@@ -47,7 +47,10 @@ public sealed record LoginAuditItem(
     string Ip,
     string? ClientType,
     string? DeviceInfo,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    string? ClientPlatform = null,
+    string? PublicIpv4 = null,
+    string? LocalIpv4 = null);
 
 /// <summary>操作审计条目（管理端日志页展示）。</summary>
 public sealed record OperationAuditItem(
@@ -62,4 +65,7 @@ public sealed record OperationAuditItem(
     string? Ip,
     string? ClientType,
     string? DeviceInfo,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    string? ClientPlatform = null,
+    string? PublicIpv4 = null,
+    string? LocalIpv4 = null);

@@ -1,7 +1,9 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using ShineMusic.Common;
 using ShineMusic.Common.Logging;
 using ShineMusic.Common.Middleware;
 using Xunit;
@@ -17,6 +19,9 @@ public sealed class OperationLoggingPrivacyTests
         const string email = "listener@example.test";
         var context = new DefaultHttpContext();
         context.Request.Method = "GET";
+        context.Connection.RemoteIpAddress = IPAddress.Parse("198.51.100.27");
+        context.Request.Headers["X-Client-Type"] = "web-admin";
+        context.Request.Headers.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36";
         context.Request.Path = "/api/v1/admin/library/import-items/preview";
         context.Request.QueryString = new QueryString(
             $"?access_token={token}&ACCESS_TOKEN=second-private-token&email={Uri.EscapeDataString(email)}&q=private-search&page=2&pageSize=20&new_secret=private-future-value");
@@ -41,6 +46,11 @@ public sealed class OperationLoggingPrivacyTests
         Assert.All(log.Entries, entry =>
         {
             Assert.Equal(context.Request.Path + "?page=2&pageSize=20", entry.Properties["Path"]);
+            Assert.Equal("198.51.100.27", entry.Properties["Ip"]);
+            Assert.Equal("web-admin", entry.Properties["ClientType"]);
+            Assert.Equal("web", entry.Properties["ClientPlatform"]);
+            Assert.Equal(ClientMetadata.Resolve(context).DeviceInfo, entry.Properties["DeviceInfo"]);
+            Assert.Equal("privacy-test-trace", entry.TraceId);
             Assert.DoesNotContain(token, entry.Message);
             Assert.DoesNotContain("second-private-token", entry.Message);
             Assert.DoesNotContain(email, entry.Message);

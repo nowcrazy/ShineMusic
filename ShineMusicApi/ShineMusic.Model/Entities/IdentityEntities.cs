@@ -23,17 +23,18 @@ public sealed class ApplicationUser : IdentityUser<Guid>
         // 应用层生成 Guid 主键，替代 Identity 默认的字符串/自增键。
         Id = Guid.NewGuid();
         DisplayName = null!;
-        // Identity 基类的下列属性在 C# 签名上为可空，但 AspNetUsers 表对应列均为 NOT NULL。
-        // 统一在构造函数中赋默认值，避免 create-admin / 注册插入时违反非空约束。
-        // （UserName / Email / Normalized* / SecurityStamp / ConcurrencyStamp 由 UserService 在创建时补写，
-        //   这里兜底给空串，防止 UserService 漏赋时插入失败。）
+        // Identity 基类的以下字符串属性在 C# 签名上为可空，但 users 表对应列均为 NOT NULL。
+        // LockoutEnd 单独映射为可空 timestamptz，兼容 PostgreSQL 与 Identity 的解除锁定语义。
+        // UserName / Email / Normalized* / SecurityStamp / ConcurrencyStamp 由 UserService 创建时补写。
         PhoneNumber = string.Empty;
         NormalizedUserName = string.Empty;
         NormalizedEmail = string.Empty;
         SecurityStamp = string.Empty;
         ConcurrencyStamp = string.Empty;
-        LockoutEnd = default(DateTimeOffset);
     }
+    /// <summary>Identity 锁定截止时间；空值表示未锁定。</summary>
+    [SugarColumn(IsNullable = true, ColumnDataType = "timestamptz")]
+    public override DateTimeOffset? LockoutEnd { get; set; }
 
     /// <summary>主键（覆盖基类属性以挂 SqlSugar 主键标注）。</summary>
     [SugarColumn(IsPrimaryKey = true)]
@@ -561,10 +562,19 @@ public sealed class AdminAuditEntry
     /// <summary>客户端 IP 地址（最长 64）。</summary>
     [SugarColumn(IsNullable = true)]
     public string? ClientIp { get; set; }
-    /// <summary>客户端类型：web-admin / app / unknown（最长 32）。</summary>
+    /// <summary>展示用公网 IPv4；可来自客户端探测上报，不作为可信请求来源，旧记录为空。</summary>
+    [SugarColumn(Length = 15, IsNullable = true)]
+    public string? PublicIpv4 { get; set; }
+    /// <summary>展示用 RFC 1918 局域网 IPv4；可来自客户端上报，旧记录为空。</summary>
+    [SugarColumn(Length = 15, IsNullable = true)]
+    public string? LocalIpv4 { get; set; }
+    /// <summary>客户端入口：web-admin / web-app / app / unknown。</summary>
     [SugarColumn(IsNullable = true)]
     public string? ClientType { get; set; }
-    /// <summary>设备描述：PC 端为浏览器+系统，App 端为机型+系统版本（最长 256）。</summary>
+    /// <summary>客户端平台：web / android / ios / unknown；旧记录为空。</summary>
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? ClientPlatform { get; set; }
+    /// <summary>设备描述：设备类别、可获取的型号、系统及浏览器/App 版本（最长 255，兼容存量列）。</summary>
     [SugarColumn(IsNullable = true)]
     public string? DeviceInfo { get; set; }
     /// <summary>审计写入时间（UTC）；(CreatedAtUtc, ActorUserId) 复合索引支撑按时间/操作人检索。</summary>
@@ -594,13 +604,22 @@ public sealed class LoginAuditEntry
     public required string Reason { get; set; }
     /// <summary>客户端 IP 地址（最长 64）。</summary>
     public required string ClientIp { get; set; }
+    /// <summary>展示用公网 IPv4；可来自客户端探测上报，不作为可信请求来源，旧记录为空。</summary>
+    [SugarColumn(Length = 15, IsNullable = true)]
+    public string? PublicIpv4 { get; set; }
+    /// <summary>展示用 RFC 1918 局域网 IPv4；可来自客户端上报，旧记录为空。</summary>
+    [SugarColumn(Length = 15, IsNullable = true)]
+    public string? LocalIpv4 { get; set; }
     /// <summary>客户端类型：web-admin / app / web-app / unknown（最长 32）。</summary>
     [SugarColumn(IsNullable = true)]
     public string? ClientType { get; set; }
-    /// <summary>设备描述：PC 端为浏览器+系统，App 端为机型+系统版本（最长 256）。</summary>
+    /// <summary>客户端平台：web / android / ios / unknown；旧记录为空。</summary>
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? ClientPlatform { get; set; }
+    /// <summary>设备描述：设备类别、可获取的型号、系统及浏览器/App 版本（最长 255，兼容存量列）。</summary>
     [SugarColumn(IsNullable = true)]
     public string? DeviceInfo { get; set; }
-    /// <summary>原始 User-Agent（最长 512，排查用）。</summary>
+    /// <summary>User-Agent 前 255 字符，兼容存量审计列，供排查使用。</summary>
     [SugarColumn(IsNullable = true)]
     public string? UserAgent { get; set; }
     /// <summary>发生时间（UTC）。</summary>

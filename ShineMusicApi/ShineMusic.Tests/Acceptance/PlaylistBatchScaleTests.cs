@@ -114,7 +114,7 @@ public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
         Assert.True(newSettlement.Selects < oldSettlement.Selects);
         Assert.True(newSettlement.Commands < oldSettlement.Commands);
 
-        output.WriteLine($"SQLite synthetic size={size}, published matches={size / 2}, unmatched={size / 2}; one observation per workflow after matching warmup.");
+        output.WriteLine($"PostgreSQL synthetic size={size}, published matches={size / 2}, unmatched={size / 2}; one observation per workflow after matching warmup.");
         output.WriteLine("Legacy reference is the pre-batch per-input matcher and import/enqueue loops retained below in test code, not a second execution of removed production code.");
         output.WriteLine("Both variants read the same synthetic catalog; the extra playlists/queue rows they create do not participate in catalog matching. No source provider search is enabled.");
         Print("preview", oldPreview, newPreview);
@@ -123,7 +123,7 @@ public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
         Print("settlement", oldSettlement, newSettlement);
         output.WriteLine("Settlement baseline is restricted to this seeded scenario: half of completed tasks reference a published import, half reference pending_review; its retained test loop reads each task/import and writes each link/delete/status individually. It is not a reproduction of every old settlement branch. The batch implementation intentionally retains one fenced DELETE per promoted row.");
         output.WriteLine("Transaction milliseconds are available only when measured around BeginTranAsync through successful CommitTranAsync (legacy test stopwatch / production structured diagnostic). N/A means no separate accurate observation; legacy enqueue used one bulk command without an explicit service transaction.");
-        output.WriteLine("Total times include AOP instrumentation and local SQLite I/O. These single samples do not establish PostgreSQL latency, network effects, P95, concurrency behavior or an acceleration multiple. No timing threshold is asserted.");
+        output.WriteLine("Total times include AOP instrumentation and local PostgreSQL I/O. These single samples do not establish production PostgreSQL latency, remote network effects, P95, concurrency behavior or an acceleration multiple. No timing threshold is asserted.");
     }
 
     private void Print(string workflow, Observation legacy, Observation current)
@@ -307,8 +307,7 @@ public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
                 PlaylistId = playlist.Id, Title = "settlement " + index, ArtistsJson = "[]", SourcePlatform = "batch-test",
                 SourceTrackId = index.ToString(CultureInfo.InvariantCulture), SortOrder = index,
                 Status = "downloading", DownloadTaskId = task.Id,
-                // SQLite stores bulk literals as text: avoid trailing-zero
-                // fraction spellings differing from DateTime parameter binding.
+                // Preserve sub-second precision consistently between bulk insert and parameter binding.
                 CreatedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, 123, DateTimeKind.Utc).AddSeconds(index),
                 UpdatedAtUtc = new DateTime(2026, 1, 1, 0, 0, 0, 123, DateTimeKind.Utc).AddSeconds(index)
             });

@@ -146,7 +146,7 @@ function goTheme() {
 </script>
 
 <template>
-  <view v-if="props.modelValue" class="drawer-root open" @keydown.esc="close">
+  <view class="drawer-root" :class="{ open: props.modelValue }" :aria-hidden="!props.modelValue" @keydown.esc="close">
     <!-- 遮罩：点击关闭 -->
     <view class="drawer-mask" @tap="close"></view>
 
@@ -273,8 +273,8 @@ function goTheme() {
 
 <style lang="scss" scoped>
 /* 头像抽屉（QQ 式左侧滑出 · 玻璃质感） */
-.drawer-root { position: fixed; inset: 0; z-index: 100; pointer-events: none; }
-.drawer-root.open { pointer-events: auto; }
+.drawer-root { position: fixed; inset: 0; z-index: 100; visibility: hidden; pointer-events: none; transition: visibility 0s .3s; }
+.drawer-root.open { visibility: visible; pointer-events: auto; transition-delay: 0s; }
 .drawer-mask { position: absolute; inset: 0; background: rgba(8, 10, 14, .52); opacity: 0; transition: opacity .25s ease; }
 .drawer-root.open .drawer-mask { opacity: 1; }
 .drawer-panel { position: absolute; top: 0; bottom: 0; left: 0; display: flex; width: 640rpx; flex-direction: column; padding: calc(env(safe-area-inset-top) + 30rpx) 40rpx calc(env(safe-area-inset-bottom) + 30rpx); background: var(--sm-page-bg); box-shadow: 16rpx 0 54rpx rgba(0, 0, 0, .38); transform: translateX(-103%); transition: transform .3s cubic-bezier(.32, .72, 0, 1); box-sizing: border-box; }

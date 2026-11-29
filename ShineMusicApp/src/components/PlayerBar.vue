@@ -36,12 +36,14 @@ import { addPlaylistTrack, favoriteIds, getPlaylists, toggleFavorite } from '@/s
 import { setFeedback } from '@/services/feedback'
 import { isAuthenticated, requireLogin } from '@/services/session'
 import { formatTime } from '@/utils/format'
+import { buildBilingualLyricLines, parseLyricLines, type LyricLine } from '@/utils/lyrics'
 import CoverArt from './CoverArt.vue'
 
 const { state, setEqPreset } = usePlayer() // 全局播放器单例状态
 const { t } = useI18n()
 const expanded = playerExpanded // 全屏播放器是否展开（全局 ref，供 App.vue 返回拦截）
 const lyricMode = ref(false) // 是否处于沉浸歌词模式（隐藏封面、歌词铺满）
+const showTranslation = ref(true)
 const eqPanelVisible = ref(false) // 音效预设选择弹层是否可见
 const queuePanelVisible = ref(false) // 播放队列面板是否可见
 const moreActionsVisible = ref(false)
@@ -181,37 +183,17 @@ const overlayStyle = computed(() => {
 })
 
 // ===== 歌词展示 =====
-interface LyricLine { time: number; text: string }
-
-/** 解析 LRC 字符串为带时间戳（秒）的行数组；元数据标签行（[ti:]/[ar:]/[offset:] 等）剔除，其余非时间行原样保留，time 为 -1 */
-const LRC_META_TAG = /^\s*\[[a-zA-Z#][^\]]*\]\s*$/
-function parseLrc(content: string): LyricLine[] {
-  const lines = content.split(/\r?\n/)
-  const result: LyricLine[] = []
-  for (const line of lines) {
-    const matches = [...line.matchAll(/\[(\d{1,2}):(\d{1,2})(?:\.(\d{1,3}))?\]/g)]
-    if (!matches.length) {
-      const text = line.trim()
-      if (text && !LRC_META_TAG.test(text)) result.push({ time: -1, text })
-      continue
-    }
-    const lastTagEnd = matches[matches.length - 1].index! + matches[matches.length - 1][0].length
-    const text = line.slice(lastTagEnd).trim()
-    for (const m of matches) {
-      const minutes = Number(m[1])
-      const seconds = Number(m[2])
-      const ms = m[3] ? Number(m[3].padEnd(3, '0')) : 0
-      result.push({ time: minutes * 60 + seconds + ms / 1000, text })
-    }
-  }
-  return result.sort((a, b) => a.time - b.time)
-}
-
-const lyricLines = computed<LyricLine[]>(() => {
-  const lyric = state.currentLyric
-  if (!lyric) return []
-  if (lyric.format === 'lrc') return parseLrc(lyric.content)
-  return lyric.content.split(/\r?\n/).map((text) => ({ time: -1, text: text.trim() })).filter((l) => l.text)
+const lyricLines = computed(() => buildBilingualLyricLines(state.currentLyric, state.currentTranslation))
+const hasTranslation = computed(() => !!state.currentTranslation?.content.trim())
+// Unsynchronized or partially aligned translations remain available as a separately labeled text.
+const standaloneTranslation = computed(() => {
+  const translation = state.currentTranslation
+  if (!translation || !showTranslation.value) return ''
+  const translated = parseLyricLines(translation.content, translation.format)
+  const timed = translated.filter((line) => line.time >= 0 && line.text)
+  const pairedCount = lyricLines.value.filter((line) => line.translatedText).length
+  if (timed.length && pairedCount === timed.length) return ''
+  return translated.map((line) => line.text).filter(Boolean).join('\n')
 })
 
 /** 当前高亮行（仅 LRC 有效；纯文本返回 -1） */
@@ -333,6 +315,9 @@ watch(expanded, (open) => {
   if (open) void nextTick(() => centerActiveLyric())
 })
 watch(lyricMode, () => {
+  void nextTick(() => centerActiveLyric())
+})
+watch(showTranslation, () => {
   void nextTick(() => centerActiveLyric())
 })
 
@@ -711,7 +696,10 @@ function onSeekEnd() {
           <text>{{ t('player.nowPlaying') }}</text>
           <text class="player-context">{{ lyricMode ? t('playback.lyricsMode') : 'Shine Music' }}</text>
         </view>
-        <button class="player-icon-button" :class="{ active: lyricMode }" :aria-label="t('playback.lyricsMode')" :aria-pressed="lyricMode" @tap="toggleLyricMode"><AlignLeft :size="20" /></button>
+        <view class="player-top-actions">
+          <button v-if="hasTranslation" class="player-translation-toggle" :class="{ active: showTranslation }" :aria-label="showTranslation ? t('player.hideTranslation') : t('player.showTranslation')" :aria-pressed="showTranslation" @tap="showTranslation = !showTranslation">{{ t('player.translationShort') }}</button>
+          <button class="player-icon-button" :class="{ active: lyricMode }" :aria-label="t('playback.lyricsMode')" :aria-pressed="lyricMode" @tap="toggleLyricMode"><AlignLeft :size="20" /></button>
+        </view>
       </view>
 
       <!-- 舞台：封面（可手势）+ 曲名信息 + 歌词（竖屏在内，横屏经 display:contents 变为右栏） -->
@@ -765,7 +753,14 @@ function onSeekEnd() {
             ]"
             :style="lyricSweepStyle(index)"
             @tap="onLyricLineTap(line, index)"
-          >{{ line.text }}</view>
+          >
+            <text class="lyric-original">{{ line.text }}</text>
+            <text v-if="showTranslation && line.translatedText" class="lyric-translation">{{ line.translatedText }}</text>
+          </view>
+          <view v-if="standaloneTranslation" class="lyric-translation-section">
+            <text class="lyric-translation-title">{{ t('player.translationUnsynced') }}</text>
+            <text class="lyric-translation-copy">{{ standaloneTranslation }}</text>
+          </view>
           <!-- 底部留白：保证最后一行也能滚到中间 -->
           <view class="lyric-spacer" :style="{ height: `${lyricPad}px` }"></view>
         </scroll-view>
@@ -927,6 +922,16 @@ function onSeekEnd() {
 /* --lyric-sweep：当前行扫光位置，由组件按行内播放进度内联覆盖，其余行保持 0% */
 .lyric-line { --lyric-sweep: 0%; padding: 10rpx 0; color: var(--sm-text-3); font-size: 17rpx; line-height: 1.7; text-align: center; transition: color .3s, transform .3s, opacity .3s; }
 .lyric-line.active { color: var(--sm-text); font-size: 20rpx; font-weight: 700; text-shadow: 0 0 18rpx var(--sm-accent-glow); transform: scale(1.04); }
+.lyric-original { display: block; white-space: pre-line; }
+.lyric-translation { display: block; margin-top: 3rpx; color: var(--sm-text-3); font-size: .74em; font-weight: 400; line-height: 1.65; white-space: pre-line; text-shadow: none; }
+.lyric-line.active .lyric-translation { color: var(--sm-text-2); }
+.lyric-translation-section { margin: 24rpx 0; padding: 18rpx; border-radius: 14rpx; background: var(--sm-surface-2); color: var(--sm-text-2); }
+.lyric-translation-title { display: block; margin-bottom: 12rpx; color: var(--sm-text-3); font-size: 13rpx; }
+.lyric-translation-copy { display: block; font-size: 16rpx; line-height: 1.8; white-space: pre-line; }
+.player-top-actions { display: flex; align-items: center; gap: 8rpx; }
+.player-translation-toggle { display: flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; margin: 0; padding: 0 9rpx; border: 1px solid var(--sm-border); border-radius: 9rpx; background: transparent; color: var(--sm-text-3); font-size: 13px; line-height: 1; }
+.player-translation-toggle.active { color: var(--sm-accent); border-color: var(--sm-accent); background: var(--sm-accent-soft); }
+.player-translation-toggle::after { border: 0; }
 .player-stage.immersive .lyric-line { padding: 16rpx 0; font-size: 22rpx; }
 .player-stage.immersive .lyric-line.active { color: var(--sm-accent); font-size: 32rpx; text-shadow: 0 0 28rpx var(--sm-accent-glow); transform: scale(1.06); }
 .lyric-line.clickable { cursor: pointer; }
@@ -1091,6 +1096,8 @@ function onSeekEnd() {
     text-shadow: none;
     transform: none;
     opacity: 1;
+  }
+  .lyric-line.active .lyric-original {
     background-image: linear-gradient(
       90deg,
       var(--sm-accent) 0,
@@ -1111,8 +1118,8 @@ function onSeekEnd() {
     transform: translateY(-50%);
   }
   @supports ((-webkit-background-clip: text) or (background-clip: text)) {
-    .lyric-line.active,
-    .player-stage.immersive .lyric-line.active {
+    .lyric-line.active .lyric-original,
+    .player-stage.immersive .lyric-line.active .lyric-original {
       -webkit-background-clip: text;
       background-clip: text;
       color: transparent;
@@ -1120,8 +1127,8 @@ function onSeekEnd() {
   }
   /* 不支持文字裁切的旧 webview：保持纯色，不出现透明字 */
   @supports not ((-webkit-background-clip: text) or (background-clip: text)) {
-    .lyric-line.active { background-image: none; color: var(--sm-accent); }
-    .player-stage.immersive .lyric-line.active { background-image: none; color: var(--sm-accent); }
+    .lyric-line.active .lyric-original { background-image: none; color: var(--sm-accent); }
+    .player-stage.immersive .lyric-line.active .lyric-original { background-image: none; color: var(--sm-accent); }
   }
   .player-stage.immersive .lyric-line { padding: 10px 0; text-align: center; font-size: 16px; }
   .player-stage.immersive .lyric-line.active { font-size: 22px; text-shadow: none; }

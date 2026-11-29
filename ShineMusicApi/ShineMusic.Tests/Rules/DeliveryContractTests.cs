@@ -97,7 +97,7 @@ public sealed class DeliveryContractTests
     public void Rejected_identity_is_deferred_to_scoring_not_blocked_by_contract()
     {
         // V2 Phase 2 裁决「评分制取代硬闸门」：契约仍完整记录身份结论，但不再阻断交付。
-        // 阻断责任交给 SourceScoreCalculator 的身份 40 分维度 + 90 分阈值（见评分测试）。
+        // 身份字段的匹配分数进入六项评分；发布前仍由独立身份与交付校验阻断不匹配曲目。
         using var file = new TempAudioFile("fLaC", 4096);
         var contract = Contract(verdict: IdentityVerdict.Rejected,
             identityReason: TrackIdentityMatcher.ReasonTitleMismatch);

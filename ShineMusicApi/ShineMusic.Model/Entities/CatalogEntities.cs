@@ -91,6 +91,9 @@ public sealed class Track
     /// <summary>发行年份（可独立于专辑年份，元数据缺失时为空）。</summary>
     [SugarColumn(IsNullable = true)]
     public int? ReleaseYear { get; set; }
+    /// <summary>地区分类（如华语、欧美、日韩、其他）；未知时为空。</summary>
+    [SugarColumn(IsNullable = true, Length = 32)]
+    public string? RegionCategory { get; set; }
     /// <summary>完整发行日期，ISO yyyy-MM-dd。</summary>
     [SugarColumn(IsNullable = true)]
     public string? ReleaseDate { get; set; }
@@ -106,6 +109,9 @@ public sealed class Track
     /// <summary>发布时保存的元数据来源和冲突审计。</summary>
     [SugarColumn(ColumnDataType = "text", IsNullable = true)]
     public string? MetadataAuditJson { get; set; }
+    /// <summary>用户定义的扩展元数据 JSON 对象；时长、封面和查询索引字段仍由专用列管理。</summary>
+    [SugarColumn(ColumnDataType = "text", IsNullable = true)]
+    public string? ExtensionMetadataJson { get; set; }
     /// <summary>曲目时长（毫秒）；ffprobe 探测与 TagLib 解析结果会相互兜底。</summary>
     [SugarColumn(IsNullable = true)]
     public long? DurationMs { get; set; }
@@ -166,6 +172,12 @@ public sealed class Lyric
     /// <summary>语言代码（如 zh-CN、en、ja）；纯音乐或语言未知时可为空。</summary>
     [SugarColumn(IsNullable = true)]
     public string? Language { get; set; }
+    /// <summary>歌词角色：original 原文或 translation 译文；存量空值按原文处理。</summary>
+    [SugarColumn(IsNullable = true)]
+    public string? Role { get; set; } = LyricRoles.Original;
+    /// <summary>译文对应的原文歌词；原文或待重新关联的译文为空。</summary>
+    [SugarColumn(IsNullable = true)]
+    public Guid? TranslationOfLyricId { get; set; }
     /// <summary>歌词格式：plain（纯文本）或 lrc（带时间轴的逐行歌词）。</summary>
     public string Format { get; set; } = LyricFormats.Plain;
     /// <summary>歌词正文（纯文本或 LRC 内容）。</summary>
@@ -188,6 +200,15 @@ public sealed class Lyric
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     /// <summary>最后更新时间（UTC）。</summary>
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>歌词角色常量。</summary>
+public static class LyricRoles
+{
+    /// <summary>原文。</summary>
+    public const string Original = "original";
+    /// <summary>关联到原文的译文。</summary>
+    public const string Translation = "translation";
 }
 
 /// <summary>歌词格式常量，避免硬编码字符串散落各处。</summary>

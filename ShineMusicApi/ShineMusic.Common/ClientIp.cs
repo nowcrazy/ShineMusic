@@ -25,6 +25,63 @@ public static class ClientIp
         return ip.ToString();
     }
 
+    /// <summary>
+    /// 展示用公网 IPv4：可信请求来源为公网 IPv4 时直接采用，否则接受客户端探测的单值上报。
+    /// 上报值仅作辅助信息，不替换连接地址，也不用于限流或身份验证。
+    /// </summary>
+    public static string? ResolvePublicIpv4(HttpContext context)
+    {
+        var source = context.Connection.RemoteIpAddress;
+        if (source?.IsIPv4MappedToIPv6 == true) source = source.MapToIPv4();
+        if (source is not null && IsPublicIpv4(source)) return source.ToString();
+
+        var reported = context.Request.Headers["X-Client-Public-IPv4"];
+        if (reported.Count != 1 || reported[0] is not { Length: >= 7 and <= 15 } value)
+            return null;
+        // IPAddress.TryParse also accepts abbreviated/octal forms. Comparing the normalized
+        // address rejects those, whitespace, ports and comma-separated header values.
+        return IPAddress.TryParse(value, out var address) && IsPublicIpv4(address)
+            && string.Equals(value, address.ToString(), StringComparison.Ordinal)
+                ? value : null;
+    }
+
+    /// <summary>
+    /// 展示用局域网 IPv4：请求来源为 RFC 1918 IPv4 时优先采用，否则接受客户端的单值上报。
+    /// 共享地址、回环与 IPv6 不属于此字段；上报值不替换可信来源或参与限流。
+    /// </summary>
+    public static string? ResolveLocalIpv4(HttpContext context)
+    {
+        var source = context.Connection.RemoteIpAddress;
+        if (source?.IsIPv4MappedToIPv6 == true) source = source.MapToIPv4();
+        if (source is not null && IsLocalIpv4(source)) return source.ToString();
+
+        var reported = context.Request.Headers["X-Client-Local-IPv4"];
+        if (reported.Count != 1 || reported[0] is not { Length: >= 7 and <= 15 } value)
+            return null;
+        return IPAddress.TryParse(value, out var address) && IsLocalIpv4(address)
+            && string.Equals(value, address.ToString(), StringComparison.Ordinal)
+                ? value : null;
+    }
+
+    /// <summary>局域网地址只接受 RFC 1918 IPv4，不包含 IPv6 ULA、链路本地或 CGNAT。</summary>
+    private static bool IsLocalIpv4(IPAddress ip) =>
+        ip.AddressFamily == AddressFamily.InterNetwork && IsPrivateNetwork(ip);
+
+    /// <summary>只接受可路由的普通公网 IPv4；排除私网、共享、文档、基准测试和其他保留地址。</summary>
+    private static bool IsPublicIpv4(IPAddress ip)
+    {
+        if (ip.AddressFamily != AddressFamily.InterNetwork) return false;
+        var bytes = ip.GetAddressBytes();
+        return bytes[0] is not (0 or 10 or 127) && bytes[0] < 224
+            && !IsPrivateNetwork(ip) && !IsCgnat(ip)
+            && !(bytes[0] == 169 && bytes[1] == 254)
+            && !(bytes[0] == 192 && bytes[1] == 0 && bytes[2] is 0 or 2)
+            && !(bytes[0] == 192 && bytes[1] == 88 && bytes[2] == 99)
+            && !(bytes[0] == 198 && bytes[1] is 18 or 19)
+            && !(bytes[0] == 198 && bytes[1] == 51 && bytes[2] == 100)
+            && !(bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113);
+    }
+
     /// <summary>100.64.0.0/10 为运营商 CGNAT / Tailscale 等使用的共享地址，不能据此判断 VPN。</summary>
     private static bool IsCgnat(IPAddress ip)
     {

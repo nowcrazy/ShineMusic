@@ -1,17 +1,10 @@
 using ShineMusic.Model.Entities;
+using ShineMusic.Model.Options;
 using ShineMusic.Service.SourceDownload;
 using Xunit;
 
 namespace ShineMusic.Tests.Rules;
 
-/// <summary>自动评分决定「≥阈值直通发布」，重构时权重口径不能漂移。</summary>
-/// <remarks>
-/// V2.0 Phase 2 评分模型（满分 100，阈值 90）：
-///   身份 40（Matched=40/Ambiguous=20/Rejected=0/未知=40）
-///   音质 40（无损=40/320k=40/低于256k=0/未知=20）
-///   元数据 15（标题5+艺人5+专辑3+流派2）
-///   歌词 5（confidence×5）
-/// </remarks>
 public sealed class SourceScoreCalculatorTests
 {
     private static LibraryImportItem NewItem() => new()
@@ -22,154 +15,151 @@ public sealed class SourceScoreCalculatorTests
     };
 
     [Fact]
-    public void Lossless_source_gets_full_quality_score()
+    public void Six_complete_metadata_dimensions_score_one_hundred()
     {
         var item = NewItem();
-        item.Codec = "flac";
-        item.Container = "flac";
-        item.BitrateKbps = 900;
+        item.Title = "歌曲";
+        item.Lyrics = "[00:01]歌词";
+        item.LyricsConfidence = 1;
+        item.ArtistsJson = "[\"歌手\"]";
+        item.AlbumTitle = "专辑";
+        item.DurationMs = 180_000;
+        item.RegionCategory = "华语";
 
         var result = SourceScoreCalculator.Calculate(item);
-        Assert.Equal(40, result.Quality.Score);
-        Assert.Equal(40, result.Quality.MaxScore);
-        Assert.Equal(40, result.Identity.MaxScore);
-        Assert.Equal(15, result.Metadata.MaxScore);
-        Assert.Equal(5, result.Lyrics.MaxScore);
-    }
 
-    [Fact]
-    public void Unknown_bitrate_is_scored_twenty_not_zero()
-    {
-        var item = NewItem();
-        item.Codec = "aac";
-        item.BitrateKbps = null;
-
-        Assert.Equal(20, SourceScoreCalculator.Calculate(item).Quality.Score);
-    }
-
-    [Fact]
-    public void Low_bitrate_source_cannot_auto_publish_even_with_perfect_metadata()
-    {
-        // V2.0 Phase 2：<256kbps 音质=0，身份维度无参数调用默认 Matched=40，
-        // 总分 = 40(身份) + 0(音质) + 15(元数据) + 5(歌词) = 60 < 90 阈值。
-        var item = NewItem();
-        item.SourceProvider = "kuwo";
-        item.Codec = "mp3";
-        item.BitrateKbps = 128;
-        item.Title = "晴天";
-        item.ArtistsJson = "[\"周杰伦\"]";
-        item.AlbumTitle = "叶惠美";
-        item.GenresJson = "[\"Pop\"]";
-        item.DurationMs = 269000;
-        item.LyricsConfidence = 1.0;
-
-        var result = SourceScoreCalculator.Calculate(item);
-        Assert.Equal(0, result.Quality.Score);
-        Assert.Equal(60, result.Total);
-        Assert.Contains("高质量门槛", result.Quality.Reason);
-    }
-
-    [Fact]
-    public void High_bitrate_lossy_source_scores_by_absolute_reference()
-    {
-        var item = NewItem();
-        item.SourceProvider = "migu";
-        item.Codec = "mp3";
-        item.BitrateKbps = 320;
-
-        Assert.Equal(40, SourceScoreCalculator.Calculate(item).Quality.Score);
-
-        item.BitrateKbps = 256;
-        Assert.Equal(32, SourceScoreCalculator.Calculate(item).Quality.Score);
-    }
-
-    [Fact]
-    public void Lyrics_confidence_scales_to_five_points()
-    {
-        var item = NewItem();
-        item.Codec = "flac";
-        item.LyricsConfidence = 0.5;
-        // 0.5 × 5 = 2.5 → round away from zero → 3
-        Assert.Equal(3, SourceScoreCalculator.Calculate(item).Lyrics.Score);
-
-        item.LyricsConfidence = null;
-        Assert.Equal(0, SourceScoreCalculator.Calculate(item).Lyrics.Score);
-    }
-
-    [Fact]
-    public void Fully_populated_item_scores_one_hundred_and_breakdown_is_json()
-    {
-        // 无身份判定参数时身份维度默认 Matched=40。
-        // 无损40 + 身份40 + 元数据15 + 歌词5 = 100。
-        var item = NewItem();
-        item.Codec = "flac";
-        item.Title = "晴天";
-        item.ArtistsJson = "[\"周杰伦\"]";
-        item.AlbumTitle = "叶惠美";
-        item.GenresJson = "[\"Pop\"]";
-        item.DurationMs = 269000;
-        item.LyricsConfidence = 1.0;
-
-        var result = SourceScoreCalculator.Calculate(item);
         Assert.Equal(100, result.Total);
+        Assert.Equal(25, result.Title.MaxScore);
+        Assert.Equal(20, result.Artists.MaxScore);
+        Assert.Equal(15, result.Album.MaxScore);
+        Assert.Equal(15, result.Duration.MaxScore);
+        Assert.Equal(5, result.Region.MaxScore);
+        Assert.Equal(20, result.Lyrics.MaxScore);
         Assert.Contains("\"total\":100", result.ToBreakdownJson());
     }
 
     [Fact]
-    public void Identity_rejected_drops_total_below_threshold()
+    public void Lyrics_requires_text_and_scales_confidence_to_twenty_points()
     {
-        // 身份 Rejected=0 + 无损40 + 元数据15 + 歌词5 = 60 < 90 阈值。
         var item = NewItem();
-        item.Codec = "flac";
-        item.Title = "晴天";
-        item.ArtistsJson = "[\"周杰伦\"]";
-        item.AlbumTitle = "叶惠美";
-        item.GenresJson = "[\"Pop\"]";
-        item.LyricsConfidence = 1.0;
+        item.Lyrics = "lyrics";
+        item.LyricsConfidence = 0.5;
+        Assert.Equal(10, SourceScoreCalculator.Calculate(item).Lyrics.Score);
 
-        var rejected = new IdentityDecision(
-            IdentityVerdict.Rejected, TrackIdentityMatcher.ReasonVersionMismatch, "候选含 Live 装饰");
-        var result = SourceScoreCalculator.Calculate(item, rejected);
-        Assert.Equal(0, result.Identity.Score);
-        Assert.Equal(60, result.Total);
+        item.Lyrics = null;
+        Assert.Equal(0, SourceScoreCalculator.Calculate(item).Lyrics.Score);
+    }
+
+    [Theory]
+    [InlineData(2.0, 20)]
+    [InlineData(double.PositiveInfinity, 0)]
+    [InlineData(double.NaN, 0)]
+    public void Lyrics_confidence_is_clamped_and_invalid_values_do_not_score(double confidence, int expected)
+    {
+        var item = NewItem();
+        item.Lyrics = "lyrics";
+        item.LyricsConfidence = confidence;
+        Assert.Equal(expected, SourceScoreCalculator.Calculate(item).Lyrics.Score);
     }
 
     [Fact]
-    public void Identity_ambiguous_drops_total_below_threshold()
+    public void Title_artists_album_duration_and_region_are_independent_presence_checks()
     {
-        // 身份 Ambiguous=20 + 无损40 + 元数据15 + 歌词5 = 80 < 90 阈值。
         var item = NewItem();
-        item.Codec = "flac";
-        item.Title = "晴天";
-        item.ArtistsJson = "[\"周杰伦\"]";
-        item.AlbumTitle = "叶惠美";
-        item.GenresJson = "[\"Pop\"]";
-        item.LyricsConfidence = 1.0;
+        item.Title = "歌曲";
+        item.ArtistsJson = "[\"歌手\"]";
+        item.AlbumTitle = "专辑";
+        item.DurationMs = 1;
+        item.RegionCategory = "日韩";
 
-        var ambiguous = new IdentityDecision(
-            IdentityVerdict.Ambiguous, TrackIdentityMatcher.ReasonAmbiguous, "时长偏差 8s > 5s");
-        var result = SourceScoreCalculator.Calculate(item, ambiguous);
-        Assert.Equal(20, result.Identity.Score);
-        Assert.Equal(80, result.Total);
+        var result = SourceScoreCalculator.Calculate(item);
+
+        Assert.Equal(25, result.Title.Score);
+        Assert.Equal(20, result.Artists.Score);
+        Assert.Equal(15, result.Album.Score);
+        Assert.Equal(15, result.Duration.Score);
+        Assert.Equal(5, result.Region.Score);
     }
 
     [Fact]
-    public void Identity_matched_with_320k_scores_one_hundred()
+    public void Expected_identity_scores_title_artist_album_and_duration_by_actual_match()
     {
-        // 身份 Matched=40 + 320k 音质40 + 元数据15 + 歌词5 = 100 ≥ 90 阈值。
+        var item = NewItem();
+        item.Title = "晴天";
+        item.ArtistsJson = "[\"周杰伦\"]";
+        item.AlbumTitle = "叶惠美";
+        item.DurationMs = 269_000;
+        var expected = new TrackIdentity("晴天", ["周杰伦"], 269_000, "叶惠美");
+        var matched = TrackIdentityMatcher.Evaluate(expected,
+            new TrackIdentity(item.Title, ["周杰伦"], item.DurationMs, item.AlbumTitle));
+
+        Assert.Equal(75, SourceScoreCalculator.Calculate(item, null, matched).Total);
+
+        item.AlbumTitle = "范特西";
+        var mismatch = TrackIdentityMatcher.Evaluate(expected,
+            new TrackIdentity(item.Title, ["周杰伦"], item.DurationMs, item.AlbumTitle));
+        var score = SourceScoreCalculator.Calculate(item, null, mismatch);
+
+        Assert.Equal(0, score.Album.Score);
+        Assert.Equal(25, score.Title.Score);
+        Assert.Equal(20, score.Artists.Score);
+        Assert.Equal(15, score.Duration.Score);
+        Assert.Equal(60, score.Total);
+        Assert.Equal(IdentityVerdict.Rejected, mismatch.Verdict);
+    }
+
+    [Fact]
+    public void Bitrate_and_genre_do_not_affect_information_score()
+    {
         var item = NewItem();
         item.Codec = "mp3";
-        item.BitrateKbps = 320;
-        item.Title = "晴天";
-        item.ArtistsJson = "[\"周杰伦\"]";
-        item.AlbumTitle = "叶惠美";
+        item.BitrateKbps = 64;
+        item.Title = "标题";
         item.GenresJson = "[\"Pop\"]";
-        item.LyricsConfidence = 1.0;
 
-        var matched = new IdentityDecision(
-            IdentityVerdict.Matched, TrackIdentityMatcher.ReasonMatched);
-        var result = SourceScoreCalculator.Calculate(item, matched);
-        Assert.Equal(40, result.Identity.Score);
+        var first = SourceScoreCalculator.Calculate(item);
+        item.BitrateKbps = 320;
+        item.GenresJson = "[\"Rock\"]";
+        var second = SourceScoreCalculator.Calculate(item);
+
+        Assert.Equal(first.Total, second.Total);
+        Assert.Equal(25, first.Total);
+    }
+
+    [Fact]
+    public void Missing_lyrics_are_exempt_for_explicit_instrumental_or_accompaniment()
+    {
+        var item = NewItem();
+        item.Title = "歌曲 (Instrumental)";
+        Assert.Equal(20, SourceScoreCalculator.Calculate(item).Lyrics.Score);
+
+        item.Title = "歌曲";
+        item.ExtensionMetadataJson = "{\"isInstrumental\":true}";
+        Assert.Equal(20, SourceScoreCalculator.Calculate(item).Lyrics.Score);
+    }
+
+    [Fact]
+    public void Configured_weights_apply_to_each_dimension_and_sum_to_one_hundred()
+    {
+        var weights = new ScoreWeightsOptions();
+        var item = NewItem();
+        item.Title = "歌曲";
+        item.Lyrics = "lyrics";
+        item.LyricsConfidence = 1;
+        item.ArtistsJson = "[\"歌手\"]";
+        item.AlbumTitle = "专辑";
+        item.DurationMs = 200_000;
+        item.RegionCategory = "欧美";
+
+        var result = SourceScoreCalculator.Calculate(item, weights);
+
+        Assert.Equal(100, weights.Total);
         Assert.Equal(100, result.Total);
+        Assert.Equal(25, result.Title.MaxScore);
+        Assert.Equal(20, result.Artists.MaxScore);
+        Assert.Equal(15, result.Album.MaxScore);
+        Assert.Equal(15, result.Duration.MaxScore);
+        Assert.Equal(5, result.Region.MaxScore);
+        Assert.Equal(20, result.Lyrics.MaxScore);
     }
 }

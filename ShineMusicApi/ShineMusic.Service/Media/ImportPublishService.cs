@@ -1,5 +1,5 @@
 // 职责：导入条目「发布入库」核心逻辑的独立服务。
-// 原本内嵌在 LibraryImportController.PublishItem 端点中，因「外部音源抓歌评分直通」
+// 原本内嵌在 LibraryImportController.PublishItem 端点中，因「外部音源抓歌评分达标自动入库」
 // 需要在后台流水线里走同一条发布路径，故抽取为服务供两处复用：
 // - 人工发布：管理端点调用，actor 为实际操作的管理员；
 // - 自动发布：导入后台服务在评分达标时调用，actor 为系统（Guid.Empty），审计动作记为 track.auto_published。
@@ -289,10 +289,12 @@ public sealed class ImportPublishService(
             DiscNumber = item.DiscNumber,
             ReleaseYear = item.ReleaseYear,
             ReleaseDate = item.ReleaseDate,
+            RegionCategory = item.RegionCategory,
             Isrc = item.Isrc,
             AlbumArtistsJson = item.AlbumArtistsJson,
             OriginalGenresJson = item.OriginalGenresJson,
             MetadataAuditJson = item.MetadataAuditJson,
+            ExtensionMetadataJson = item.ExtensionMetadataJson,
             DurationMs = item.DurationMs,
             AddedAtUtc = DateTimeOffset.UtcNow,
             PublishedAt = DateTimeOffset.UtcNow,
@@ -389,24 +391,9 @@ public sealed class ImportPublishService(
             }
 
             // 若导入项携带有歌词（内嵌标签 / 旁挂 .lrc / 外部源自动匹配 / 人工补充），
-            // 则为该曲目创建一份默认歌词，并记录来源与置信度便于后续追溯。
+            // 则创建默认原文及其关联中文译文，分别记录来源便于后续追溯。
             // 自动检测 LRC 时间轴格式。无歌词时不建记录，播放器按“暂无歌词”处理。
-            Lyric? lyric = null;
-            if (!string.IsNullOrWhiteSpace(item.Lyrics))
-            {
-                var isLrc = System.Text.RegularExpressions.Regex.IsMatch(item.Lyrics, @"\[\d{1,2}:\d{1,2}");
-                lyric = new Lyric
-                {
-                    TrackId = track.Id,
-                    Language = null,
-                    Format = isLrc ? LyricFormats.Lrc : LyricFormats.Plain,
-                    Content = item.Lyrics,
-                    IsDefault = true,
-                    Source = item.LyricsSource ?? LyricsSources.Manual,
-                    Confidence = item.LyricsConfidence ?? 1.0,
-                    ProviderId = item.LyricsProviderId
-                };
-            }
+            var importedLyrics = ImportLyrics.CreateRecords(item, track.Id);
 
             // 音质优先（2026-11-12）：原实现固定把 192kbps 转码副本设为 primary，
             // 导致 320k MP3 / 无损 FLAC 下载下来后播放端仍按 192kbps 输出。
@@ -448,7 +435,7 @@ public sealed class ImportPublishService(
             var primarySourcePath = preferOriginal ? sourcePath : transcodedPath;
             var primaryContainer = preferOriginal ? item.Container : "m4a";
             var candidateArtists = PublishGate.DeserializeList(item.ArtistsJson);
-            var candidateIdentity = new TrackIdentity(item.Title ?? string.Empty, candidateArtists, item.DurationMs);
+            var candidateIdentity = new TrackIdentity(item.Title ?? string.Empty, candidateArtists, item.DurationMs, item.AlbumTitle);
             // V2.0 Phase 2：身份比对从「自评（Expected==Resolved）」改为真实候选 vs 期望。
             // 期望身份来源：ExternalDownloadTask 的快照（歌单导入时从 pending 行复制的原曲信息）。
             // 无关联任务时回退为自评（Expected==Candidate），身份维度给 Matched。
@@ -572,7 +559,7 @@ public sealed class ImportPublishService(
                 await db.Insertable(originalAsset).ExecuteCommandAsync(cancellationToken);
                 if (keepCompatibility)
                     await db.Insertable(playbackAsset).ExecuteCommandAsync(cancellationToken);
-                if (lyric is not null)
+                foreach (var lyric in importedLyrics)
                     await db.Insertable(lyric).ExecuteCommandAsync(cancellationToken);
                 await ImportExecutionGuard.SaveAsync(db, item, context.AttemptId, cancellationToken);
 

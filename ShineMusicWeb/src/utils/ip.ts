@@ -9,8 +9,16 @@ export interface IpDescription {
 }
 
 /** 展示后端记录的本次访问地址；不推测客户端是否开启代理，也不截断 IPv6。 */
-export function describeIp(raw: string | null | undefined): IpDescription {
+export function describeIp(raw: string | null | undefined, publicIpv4?: string | null): IpDescription {
   const text = raw?.trim() ?? ''
+  // 后端已校验公网 IPv4；保持兼容旧接口，只在存在规范探测值时优先展示。
+  if (publicIpv4 && /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(publicIpv4) &&
+      publicIpv4.split('.').every(part => Number(part) <= 255)) {
+    return {
+      kind: 'public', label: '公网 IPv4', value: publicIpv4, display: publicIpv4,
+      full: text === publicIpv4 ? publicIpv4 : `公网 IPv4（客户端检测）：${publicIpv4}；请求来源：${text || '未知'}`,
+    }
+  }
   const unknown: IpDescription = { kind: 'unknown', label: '—', value: '', display: '—', full: '' }
   if (!text || text === '-' || text === '—' || text === '内网' || text === '共享地址' || text === 'VPN') return unknown
 

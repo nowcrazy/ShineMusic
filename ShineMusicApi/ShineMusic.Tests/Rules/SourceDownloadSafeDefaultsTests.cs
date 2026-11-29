@@ -4,9 +4,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using ShineMusic.Api.Extensions;
-using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
-using ShineMusic.Service.SourceDownload;
 using Xunit;
 
 namespace ShineMusic.Tests.Rules;
@@ -59,13 +57,6 @@ public sealed class SourceDownloadSafeDefaultsTests
     }
 
     [Fact]
-    public void Auto_publish_threshold_stays_above_the_low_quality_score_ceiling()
-    {
-        Assert.True(Defaults().AutoPublishThreshold > SourceScoreCalculator.LowQualityAutoScoreCeiling,
-            "阈值一旦降到低质量评分上限以下，128k 音频就能跳过人工审核自动发布");
-    }
-
-    [Fact]
     public void Configured_resolvers_and_levels_replace_the_initialized_defaults()
     {
         using var provider = BuildOptionsProvider(new Dictionary<string, string?>
@@ -98,35 +89,6 @@ public sealed class SourceDownloadSafeDefaultsTests
     }
 
     [Fact]
-    public void A_128k_file_with_perfect_metadata_still_cannot_auto_publish()
-    {
-        // 把元数据、封面、歌词全部拉满，只把码率压到 128k：
-        // 这是低质量文件能拿到的最高分，必须仍低于默认自动发布阈值。
-        var item = new LibraryImportItem
-        {
-            DisplayName = "test.mp3",
-            SourceStorageKey = "sourcedl/test.mp3",
-            ContentHash = "hash",
-            Title = "晴天",
-            ArtistsJson = "[\"周杰伦\"]",
-            AlbumTitle = "叶惠美",
-            GenresJson = "[\"流行\"]",
-            DurationMs = 269000,
-            ArtworkStorageKey = "artwork/cover.jpg",
-            LyricsConfidence = 1.0,
-            Container = "mp3",
-            Codec = "mp3",
-            BitrateKbps = 128
-        };
-
-        var result = SourceScoreCalculator.Calculate(item);
-
-        Assert.Equal(0, result.Quality.Score);
-        Assert.True(result.Total <= SourceScoreCalculator.LowQualityAutoScoreCeiling);
-        Assert.True(result.Total < Defaults().AutoPublishThreshold);
-    }
-
-    [Fact]
     public void Startup_validation_accepts_the_safe_defaults_when_config_section_is_missing()
     {
         // 模拟「新部署漏配 SourceDownload 整节」：代码默认值必须仍能通过启动校验并处于安全状态。
@@ -140,12 +102,13 @@ public sealed class SourceDownloadSafeDefaultsTests
     }
 
     [Theory]
-    [InlineData("SourceDownload:AutoPublishThreshold", "60")]
+    [InlineData("SourceDownload:AutoPublishThreshold", "-1")]
+    [InlineData("SourceDownload:AutoPublishThreshold", "101")]
     [InlineData("SourceDownload:Migu:ToneFlag", "FLAC")]
     // 权重合计必须为 100：改一项不补另一项 → 启动期拒绝。
-    [InlineData("SourceDownload:ScoreWeights:Identity", "41")]
+    [InlineData("SourceDownload:ScoreWeights:Title", "26")]
     [InlineData("SourceDownload:ScoreWeights:Lyrics", "-1")]
-    public void Startup_validation_rejects_a_config_that_would_silently_reopen_low_quality(string key, string value)
+    public void Startup_validation_rejects_invalid_config_values(string key, string value)
     {
         using var provider = BuildOptionsProvider(new Dictionary<string, string?> { [key] = value });
 

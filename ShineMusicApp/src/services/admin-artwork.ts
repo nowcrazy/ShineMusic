@@ -8,6 +8,7 @@
 import { t } from '@/locale'
 import { API_PREFIX, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, resolveUrl, trackApiRequest } from './http'
 import { getAccessToken } from './tokens'
+import { clientInfoHeaders } from './client-info'
 
 /** 上传封面后的返回：新封面 Id 与其读取地址（相对路径，显示时需经 resolveUrl 解析）。 */
 export interface UploadArtworkResult {
@@ -41,7 +42,7 @@ export function uploadArtwork(filePath: string | Blob): Promise<UploadArtworkRes
       url,
       filePath: filePath as string,
       name: 'file',
-      header: token ? { Authorization: `Bearer ${token}` } : {},
+      header: { ...clientInfoHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       success: (res) => {
         if (res.statusCode < 200 || res.statusCode >= 300) {
           let message = t('services.uploadFailedWithStatus', { status: res.statusCode })
