@@ -1,5 +1,4 @@
 using System.Net;
-using Npgsql;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -34,48 +33,14 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
     public List<IMusicSourceProvider> Legacy { get; } = [];
     public List<FakeV2Provider> SearchProviders { get; } = [];
     private readonly ServiceProvider _leaseServices;
-    private readonly string _schema;
-    private readonly string _adminConnectionString;
+    private readonly PostgresTestDatabase _database;
 
     public SourceDownloadAcceptanceFixture()
     {
-        AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
-        var configured = TestPostgresServer.GetConnectionString();
-        var configuredBuilder = new NpgsqlConnectionStringBuilder(configured);
-
-        _schema = "test_" + Guid.NewGuid().ToString("N");
-        var adminBuilder = new NpgsqlConnectionStringBuilder(configuredBuilder.ConnectionString)
-        {
-            Pooling = false,
-            SearchPath = "public"
-        };
-        _adminConnectionString = adminBuilder.ConnectionString;
-        using (var connection = new NpgsqlConnection(_adminConnectionString))
-        {
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = $"CREATE SCHEMA \"{_schema}\"";
-            command.ExecuteNonQuery();
-        }
-
-        var testBuilder = new NpgsqlConnectionStringBuilder(configuredBuilder.ConnectionString)
-        {
-            Pooling = false,
-            SearchPath = _schema
-        };
-        Db = new SqlSugarClient(new ConnectionConfig
-        {
-            ConnectionString = testBuilder.ConnectionString,
-            DbType = DbType.PostgreSQL,
-            IsAutoCloseConnection = true,
-            InitKeyType = InitKeyType.Attribute,
-            ConfigureExternalServices = new ConfigureExternalServices
-            {
-                EntityNameService = (_, entity) => entity.DbTableName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(entity.DbTableName),
-                EntityService = (property, column) => column.DbColumnName = System.Text.Json.JsonNamingPolicy.SnakeCaseLower.ConvertName(property.Name)
-            }
-        });
-        Db.Aop.OnLogExecuting = (_, _) => AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", false);
+        // Reuse schema-scoped pooled connections; per-query TCP authentication
+        // otherwise dominates the retained per-row scale-test reference.
+        _database = new PostgresTestDatabase();
+        Db = _database.CreateClient();
         Db.CodeFirst.InitTables<ExternalDownloadTask, LibraryImportBatch, LibraryImportItem, MediaAsset, MessageOutboxEntry>();
         Db.CodeFirst.InitTables<MessageDeadLetter>();
         Db.CodeFirst.InitTables<LibraryWorkflowReview>();
@@ -146,11 +111,7 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
                 {
                     try
                     {
-                        using var connection = new NpgsqlConnection(_adminConnectionString);
-                        connection.Open();
-                        using var command = connection.CreateCommand();
-                        command.CommandText = $"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE";
-                        command.ExecuteNonQuery();
+                        _database.Dispose();
                     }
                     finally
                     {

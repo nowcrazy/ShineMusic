@@ -1,5 +1,6 @@
 /** Exercise real WebRTC metadata and HTTP boundaries with deterministic browser mocks. */
 import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -22,6 +23,12 @@ function harness({ unsupported = false, failAt, brokenClose = false } = {}) {
   const modules = new Map()
   const requests = []
   const fetches = []
+  const sent = new EventEmitter()
+  async function waitForCall(calls, event, index) {
+    const signal = AbortSignal.timeout(2000)
+    while (!calls[index]) await once(sent, event, { signal })
+    return calls[index]
+  }
   let token = 'private-token'
   class Peer {
     constructor(configuration) {
@@ -68,10 +75,13 @@ function harness({ unsupported = false, failAt, brokenClose = false } = {}) {
     clearTimeout(id) { timers.delete(id) },
     uni: {
       getStorageSync: () => '', setStorageSync() {}, removeStorageSync() {},
-      request(options) { requests.push(options); return { abort() {} } },
+      request(options) { requests.push(options); sent.emit('request'); return { abort() {} } },
     },
     fetch(url, options) {
-      return new Promise((resolve, reject) => fetches.push({ url, options, resolve, reject }))
+      return new Promise((resolve, reject) => {
+        fetches.push({ url, options, resolve, reject })
+        sent.emit('fetch')
+      })
     },
   })
   function load(name) {
@@ -95,6 +105,8 @@ function harness({ unsupported = false, failAt, brokenClose = false } = {}) {
   }
   return {
     load, peers, timers, requests, fetches, advance,
+    waitForRequest: index => waitForCall(requests, 'request', index),
+    waitForFetch: index => waitForCall(fetches, 'fetch', index),
     networkChange(name = 'online') { for (const fn of listeners.get(name) ?? []) fn() },
     changeToken(value) { token = value },
     answerPublic(value = publicIp) {
@@ -236,8 +248,7 @@ test('JSON writes start public and local probes in parallel and attach cached re
   assert.equal(h.requests.length, 1)
   h.peers[0].candidate()
   h.answerPublic()
-  await flush()
-  const request = h.requests[1]
+  const request = await h.waitForRequest(1)
   assert.equal(request.header['X-Client-Local-IPv4'], localIp)
   assert.equal(request.header['X-Client-Public-IPv4'], publicIp)
   assert.equal(request.header.Authorization, undefined)
@@ -254,7 +265,7 @@ test('local probe failure does not block the original login or invent an address
   const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
   h.answerPublic()
   h.advance(500)
-  await flush()
+  await h.waitForRequest(0)
   assert.equal(h.requests[0].header['X-Client-Local-IPv4'], undefined)
   assert.equal(h.requests[0].header['X-Client-Public-IPv4'], publicIp)
   h.requests[0].success({ statusCode: 200, data: {} })
@@ -285,8 +296,7 @@ test('fetch writes probe in parallel, attach both IPs, and retain caller headers
   assert.equal(h.fetches.length, 1)
   h.peers[0].candidate()
   h.answerPublic()
-  await flush()
-  const request = h.fetches[1]
+  const request = await h.waitForFetch(1)
   assert.equal(request.options.headers.get('X-Client-Local-IPv4'), localIp)
   assert.equal(request.options.headers.get('X-Client-Public-IPv4'), publicIp)
   assert.equal(request.options.headers.get('X-Caller'), 'retained')
