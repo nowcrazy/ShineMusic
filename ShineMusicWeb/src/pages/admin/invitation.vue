@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import AdminPagination from '@/components/common/AdminPagination.vue'
 import AdminStatusTag from '@/components/common/AdminStatusTag.vue'
@@ -182,12 +183,12 @@ onMounted(load)
         <el-button :icon="Ticket" :loading="creatingCode" @click="generateCode">生成注册码</el-button>
       </div>
 
-      <div class="filter-bar" style="margin-top: 16px">
+      <AdminFilterBar class="filter-bar" style="margin-top: 16px">
         <el-select v-model="statusFilter" style="width: 160px" placeholder="全部状态" @change="search">
           <el-option v-for="option in filterOptions" :key="option.value" :label="option.label" :value="option.value" />
         </el-select>
         <span class="text-muted total">共 {{ total }} 条邀请</span>
-      </div>
+      </AdminFilterBar>
 
       <el-table v-loading="loading" :data="items" row-key="id" style="margin-top: 12px" empty-text="暂无邀请">
         <el-table-column label="邮箱 / 类型" prop="email" sortable min-width="220">

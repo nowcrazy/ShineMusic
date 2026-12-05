@@ -113,6 +113,7 @@ public static class SqlSugarSchemaBootstrap
         // 网络探测独立可空列；历史记录不回填 IP、状态或检测时间。
         foreach (var table in new[] { "admin_audit_entries", "login_audit_entries" })
         {
+            EnsureColumn(db, logger, table, "local_ipv4s_json", "text");
             EnsureColumn(db, logger, table, "direct_ip", "varchar", 45);
             EnsureColumn(db, logger, table, "direct_ip_status", "varchar", 32);
             EnsureColumn(db, logger, table, "direct_ip_checked_at_utc", "timestamptz");

@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShineMusic.Model.Contracts;
@@ -67,7 +68,7 @@ public sealed class CatalogManagementController : ControllerBase
         var tracks = await query.OrderBy(track => track.Title).OrderBy(track => track.Id)
             .Skip((pageNumber - 1) * size).Take(size).ToListAsync(cancellationToken);
         await CatalogQueries.HydrateTracksAsync(db, tracks, cancellationToken);
-        return Results.Ok(new PageResult<TrackDto>(tracks.Select(CatalogController.ToDto).ToArray(), pageNumber, size, total));
+        return Results.Ok(new PageResult<TrackDto>(tracks.Select(TrackDtoMapper.ToDto).ToArray(), pageNumber, size, total));
     }
 
     [HttpPatch("tracks/{trackId:guid}", Name = "UpdateAdminTrack")]
@@ -155,7 +156,7 @@ public sealed class CatalogManagementController : ControllerBase
 
         var refreshed = await CatalogQueries.PublishedTracks(db).FirstAsync(item => item.Id == track.Id, cancellationToken);
         await CatalogQueries.HydrateTracksAsync(db, [refreshed], cancellationToken);
-        return Results.Ok(CatalogController.ToDto(refreshed));
+        return Results.Ok(TrackDtoMapper.ToDto(refreshed));
     }
 
     [HttpPatch("albums/{albumId:guid}", Name = "UpdateAdminAlbum")]

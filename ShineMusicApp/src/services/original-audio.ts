@@ -1,7 +1,6 @@
 import { t } from '@/locale'
-import { getAccessToken } from './tokens'
-import { clientInfoHeaders } from './client-info'
-import { API_PREFIX, ApiError, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, refreshAccessToken, resolveUrl, trackApiRequest } from './http'
+import { API_PREFIX, ApiError, assertApiContextCurrent, captureApiContext, resolveUrl } from './http'
+import { withApiFetch } from './file-requests'
 import { isOriginalAudioContentType, originalAudioFileName, saveOriginalAudioBlob } from './original-audio-file'
 // #ifdef APP-PLUS
 import { downloadAndroidOriginalAudio } from './original-audio-android'
@@ -12,26 +11,7 @@ export async function downloadMyOriginalAudio(trackId: string, title: string): P
   // #ifdef H5
   if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
     const context = captureApiContext()
-    const controller = new AbortController()
-    const unregister = trackApiRequest(context, () => controller.abort())
-    try {
-      const target = resolveUrl(`${API_PREFIX}/me/library/${encodeURIComponent(trackId)}/original`)
-      const send = () => {
-        assertApiRequestOrigin(context, target)
-        const token = getAccessToken()
-        return fetch(target, {
-          headers: { ...clientInfoHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          signal: controller.signal,
-          redirect: 'error',
-        })
-      }
-      let response = await send()
-      assertApiContextCurrent(context)
-      if (response.status === 401 && await refreshAccessToken()) {
-        assertApiContextCurrent(context)
-        response = await send()
-        assertApiContextCurrent(context)
-      }
+    const { blob, name } = await withApiFetch(`${API_PREFIX}/me/library/${encodeURIComponent(trackId)}/original`, { redirect: 'error' }, async response => {
       if (response.status !== 200) {
         if (response.status === 404) throw new ApiError(404, 'original_unavailable', t('homePage.originalUnavailable'))
         if (response.status === 401) throw new ApiError(401, 'authentication_required', t('errors.authenticationRequired'))
@@ -45,14 +25,11 @@ export async function downloadMyOriginalAudio(trackId: string, title: string): P
       assertApiContextCurrent(context)
       if (!blob.size) throw new ApiError(200, 'invalid_original_response', t('homePage.originalDownloadFailed'))
       const name = originalAudioFileName(response.headers.get('Content-Disposition'), title, response.headers.get('Content-Type'))
-      saveOriginalAudioBlob(blob, name)
-      return
-    } catch (error) {
-      assertApiContextCurrent(context)
-      throw error
-    } finally {
-      unregister()
-    }
+      return { blob, name }
+    }, context)
+    assertApiContextCurrent(context)
+    saveOriginalAudioBlob(blob, name)
+    return
   }
   // #endif
   // #ifdef APP-PLUS

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AdminLoadError from '@/components/common/AdminLoadError.vue'
+import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -307,19 +309,19 @@ onBeforeUnmount(() => { disposed = true; ++listRequest; ++detailRequest; cancelP
       <el-tab-pane label="用户歌单" name="users">
         <el-alert class="privacy-note" type="info" :closable="false" title="用户歌单仅本人可见，管理员可在此查看和维护。" />
         <div class="panel">
-          <div class="list-toolbar">
+          <AdminFilterBar class="list-toolbar">
             <AdminSearchInput v-model="keyword" class="search-input" placeholder="搜索歌单名称、用户昵称、用户名或邮箱" clearable @keyup.enter="search" @clear="search" />
-            <el-button type="primary" :icon="Search" :loading="loading" @click="search">搜索</el-button>
-            <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
-            <span class="list-total">共 {{ total }} 个歌单</span>
-          </div>
+            <template #actions>
+              <el-button type="primary" :icon="Search" :loading="loading" @click="search">搜索</el-button>
+              <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+              <span class="list-total">共 {{ total }} 个歌单</span>
+            </template>
+          </AdminFilterBar>
           <div v-if="ownerFilter" class="owner-filter">
             <el-tag closable @close="clearOwner">当前用户：{{ rows[0] ? ownerName(rows[0]) : ownerFilter }}</el-tag>
             <el-button link type="primary" @click="clearOwner">查看所有用户</el-button>
           </div>
-          <el-alert v-if="listError" :title="listError" type="error" :closable="false" show-icon class="error-note">
-            <el-button link type="primary" @click="load">重新加载</el-button>
-          </el-alert>
+          <AdminLoadError v-if="listError" :message="listError" class="error-note" retry-text="重新加载" @retry="load" />
           <el-table v-loading="loading" class="desktop-playlist-table" :data="rows" row-key="id" :empty-text="listError ? '暂时无法加载歌单' : keyword || ownerFilter ? '没有符合条件的歌单' : '暂无用户歌单'">
             <el-table-column label="封面" width="72">
               <template #default="{ row }"><div class="cover"><AdminArtwork :src="row.artworkUrl" /></div></template>
@@ -364,7 +366,7 @@ onBeforeUnmount(() => { disposed = true; ++listRequest; ++detailRequest; cancelP
 
     <el-drawer v-model="drawerOpen" title="歌单详情" size="min(1050px, 96vw)" append-to-body destroy-on-close>
       <div v-loading="detailLoading" class="detail-body">
-        <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon><el-button link type="primary" @click="loadDetail()">重新加载</el-button></el-alert>
+        <AdminLoadError v-if="detailError" :message="detailError" retry-text="重新加载" @retry="loadDetail()" />
         <template v-if="detail">
           <div class="detail-heading">
             <div class="cover detail-cover"><AdminArtwork :src="detail.playlist.artworkUrl" /></div>
@@ -416,7 +418,7 @@ onBeforeUnmount(() => { disposed = true; ++listRequest; ++detailRequest; cancelP
 
 <style scoped>
 .privacy-note { margin-bottom: 16px; }
-.list-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 18px; }
+.list-toolbar { --filter-bar-margin: 0 0 18px; }
 .search-input { width: 370px; max-width: 100%; }
 .list-total { margin-left: auto; color: var(--adm-text-3); font-size: 13px; }
 .owner-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }

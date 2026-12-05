@@ -33,6 +33,15 @@ public class ArchitectureTests
         var offenders = OffendingControllers().ToList();
         Assert.DoesNotContain("ArtworkController", offenders);
         Assert.DoesNotContain("RecommendationStrategyAdminController", offenders);
+        Assert.DoesNotContain("UserCollectionController", offenders);
+        Assert.DoesNotContain("AdminPlaylistsController", offenders);
+        foreach (var controller in Controllers().Where(type => type.Name is "UserCollectionController" or "AdminPlaylistsController"))
+        {
+            Assert.DoesNotContain(controller.GetConstructors().SelectMany(constructor => constructor.GetParameters()),
+                parameter => parameter.ParameterType == typeof(ISqlSugarClient));
+            Assert.DoesNotContain(controller.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static),
+                field => field.FieldType == typeof(ISqlSugarClient));
+        }
 
         // 播放端点本身也已在 P1 收口：只有它不允许再直连数据库。
         var streamTrack = Controllers().Single(c => c.Name == "CatalogController")
@@ -44,14 +53,43 @@ public class ArchitectureTests
     [Fact]
     public void Controller_sqlsugar_usage_does_not_grow()
     {
-        // 基线 22 个「控制器类」（21 个文件，LyricController.cs 内含两个控制器）：
-        // P3 首批变薄了 ArtworkController / RecommendationStrategyAdminController。
-        // 每再瘦一个 Controller 就把这个数字减一，防止回退。
+        // 收藏与歌单完成下沉后继续收紧基线，防止后续回退。
         var count = OffendingControllers().Count();
-        Assert.True(count <= 22,
-            $"接口层不得新增 ISqlSugarClient 直连；当前 {count} 个，基线 22。");
+        Assert.True(count <= 21,
+            $"接口层不得新增 ISqlSugarClient 直连；当前 {count} 个，基线 21。");
         Assert.NotEmpty(Controllers());
     }
+
+    [Fact]
+    public void Collection_use_cases_have_no_http_or_sqlsugar_surface()
+    {
+        var types = new[]
+        {
+            typeof(ShineMusic.Service.Application.UserCollectionService),
+            typeof(ShineMusic.Service.Application.AdminPlaylistManagementService)
+        };
+        var forbidden = new[] { "Microsoft.AspNetCore", "SqlSugar" };
+        foreach (var type in types)
+        {
+            var referenced = type.GetMembers(BindingFlags.Public | BindingFlags.NonPublic |
+                    BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+                .SelectMany(MemberTypes).SelectMany(ExpandTypes);
+            Assert.DoesNotContain(referenced, dependency => forbidden.Any(prefix =>
+                dependency.Namespace?.StartsWith(prefix, StringComparison.Ordinal) == true));
+        }
+    }
+
+    [Fact]
+    public void Track_mapping_is_owned_by_the_shared_service_and_not_a_controller()
+    {
+        Assert.DoesNotContain(Controllers(), controller => controller
+            .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly)
+            .Any(method => method.ReturnType == typeof(ShineMusic.Model.Contracts.TrackDto)));
+        Assert.NotNull(typeof(ShineMusic.Service.TrackDtoMapper).GetMethod("ToDto"));
+    }
+
+    private static IEnumerable<Type> ExpandTypes(Type type) =>
+        new[] { type }.Concat(type.GetGenericArguments().SelectMany(ExpandTypes));
 
     [Fact]
     public void Domain_rules_have_no_infrastructure_dependency()

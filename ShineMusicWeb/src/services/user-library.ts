@@ -22,9 +22,8 @@ import type {
   ApiUserLibraryItem,
   ApiUserUploadResponse,
 } from '@/types/music'
-import { API_PREFIX, assertAuthenticatedRequestAllowed, assertSessionRevisionCurrent, captureSessionRevision, http, isSessionRevisionCurrent, resolveUrl } from './http'
-import { getAccessToken } from './tokens'
-import { t } from '@/locale'
+import { API_PREFIX, assertAuthenticatedRequestAllowed, assertSessionRevisionCurrent, captureSessionRevision, http, isSessionRevisionCurrent } from './http'
+import { uploadMultipart } from './files'
 
 // ---- 我的曲库状态（module 级单例，全局共享） ----
 // 已引用曲目列表（后端 UserLibraryItemDto 原样，页面侧按需映射）
@@ -48,7 +47,7 @@ export async function precheckUploads(files: ApiPrecheckRequest['files']): Promi
 /**
  * 上传本地音频（可携带同名旁挂 .lrc 歌词）。
  *
- * 使用 uni.uploadFile 走 multipart/form-data；鉴权头由模块注入。
+ * 使用统一 multipart 请求层；鉴权和刷新由请求层处理。
  * 文件对象沿用 uni.chooseFile 的 tempFile：{ path, name, size, type }，
  * .lrc 旁挂歌词应与音频同名（文件主干一致），后端按主干配对。
  *
@@ -56,40 +55,10 @@ export async function precheckUploads(files: ApiPrecheckRequest['files']): Promi
  * @returns 上传响应（Referenced / Queued / Rejected）
  * @throws 网络或后端错误（非 2xx 时抛出，消息取自后端 error.message）
  */
-export function uploadFiles(
-  files: Array<{ path: string; name: string }>,
-): Promise<ApiUserUploadResponse> {
-  const revision = captureSessionRevision()
-  return new Promise((resolve, reject) => {
-    assertAuthenticatedRequestAllowed()
-    const token = getAccessToken()
-    const header: Record<string, string> = {}
-    if (token) header.Authorization = `Bearer ${token}`
-    uni.uploadFile({
-      url: resolveUrl(`${API_PREFIX}/me/uploads`),
-      name: 'files',
-      files: files.map((file) => ({ name: file.name, uri: file.path })),
-      header,
-      success: (res) => {
-        try {
-          assertSessionRevisionCurrent(revision)
-          const body = typeof res.data === 'string' ? JSON.parse(res.data) : res.data
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            const detail = (body as { error?: { message?: string } })?.error
-            reject(new Error(detail?.message || t('catalogErrors.uploadFailedWithStatus', { status: res.statusCode })))
-            return
-          }
-          resolve(body as ApiUserUploadResponse)
-        } catch (error) {
-          reject(new Error(error instanceof Error ? error.message : t('catalogErrors.uploadResponseParseFailed')))
-        }
-      },
-      fail: (err) => {
-        try { assertSessionRevisionCurrent(revision) } catch (error) { reject(error); return }
-        reject(new Error(err.errMsg || t('catalogErrors.uploadFailed')))
-      },
-    })
-  })
+export function uploadFiles(files: Array<{ path: string; name: string }>): Promise<ApiUserUploadResponse> {
+  return uploadMultipart(`${API_PREFIX}/me/uploads`, files.map(file => ({
+    field: 'files', source: file.path, filename: file.name,
+  })))
 }
 
 /**

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShineMusic.Model.Contracts;
@@ -44,6 +45,7 @@ public sealed class AdminLogsController : ControllerBase
                 (e.PublicIpv4 != null && e.PublicIpv4.Contains(kw)) ||
                 (e.DirectIp != null && e.DirectIp.Contains(kw)) ||
                 (e.LocalIpv4 != null && e.LocalIpv4.Contains(kw)) ||
+                (e.LocalIpv4sJson != null && e.LocalIpv4sJson.Contains(kw)) ||
                 (e.DeviceInfo != null && e.DeviceInfo.Contains(kw)) ||
                 (e.ClientType != null && e.ClientType.Contains(platformKeyword)) ||
                 (e.ClientPlatform != null && e.ClientPlatform.Contains(platformKeyword)));
@@ -60,7 +62,8 @@ public sealed class AdminLogsController : ControllerBase
             .Select(e => new LoginAuditItem(e.Id, e.Login, e.UserId, e.Result, e.Reason,
                 e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4,
                 e.DirectIp, e.DirectIpStatus, e.DirectIpCheckedAtUtc, e.DirectIpReason,
-                e.LocalIpv4Status, e.LocalIpv4CheckedAtUtc, e.LocalIpv4Reason, e.LocalIpv4Source))
+                e.LocalIpv4Status, e.LocalIpv4CheckedAtUtc, e.LocalIpv4Reason, e.LocalIpv4Source)
+                { LocalIpv4s = ReadLocalIpv4s(e.LocalIpv4sJson, e.LocalIpv4) })
             .ToList();
         return Results.Ok(new PageResult<LoginAuditItem>(items, page, pageSize, total));
     }
@@ -95,6 +98,7 @@ public sealed class AdminLogsController : ControllerBase
                 (e.PublicIpv4 != null && e.PublicIpv4.Contains(kw)) ||
                 (e.DirectIp != null && e.DirectIp.Contains(kw)) ||
                 (e.LocalIpv4 != null && e.LocalIpv4.Contains(kw)) ||
+                (e.LocalIpv4sJson != null && e.LocalIpv4sJson.Contains(kw)) ||
                 (e.DeviceInfo != null && e.DeviceInfo.Contains(kw)) ||
                 (e.ClientType != null && e.ClientType.Contains(platformKeyword)) ||
                 (e.ClientPlatform != null && e.ClientPlatform.Contains(platformKeyword)));
@@ -139,9 +143,20 @@ public sealed class AdminLogsController : ControllerBase
                 e.Action, e.ResourceType, e.ResourceId, resourceNames.GetValueOrDefault(ResourceKey(e)),
                 e.DetailsJson, e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4,
                 e.DirectIp, e.DirectIpStatus, e.DirectIpCheckedAtUtc, e.DirectIpReason,
-                e.LocalIpv4Status, e.LocalIpv4CheckedAtUtc, e.LocalIpv4Reason, e.LocalIpv4Source))
+                e.LocalIpv4Status, e.LocalIpv4CheckedAtUtc, e.LocalIpv4Reason, e.LocalIpv4Source)
+                { LocalIpv4s = ReadLocalIpv4s(e.LocalIpv4sJson, e.LocalIpv4) })
             .ToList();
         return Results.Ok(new PageResult<OperationAuditItem>(items, page, pageSize, total));
+    }
+
+    private static string[] ReadLocalIpv4s(string? json, string? single)
+    {
+        if (json is not null)
+        {
+            try { return JsonSerializer.Deserialize<string[]>(json) ?? (single is null ? [] : [single]); }
+            catch (JsonException) { /* 兼容异常历史快照。 */ }
+        }
+        return single is null ? [] : [single];
     }
 
     /// <summary>资源键：资源类型 + Id，用于把审计行与批量子查询结果对应起来。</summary>

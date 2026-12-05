@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AdminLoadError from '@/components/common/AdminLoadError.vue'
+import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 /**
  * 精选歌单：创建/编辑人工编排的精选内容，上传封面，按顺序编排曲目。
  */
@@ -401,16 +403,18 @@ onBeforeUnmount(() => {
     </AdminPageHeader>
 
     <div class="panel">
-      <div class="collection-filters">
+      <AdminFilterBar class="collection-filters">
         <AdminSearchInput v-model="collectionKeyword" placeholder="搜索歌单名称" clearable @keyup.enter="search" @clear="search" />
         <el-select v-model="publication" aria-label="发布状态筛选" @change="search">
           <el-option label="全部状态" value="all" />
           <el-option label="已公开" value="public" />
           <el-option label="草稿" value="draft" />
         </el-select>
-        <el-button type="primary" plain @click="search">搜索</el-button>
-      </div>
-      <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon />
+        <template #actions>
+          <el-button type="primary" plain @click="search">搜索</el-button>
+        </template>
+      </AdminFilterBar>
+      <AdminLoadError v-if="loadError" :message="loadError" />
       <el-table v-loading="loading" class="collection-table" :data="items" row-key="id" empty-text="暂无匹配的歌单">
         <el-table-column label="封面" width="76">
           <template #default="{ row }">
@@ -470,7 +474,7 @@ onBeforeUnmount(() => {
 
     <el-drawer v-model="viewerOpen" title="精选歌单详情" size="min(1050px, 96vw)" append-to-body destroy-on-close>
       <div v-loading="viewerLoading" class="collection-detail">
-        <el-alert v-if="viewerError" :title="viewerError" type="error" :closable="false" show-icon><el-button link type="primary" @click="loadViewer()">重新加载</el-button></el-alert>
+        <AdminLoadError v-if="viewerError" :message="viewerError" retry-text="重新加载" @retry="loadViewer()" />
         <template v-if="viewerDetail">
           <div class="collection-detail-heading">
             <div class="cover cover-lg"><AdminArtwork :src="viewerDetail.artworkUrl" /></div>
@@ -611,7 +615,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .embedded-collections { min-width: 0; }
 .embedded-heading :deep(h2) { display: none; }
-.collection-filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+.collection-filters { --filter-bar-gap: 12px; --filter-bar-margin: 0 0 16px; --filter-bar-align: normal; }
 .collection-filters .el-input { width: 260px; }
 .collection-filters .el-select { width: 150px; }
 .collection-cards { display: none; }

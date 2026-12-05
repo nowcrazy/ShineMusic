@@ -1,5 +1,5 @@
 import { cachedPublicIpv4 } from './client-public-ip'
-import { cachedLocalIpv4, cachedLocalIpProbe } from './client-local-ip'
+import { cachedLocalIpv4, cachedLocalIpv4s, cachedLocalIpProbe } from './client-local-ip'
 import { cachedDirectIpProbe } from './client-direct-ip'
 
 /** 请求描述只用于日志；平台与入口分开，手机浏览器也属于 Web。 */
@@ -9,6 +9,8 @@ export function clientInfoHeaders(): Record<string, string> {
   if (ipv4) headers['X-Client-Public-IPv4'] = ipv4
   const localIpv4 = cachedLocalIpv4()
   if (localIpv4) headers['X-Client-Local-IPv4'] = localIpv4
+  const localAddresses = cachedLocalIpv4s()
+  if (localAddresses.length) headers['X-Client-Local-IPv4s'] = localAddresses.join(',')
   const direct = cachedDirectIpProbe()
   headers['X-Client-Direct-IP-Status'] = direct.status
   if (direct.address) headers['X-Client-Direct-IP'] = direct.address

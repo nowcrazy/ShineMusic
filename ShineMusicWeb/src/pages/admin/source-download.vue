@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import AdminPagination from '@/components/common/AdminPagination.vue'
 import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
@@ -306,7 +307,7 @@ onMounted(loadTasks)
 
     <div class="panel">
       <div class="panel-title">搜索音源</div>
-      <div class="filter-bar">
+      <AdminFilterBar class="filter-bar">
         <el-select v-model="searchForm.mode" style="width: 110px">
           <el-option
             v-for="option in searchModeOptions"
@@ -351,7 +352,7 @@ onMounted(loadTasks)
         >
           下载选中（{{ selected.length }}）
         </el-button>
-      </div>
+      </AdminFilterBar>
 
       <el-alert
         v-if="providerErrors.length"

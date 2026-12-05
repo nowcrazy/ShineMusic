@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
+import PageState from '@/components/PageState.vue'
 /**
  * 歌单添加曲目页：搜索曲库并把选中曲目加入指定歌单；点击结果行可试听。
  * 进入参数（onLoad query）：id —— 目标歌单 ID。
@@ -89,9 +91,9 @@ async function handleAdd(track: Track) {
     </view>
 
     <!-- 状态提示：搜索中 / 无结果 / 未输入 -->
-    <view v-if="pending" class="state-text">{{ t('playlistPage.searching') }}</view>
-    <view v-else-if="searched && !results.length" class="state-text">{{ t('playlistPage.noMatch') }}</view>
-    <view v-else-if="!searched" class="state-text">{{ t('playlistPage.searchHint') }}</view>
+    <PageState v-if="pending" class="state-text" :text="t('playlistPage.searching')" />
+    <PageState v-else-if="searched && !results.length" class="state-text" :text="t('playlistPage.noMatch')" />
+    <PageState v-else-if="!searched" class="state-text" :text="t('playlistPage.searchHint')" />
 
     <!-- 搜索结果行：点击封面/信息试听，右侧圆形按钮加入歌单（@tap.stop 不触发试听） -->
     <view v-for="track in results" :key="track.id" class="pick-row">
@@ -110,7 +112,7 @@ async function handleAdd(track: Track) {
         <Plus v-else :size="17" />
       </view>
     </view>
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer safe-area />
   </view>
   <PlayerBar />
 </template>
@@ -121,7 +123,6 @@ async function handleAdd(track: Track) {
 .search-box { display: flex; align-items: center; gap: 18rpx; height: 90rpx; padding: 0 25rpx; border: 1rpx solid var(--sm-border); border-radius: 23rpx; background: var(--sm-surface); color: var(--sm-text-2); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
 .search-box input { flex: 1; min-width: 0; height: 100%; color: var(--sm-text); font-size: 23rpx; }
 .search-box input::placeholder { color: var(--sm-text-3); }
-.state-text { padding: 80rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
 .pick-row { display: flex; align-items: center; min-height: 136rpx; gap: 16rpx; padding: 24rpx; margin-top: 16rpx; border: 1px solid var(--sm-border); border-radius: var(--sm-radius-card); background: var(--sm-surface); }
 .pick-cover { flex: none; width: 76rpx; height: 76rpx; border-radius: 14rpx; background: var(--sm-surface-3); }
 .pick-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 7rpx; }
@@ -135,6 +136,5 @@ async function handleAdd(track: Track) {
 .pick-title { font-size: 26rpx; }
 .pick-artist { font-size: 24rpx; }
 .pick-add { min-width: 40px; min-height: 40px; }
-.page-bottom-spacer { height: calc(180rpx + env(safe-area-inset-bottom)); }
 @media (max-width: 380px) { .pick-duration { display: none; } }
 </style>

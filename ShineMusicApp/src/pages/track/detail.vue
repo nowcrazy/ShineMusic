@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
 /**
  * 单曲详情页：紧凑曲目信息、专辑入口与评论区（CommentSection）。
  * 路由：/pages/track/detail?id={trackId}
@@ -80,7 +81,7 @@ onLoad((query) => {
       <CommentSection :track-id="track.id" />
     </template>
 
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer />
   </view>
   <PlayerBar />
 </template>
@@ -100,5 +101,4 @@ onLoad((query) => {
 .album-link::after { border: 0; }
 .detail-play { display: flex; align-self: flex-start; align-items: center; gap: 10rpx; margin: 8rpx 0 0; padding: 8rpx 24rpx; border-radius: var(--sm-radius-pill); background: var(--sm-accent); color: var(--sm-accent-ink); font-size: 24rpx; }
 @media (min-width: 960px) { .detail-cover { width: 112px; height: 112px; } }
-.page-bottom-spacer { height: 180rpx; }
 </style>

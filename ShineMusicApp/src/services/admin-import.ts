@@ -14,9 +14,9 @@
 import type { ApiPageResult } from '@/types/music'
 import type { ApiImportPublicationRetry, ApiImportScoreBreakdown, ApiVerifyImportScore } from '@/types/api.generated'
 import { t } from '@/locale'
+import { API_PREFIX, assertApiRequestOrigin, captureApiContext, http, resolveUrl } from './http'
 import { getAccessToken } from './tokens'
-import { clientInfoHeaders } from './client-info'
-import { API_PREFIX, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, http, resolveUrl, trackApiRequest } from './http'
+import { uploadApiFile, uploadApiForm } from './file-requests'
 
 /** 导入源文件信息 */
 export interface ImportSourceFile {
@@ -185,29 +185,7 @@ export async function uploadImportFilesBatch(files: File[], songRequestId?: stri
   for (const file of files) form.append('files', file, file.name)
   if (songRequestId) form.append('songRequestId', songRequestId)
 
-  // 不手动设置 Content-Type，交由浏览器生成带 boundary 的 multipart 头。
-  const context = captureApiContext()
-  const target = resolveUrl(`${API_PREFIX}/admin/library/imports`)
-  assertApiRequestOrigin(context, target)
-  const controller = new AbortController()
-  const unregister = trackApiRequest(context, () => controller.abort())
-  try {
-    const response = await fetch(target, {
-      method: 'POST',
-      headers: buildAuthHeader(),
-      body: form,
-      signal: controller.signal,
-    })
-    assertApiContextCurrent(context)
-    const body = await response.json().catch(() => null)
-    assertApiContextCurrent(context)
-    if (!response.ok) {
-      throw new Error(body?.error?.message ?? t('services.uploadFailedWithStatus', { status: response.status }))
-    }
-    return body as LibraryImportBatch
-  } finally {
-    unregister()
-  }
+  return uploadApiForm<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports`, form)
 }
 
 /**
@@ -383,13 +361,7 @@ export async function bulkReviewImportItems(payload: BulkReviewPayload): Promise
   )
 }
 
-/** 构造鉴权头（供 uni.uploadFile 使用） */
-function buildAuthHeader(): Record<string, string> {
-  const token = getAccessToken()
-  return { ...clientInfoHeaders(), ...(token ? { Authorization: `Bearer ${token}` } : {}) }
-}
-
-/** Same-origin authenticated multipart upload, aborted on server/account change. */
+/** Business-specific fields and messages; transport owns auth and cancellation. */
 function uploadJson<T>(
   path: string,
   filePath: string,
@@ -397,46 +369,5 @@ function uploadJson<T>(
   formData?: Record<string, string>,
   networkMessage = t('services.uploadFailed'),
 ): Promise<T> {
-  const context = captureApiContext()
-  const target = resolveUrl(path)
-  assertApiRequestOrigin(context, target)
-  return new Promise((resolve, reject) => {
-    let settled = false
-    let task: ReturnType<typeof uni.uploadFile> | undefined
-    let unregister: () => void = () => undefined
-    const finish = (fn: (value: any) => void, value: any) => {
-      if (settled) return
-      settled = true
-      unregister()
-      try { assertApiContextCurrent(context) } catch { reject(new Error(t('services.apiContextChanged'))); return }
-      fn(value)
-    }
-    task = uni.uploadFile({
-      url: target,
-      filePath,
-      name,
-      header: buildAuthHeader(),
-      formData,
-      success: (res) => {
-        try {
-          const body = JSON.parse(res.data)
-          assertApiContextCurrent(context)
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            finish(resolve, body as T)
-          } else {
-            const detail = body?.error ?? {}
-            finish(reject, new Error(detail.message || t('services.uploadFailedWithStatus', { status: res.statusCode })))
-          }
-        } catch (error) {
-          finish(reject, error instanceof Error ? error : new Error(t('services.uploadResponseParseFailed')))
-        }
-      },
-      fail: (err) => finish(reject, new Error(err.errMsg || networkMessage)),
-    })
-    unregister = trackApiRequest(context, () => {
-      task?.abort?.()
-      finish(reject, new Error(t('services.apiContextChanged')))
-    })
-    if (settled) unregister()
-  })
+  return uploadApiFile<T>(path, { filePath, name, formData, networkMessage })
 }

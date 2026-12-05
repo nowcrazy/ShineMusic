@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShineMusic.Model.Entities;
@@ -49,7 +50,7 @@ public sealed class ChartsController(ISqlSugarClient db) : ControllerBase
         {
             id, title, description,
             tracks = rows.Where(row => map.ContainsKey(row.TrackId))
-                .Select(row => CatalogController.ToDto(map[row.TrackId])).ToArray()
+                .Select(row => TrackDtoMapper.ToDto(map[row.TrackId])).ToArray()
         };
         const string rules = "仅含已发布且有记录的曲目，最多20首；次数相同按曲目ID升序，无记录时为空榜。";
         return Results.Ok(new

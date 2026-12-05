@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 // 职责：用户上传本地音频（扫码导入）与“我的曲库”管理。
 // 上传与管理员导入共用隔离暂存（ImportStagingService）与后台处理队列；
 // 仅本人已验证私人原件可按哈希复用；公开或其他用户的曲目不阻止本人的私人上传。

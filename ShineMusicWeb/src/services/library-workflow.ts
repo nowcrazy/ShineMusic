@@ -1,5 +1,5 @@
 import type { ApiLibraryWorkflowPage, ApiLibraryWorkflowReview, ApiLibraryWorkflowSettings } from '@/types/api.generated'
-import { API_PREFIX, ApiError, assertSessionRevisionCurrent, captureSessionRevision, fetchWithSession, http, resolveUrl } from './http'
+import { API_PREFIX, downloadBlob, http } from './http'
 
 function pageQuery(status: string | undefined, page: number, pageSize: number) {
   const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
@@ -27,14 +27,5 @@ export function resolveAdminLibraryCandidate(id: string, decision: 'approve' | '
 
 /** <audio> cannot set Authorization, so fetch and return an object URL instead of putting a token in the URL. */
 export async function fetchAdminLibraryCandidateAudio(id: string): Promise<Blob> {
-  const revision = captureSessionRevision()
-  const url = resolveUrl(`${API_PREFIX}/admin/library-candidates/${encodeURIComponent(id)}/stream?format=aac`)
-  const response = await fetchWithSession(url, {}, revision)
-  if (!response.ok) {
-    const body = await response.json().catch(() => null)
-    throw new ApiError(response.status, body?.error?.code || 'internal_error', body?.error?.message ?? `试听加载失败（HTTP ${response.status}）`, body?.error?.traceId)
-  }
-  const blob = await response.blob()
-  assertSessionRevisionCurrent(revision)
-  return blob
+  return downloadBlob(`${API_PREFIX}/admin/library-candidates/${encodeURIComponent(id)}/stream?format=aac`)
 }

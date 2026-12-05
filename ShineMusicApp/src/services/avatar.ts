@@ -4,9 +4,8 @@
  */
 import { computed, ref, watch } from 'vue'
 import { currentUser, isAuthenticated } from './session-state'
-import { getAccessToken } from './tokens'
-import { clientInfoHeaders } from './client-info'
-import { ApiContextChangedError, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, isApiContextCurrent, refreshAccessToken, resolveUrl, subscribeApiContextChange, trackApiRequest, type ApiRequestContext } from './http'
+import { assertApiContextCurrent, captureApiContext, isApiContextCurrent, subscribeApiContextChange, type ApiRequestContext } from './http'
+import { downloadApiFile, withApiFetch } from './file-requests'
 
 const source = ref('')
 export const currentAvatarSource = computed(() => source.value)
@@ -34,85 +33,16 @@ function clearAvatar() {
 }
 
 async function downloadAvatar(context: ApiRequestContext, avatarUrl: string): Promise<string> {
-  const target = resolveUrl(avatarUrl)
-  assertApiRequestOrigin(context, target)
-  const headers = () => {
-    assertApiRequestOrigin(context, target)
-    const header: Record<string, string> = clientInfoHeaders()
-    const token = getAccessToken()
-    if (token) header.Authorization = `Bearer ${token}`
-    return header
-  }
   // #ifdef H5
-  const controller = new AbortController()
-  const unregister = trackApiRequest(context, () => controller.abort())
-  try {
-    const send = () => fetch(target, { headers: headers(), signal: controller.signal })
-    let response = await send()
-    assertApiContextCurrent(context)
-    if (response.status === 401 && await refreshAccessToken()) {
-      assertApiContextCurrent(context)
-      response = await send()
-    }
+  const blob = await withApiFetch(avatarUrl, {}, async response => {
     if (!response.ok) throw new Error(`Avatar download failed (${response.status})`)
-    const blob = await response.blob()
-    assertApiContextCurrent(context)
-    return URL.createObjectURL(blob)
-  } finally {
-    unregister()
-  }
+    return response.blob()
+  }, context)
+  assertApiContextCurrent(context)
+  return URL.createObjectURL(blob)
   // #endif
   // #ifndef H5
-  const sendOnce = () => new Promise<UniApp.DownloadSuccessData>((resolve, reject) => {
-    let settled = false
-    let unregister = () => {}
-    const finish = (result?: UniApp.DownloadSuccessData, error?: unknown) => {
-      if (settled) {
-        if (result?.tempFilePath) releaseSource(result.tempFilePath)
-        return
-      }
-      settled = true
-      unregister()
-      if (!isApiContextCurrent(context)) {
-        if (result?.tempFilePath) releaseSource(result.tempFilePath)
-        reject(new ApiContextChangedError())
-      } else if (error) reject(error)
-      else resolve(result!)
-    }
-    const task = uni.downloadFile({
-      url: target,
-      header: headers(),
-      success: result => finish(result),
-      fail: error => finish(undefined, error),
-    })
-    unregister = trackApiRequest(context, () => {
-      task.abort()
-      finish(undefined, new ApiContextChangedError())
-    })
-    if (settled) unregister()
-  })
-  let result = await sendOnce()
-  let temporaryPath = result.tempFilePath
-  try {
-    if (result.statusCode === 401) {
-      releaseSource(temporaryPath)
-      temporaryPath = ''
-      if (await refreshAccessToken()) {
-        assertApiContextCurrent(context)
-        result = await sendOnce()
-        temporaryPath = result.tempFilePath
-      }
-    }
-    assertApiContextCurrent(context)
-    if (result.statusCode !== 200 || !temporaryPath) {
-      throw new Error(`Avatar download failed (${result.statusCode})`)
-    }
-    return temporaryPath
-  } catch (error) {
-    // 成功回调已解除取消监听；若 await 恢复前切换账号，这里仍需释放刚下载的文件。
-    releaseSource(temporaryPath)
-    throw error
-  }
+  return downloadApiFile(avatarUrl, context)
   // #endif
 }
 

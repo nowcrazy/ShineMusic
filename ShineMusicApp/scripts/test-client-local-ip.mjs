@@ -124,6 +124,8 @@ test('host-only browser gathering merges requests, ignores mDNS/IPv6/reflexive c
     assert.equal(peer.closed, 0)
   }
   peer.onicecandidate({ candidate: candidate(lan) })
+  assert.equal(peer.closed, 0, 'a valid candidate does not end gathering')
+  peer.onicecandidate({ candidate: null })
   assert.equal(await first, lan)
   assert.equal(peer.closed, 1)
   assert.equal(peer.onicecandidate, null)
@@ -163,6 +165,7 @@ test('browser errors and the 500ms timeout clean up peers, including hidden host
   h.advance(5000)
   const retry = local.detectLocalIpv4()
   h.peers[1].onicecandidate({ candidate: candidate(lan) })
+  h.peers[1].onicecandidate({ candidate: null })
   assert.equal(await retry, lan)
 })
 
@@ -171,15 +174,18 @@ test('network changes close old probes and discard old cache', async () => {
   const local = h.load('./client-local-ip')
   const old = local.detectLocalIpv4()
   const oldCallback = h.peers[0].onicecandidate
+  h.peers[0].onicecandidate({ candidate: candidate('172.25.112.1') })
   h.networkChange()
   assert.equal(await old, null)
   assert.equal(h.peers[0].closed, 1)
   const current = local.detectLocalIpv4()
   oldCallback({ candidate: candidate('192.168.99.1') })
   h.peers[1].onicecandidate({ candidate: candidate(lan) })
+  h.peers[1].onicecandidate({ candidate: null })
   assert.equal(await current, lan)
   h.networkChange()
   assert.equal(local.cachedLocalIpv4(), null)
+  assert.deepEqual(Array.from(local.cachedLocalIpv4s()), [])
 })
 
 test('Android uses only up physical Wi-Fi/ethernet RFC1918 interfaces', async () => {
@@ -194,6 +200,7 @@ test('Android uses only up physical Wi-Fi/ethernet RFC1918 interfaces', async ()
   assert.equal(h.peers.length, 0)
   assert.equal(h.requests.length, 0)
   assert.equal(h.load('./client-info').clientInfoHeaders()['X-Client-Local-IPv4'], lan)
+  assert.equal(h.load('./client-info').clientInfoHeaders()['X-Client-Local-IPv4s'], lan)
 })
 
 test('iOS and Android bridge failures leave LAN unknown', async () => {
@@ -210,11 +217,15 @@ test('write probes run in parallel and carry separate public and LAN headers', a
   const write = http.http.post('/api/v1/auth/login', {}, false)
   assert.equal(h.requests.length, 1, 'public probe is in flight')
   assert.equal(h.peers.length, 1, 'LAN probe starts without waiting for the public probe')
-  h.peers[0].onicecandidate({ candidate: candidate(lan) })
+  h.peers[0].onicecandidate({ candidate: candidate('172.25.112.1') })
+  h.peers[0].onicecandidate({ candidate: candidate('192.168.3.27') })
+  h.peers[0].onicecandidate({ candidate: candidate('172.25.112.1') })
+  h.peers[0].onicecandidate({ candidate: null })
   h.requests[0].success({ statusCode: 200, data: ipv4 })
   await flush()
   assert.equal(h.requests[1].header['X-Client-Public-IPv4'], ipv4)
-  assert.equal(h.requests[1].header['X-Client-Local-IPv4'], lan)
+  assert.equal(h.requests[1].header['X-Client-Local-IPv4'], '172.25.112.1')
+  assert.equal(h.requests[1].header['X-Client-Local-IPv4s'], '172.25.112.1,192.168.3.27')
   h.requests[1].success({ statusCode: 200, data: { ok: true } })
   assert.equal((await write).ok, true)
 })
@@ -225,6 +236,7 @@ test('unavailable local addresses never block login or add an invented LAN heade
   h.requests[0].fail({ errMsg: 'offline' })
   await flush()
   assert.equal(h.requests[1].header['X-Client-Local-IPv4'], undefined)
+  assert.equal(h.requests[1].header['X-Client-Local-IPv4s'], undefined)
   h.requests[1].success({ statusCode: 200, data: { ok: true } })
   assert.equal((await write).ok, true)
 })
@@ -288,6 +300,7 @@ test('LAN sample timestamps survive cache reuse and stale metadata never crosses
   const pending = local.detectLocalIpv4()
   h.advance(20)
   h.peers[0].onicecandidate({ candidate: candidate(lan) })
+  h.peers[0].onicecandidate({ candidate: null })
   await pending
   const sampled = local.cachedLocalIpProbe()
   assert.equal(sampled.status, 'success')
@@ -298,12 +311,14 @@ test('LAN sample timestamps survive cache reuse and stale metadata never crosses
   assert.equal(local.cachedLocalIpProbe().checkedAt, sampled.checkedAt)
   h.advance(1)
   assert.equal(local.cachedLocalIpProbe().status, 'not_detected')
+  assert.deepEqual(Array.from(local.cachedLocalIpv4s()), [])
   assert.equal(local.cachedLocalIpProbe().checkedAt, null)
   const stale = local.detectLocalIpv4()
   h.peers[1].onicecandidate({ candidate: candidate(lan) })
   h.networkChange()
   assert.equal(await stale, null)
   assert.equal(local.cachedLocalIpv4(), null)
+  assert.deepEqual(Array.from(local.cachedLocalIpv4s()), [])
   assert.equal(local.cachedLocalIpProbe().checkedAt, null)
 })
 
@@ -333,7 +348,10 @@ test('H5 and native writes reuse one public IPv4 sample and keep independent LAN
     const h = harness({ h5, interfaces: [network('wlan0', [lan])] })
     const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
     assert.equal(h.requests.length, 1)
-    if (h5) h.peers[0].onicecandidate({ candidate: candidate(lan) })
+    if (h5) {
+      h.peers[0].onicecandidate({ candidate: candidate(lan) })
+      h.peers[0].onicecandidate({ candidate: null })
+    }
     h.requests[0].success({ statusCode: 200, data: ipv4 })
     await flush()
     const apiRequest = h.requests[1]
@@ -344,6 +362,7 @@ test('H5 and native writes reuse one public IPv4 sample and keep independent LAN
     assert.equal(apiRequest.header['X-Client-Direct-IP-Checked-At'], new Date(1000).toISOString())
     assert.equal(apiRequest.header['X-Client-Direct-IP-Reason'], undefined)
     assert.equal(apiRequest.header['X-Client-Local-IPv4'], lan)
+    assert.equal(apiRequest.header['X-Client-Local-IPv4s'], lan)
     assert.equal(apiRequest.header['X-Client-Local-IP-Status'], 'success')
     assert.equal(apiRequest.header['X-Client-Local-IP-Source'], h5 ? 'webrtc' : 'android_interface')
     assert.equal(apiRequest.header['X-Client-Local-IP-Checked-At'], new Date(1000).toISOString())
@@ -368,6 +387,7 @@ test('headers expose bounded failure metadata without a fabricated address', asy
   assert.equal(headers()['X-Client-Local-IP-Status'], 'unsupported')
   assert.equal(headers()['X-Client-Local-IP-Reason'], 'api_unavailable')
   assert.equal(headers()['X-Client-Local-IPv4'], undefined)
+  assert.equal(headers()['X-Client-Local-IPv4s'], undefined)
 
   const failedProbe = harness()
   const direct = failedProbe.load('./client-direct-ip')
@@ -378,4 +398,75 @@ test('headers expose bounded failure metadata without a fabricated address', asy
   assert.equal(failed['X-Client-Direct-IP-Status'], 'failed')
   assert.equal(failed['X-Client-Direct-IP-Reason'], 'network_error')
   assert.equal(failed['X-Client-Direct-IP'], undefined)
+})
+
+for (const finish of ['null candidate', 'gathering complete']) {
+  test(`collects ordered unique LAN addresses until ${finish} and returns cache copies`, async () => {
+    const h = harness()
+    const local = h.load('./client-local-ip')
+    const result = local.detectLocalIpv4()
+    let settled = false
+    result.then(() => { settled = true })
+    const peer = h.peers[0]
+    peer.onicecandidate({ candidate: candidate('172.25.112.1') })
+    await flush()
+    assert.equal(settled, false)
+    assert.equal(peer.closed, 0)
+    peer.onicecandidate({ candidate: candidate('192.168.3.27') })
+    peer.onicecandidate({ candidate: candidate('172.25.112.1') })
+    await flush()
+    assert.equal(settled, false)
+    if (finish === 'null candidate') peer.onicecandidate({ candidate: null })
+    else { peer.iceGatheringState = 'complete'; peer.onicegatheringstatechange() }
+    assert.equal(await result, '172.25.112.1')
+    const addresses = local.cachedLocalIpv4s()
+    assert.deepEqual(Array.from(addresses), ['172.25.112.1', '192.168.3.27'])
+    addresses[0] = '10.0.0.99'
+    addresses.push('10.0.0.100')
+    assert.deepEqual(Array.from(local.cachedLocalIpv4s()), ['172.25.112.1', '192.168.3.27'])
+    assert.equal(local.cachedLocalIpv4(), '172.25.112.1')
+    assert.deepEqual(Object.keys(local.cachedLocalIpProbe()).sort(), ['checkedAt', 'reason', 'source', 'status'])
+    h.networkChange()
+    assert.deepEqual(Array.from(local.cachedLocalIpv4s()), [])
+    assert.equal(local.cachedLocalIpv4(), null)
+    assert.equal(local.cachedLocalIpProbe().status, 'not_detected')
+  })
+}
+
+test('caps unique LAN addresses at 16 without ending gathering early', async () => {
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const result = local.detectLocalIpv4()
+  const expected = Array.from({ length: 16 }, (_, index) => `10.0.0.${index + 1}`)
+  for (let index = 1; index <= 20; index++) {
+    h.peers[0].onicecandidate({ candidate: candidate(`10.0.0.${index}`) })
+    h.peers[0].onicecandidate({ candidate: candidate(`10.0.0.${index}`) })
+  }
+  await flush()
+  assert.equal(h.peers[0].closed, 0)
+  h.peers[0].onicecandidate({ candidate: null })
+  assert.equal(await result, expected[0])
+  assert.deepEqual(Array.from(local.cachedLocalIpv4s()), expected)
+})
+
+test('the 500ms deadline preserves collected addresses as a successful probe', async () => {
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const result = local.detectLocalIpv4()
+  const lateCandidate = h.peers[0].onicecandidate
+  h.peers[0].onicecandidate({ candidate: candidate('172.25.112.1') })
+  h.advance(499)
+  assert.equal(h.peers[0].closed, 0)
+  h.peers[0].onicecandidate({ candidate: candidate('192.168.3.27') })
+  h.advance(1)
+  assert.equal(await result, '172.25.112.1')
+  assert.deepEqual(Array.from(local.cachedLocalIpv4s()), ['172.25.112.1', '192.168.3.27'])
+  assert.equal(local.cachedLocalIpProbe().status, 'success')
+  assert.equal(local.cachedLocalIpProbe().reason, null)
+  assert.equal(h.peers[0].closed, 1)
+  assert.equal(h.timers.size, 0)
+  lateCandidate({ candidate: candidate('10.0.0.9') })
+  assert.deepEqual(Array.from(local.cachedLocalIpv4s()), ['172.25.112.1', '192.168.3.27'])
+  assert.equal(await local.detectLocalIpv4(), '172.25.112.1')
+  assert.equal(h.peers.length, 1)
 })

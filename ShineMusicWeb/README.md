@@ -28,7 +28,7 @@ yarn dev
 
 生产构建把 `server.origin`（含上述旧字段兼容回退）注入 `__SM_API_BASE__`；没有服务器配置时为空，API 请求使用当前站点的相对路径。[HTTP 模块](src/services/http.ts) 还保留 `sm-server-base` 本地存储覆盖机制，已有覆盖值优先于内置地址。当前管理员登录页没有服务器设置表单，排查请求打错实例时也需检查浏览器中是否遗留这个覆盖值。
 
-`VITE_API_BASE_URL` 仅在没有注入 `__SM_API_BASE__` 的特殊执行环境作为兜底，常规 Vite 构建不靠它覆盖 `hosts.json`。可选直连出口检测使用本机 `.env.local` 中的 `VITE_DIRECT_IP_PROBE_URL`；前端 `VITE_*` 配置会进入构建，不放数据库口令、签名密钥或平台 Cookie。检测服务、可信代理及观测限制见根 README 的日志说明。
+`VITE_API_BASE_URL` 仅在没有注入 `__SM_API_BASE__` 的特殊执行环境作为兜底，常规 Vite 构建不靠它覆盖 `hosts.json`。公网出口 IP 当前通过第三方 IPv4 服务查询，最多等待 10 秒，遵循浏览器当前网络路由；内网候选可能包含虚拟网卡，能力限制见根 README 的日志说明。前端 `VITE_*` 配置会进入构建，不放数据库口令、签名密钥或平台 Cookie。
 
 ## 构建与同域托管
 

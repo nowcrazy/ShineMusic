@@ -8,7 +8,7 @@ namespace ShineMusic.Common;
 public sealed record ClientNetworkDetails(
     string? DirectIp, string? DirectIpStatus, DateTime? DirectIpCheckedAtUtc, string? DirectIpReason,
     string? LocalIpv4, string? LocalIpv4Status, DateTime? LocalIpv4CheckedAtUtc,
-    string? LocalIpv4Reason, string? LocalIpv4Source);
+    string? LocalIpv4Reason, string? LocalIpv4Source, string[]? LocalIpv4s = null);
 
 public static class ClientNetworkAudit
 {
@@ -64,7 +64,8 @@ public static class ClientNetworkAudit
         }
         if (directStatus is null) { directAt = null; directReason = null; }
 
-        var local = ClientIp.ResolveLocalIpv4(context);
+        var locals = ResolveLocalIpv4s(context);
+        var local = locals.FirstOrDefault();
         var localStatus = Status(context, "X-Client-Local-IP-Status");
         var localReason = Reason(context, "X-Client-Local-IP-Reason");
         var source = Header(context, "X-Client-Local-IP-Source", 32);
@@ -77,10 +78,33 @@ public static class ClientNetworkAudit
         { source = null; if (localStatus == "success") { localStatus = "failed"; localReason = "invalid_source"; } }
         if (hasStatus && source is null && localStatus == "success") source = "client_reported";
         var localAt = CheckedAt(context, "X-Client-Local-IP-Checked-At", localStatus, now);
-        if (localStatus != "success") local = null;
+        if (localStatus != "success") { local = null; locals = []; }
         if (localStatus is null) { localAt = null; localReason = null; source = null; }
         else if (localStatus == "success") localReason = null;
-        return new(directIp, directStatus, directAt, directReason, local, localStatus, localAt, localReason, source);
+        return new(directIp, directStatus, directAt, directReason, local, localStatus, localAt, localReason, source, locals);
+    }
+
+    private static string[] ResolveLocalIpv4s(HttpContext context)
+    {
+        var value = Header(context, "X-Client-Local-IPv4s", 255);
+        if (value is not null)
+        {
+            var candidates = value.Split(',');
+            if (candidates.Length <= 16 && candidates.All(IsCanonicalPrivateIpv4))
+                return candidates.Distinct(StringComparer.Ordinal).ToArray();
+        }
+        // 列表整体无效时，仍独立接受旧版单值头。
+        return ClientIp.ResolveLocalIpv4(context) is { } single ? [single] : [];
+    }
+
+    private static bool IsCanonicalPrivateIpv4(string value)
+    {
+        if (value.Length is < 7 or > 15 || !IPAddress.TryParse(value, out var address)
+            || address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork
+            || !string.Equals(value, address.ToString(), StringComparison.Ordinal)) return false;
+        var bytes = address.GetAddressBytes();
+        return bytes[0] == 10 || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+            || (bytes[0] == 192 && bytes[1] == 168);
     }
 
     private static bool TryResolveReportedDirectIp(HttpContext context, out string? directIp)

@@ -15,9 +15,10 @@ permissions:
   contents: read
 
 jobs:
+  # 固定系统版本，避免 ubuntu-latest 升级后与已锁定的工具链不兼容。
   api:
     name: 后端（构建 + 分析器闸门）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
       postgres:
@@ -29,7 +30,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U shinemusic -d shinemusic"
+          --health-cmd "pg_isready -U shinemusic -d shinemusic_test_ci"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -65,7 +66,7 @@ jobs:
 
   app:
     name: App 前端（契约漂移 + i18n 残留 + 类型检查 + App 构建）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     defaults:
       run:
@@ -91,9 +92,6 @@ jobs:
       - name: 安装依赖
         run: yarn install --frozen-lockfile
 
-      - name: 安装 Playwright Chromium
-        run: yarn playwright install --with-deps chromium
-
       # 契约漂移检测：重新跑一遍生成器，与仓库中的 api.generated.ts 比对。
       # 后端改了 DTO 却没重新生成/提交前端契约时，这里失败。
       # 生成器同时校验 App 与 Web 两份契约，内容必须完全一致。
@@ -105,6 +103,9 @@ jobs:
 
       - name: 会话离线与并发回归
         run: yarn test:session
+
+      - name: 头像鉴权与资源释放回归
+        run: node --test scripts/test-avatar.mjs
 
       - name: 客户端公网 IPv4 探测回归
         run: yarn test:client-public-ip
@@ -124,19 +125,6 @@ jobs:
       - name: 原件导出与 Android 保存回归
         run: yarn test:original-audio
 
-      - name: App H5 浏览器冒烟测试
-        run: yarn test:e2e
-
-      - name: 上传 Playwright 失败报告
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: app-h5-playwright-report
-          path: |
-            ShineMusicApp/playwright-report/**
-            ShineMusicApp/test-results/**
-          if-no-files-found: ignore
-
       # i18n 防回退闸门：新增 UI 中文串必须进语言包并接线，
       # 基线 = 有意保留的逻辑匹配值白名单（见 scripts/i18n-residual-baseline.json）。
       - name: i18n 残留检查
@@ -154,9 +142,47 @@ jobs:
           path: ShineMusicApp/dist/build/app/**
           if-no-files-found: warn
 
+  # 浏览器安装/测试独立运行，失败时仍能获得 App 类型、回归和构建结果。
+  app-e2e:
+    name: App H5（Chromium 浏览器冒烟测试）
+    # Playwright 1.51.1 支持 Ubuntu 24.04，不支持 26.04。
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ShineMusicApp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: yarn
+          cache-dependency-path: ShineMusicApp/yarn.lock
+
+      - name: 安装依赖
+        run: yarn install --frozen-lockfile
+
+      - name: 安装 Playwright Chromium
+        run: yarn playwright install --with-deps chromium
+
+      - name: App H5 浏览器冒烟测试
+        run: yarn test:e2e
+
+      - name: 上传 Playwright 失败报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-h5-playwright-report
+          path: |
+            ShineMusicApp/playwright-report/**
+            ShineMusicApp/test-results/**
+          if-no-files-found: ignore
+
   web:
     name: Web 前端（契约漂移 + 类型检查 + 构建）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
       run:
@@ -189,6 +215,12 @@ jobs:
 
       - name: 会话离线与并发回归
         run: yarn test:session
+
+      - name: 头像鉴权与资源释放回归
+        run: yarn test:avatar
+
+      - name: 播放队列与歌词回归
+        run: yarn test:player
 
       - name: 公网 IPv4 探测与日志展示回归
         run: yarn test:public-ip

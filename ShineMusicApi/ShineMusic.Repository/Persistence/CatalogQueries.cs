@@ -1,13 +1,13 @@
 // 职责：曲库共享查询。
 // 「已发布曲目 + 全量导航」「当前用户可访问曲目（公开 + 本人私有上传）」两处查询
-// 被多个端点与推荐服务复用，下沉到 Service 层避免端点反向被业务服务依赖。
+// 被多个端点与推荐服务复用，下沉到 Repository 层避免端点反向被业务服务依赖。
 // 查询与水合分离：SqlSugar 不做 Include 联表加载，先按条件查出 Track 主行，
 // 再调 HydrateTracksAsync 批量填充导航属性（内存组装，TrackDto 映射代码不变）。
 
 using ShineMusic.Model.Entities;
 using SqlSugar;
 
-namespace ShineMusic.Service;
+namespace ShineMusic.Repository.Persistence;
 
 /// <summary>曲库共享查询构造器：统一附带转为 TrackDto 所需的全部导航属性。</summary>
 public static class CatalogQueries
@@ -23,7 +23,7 @@ public static class CatalogQueries
     /// <summary>
     /// 曲目导航属性批量水合：对一页 Track 主行，按 Id 集合批量查出关联表与维度表后在内存中填充
     /// （TrackArtists+Artist、TrackGenres+Genre、Album、Artwork、MediaAssets 仅已发布），
-    /// 等价于一次性联表加载的 Include 链，填充后 CatalogController.ToDto 可直接使用。
+    /// 等价于一次性联表加载的 Include 链，填充后 TrackDtoMapper.ToDto 可直接使用。
     /// </summary>
     public static async Task HydrateTracksAsync(ISqlSugarClient db, List<Track> tracks, CancellationToken cancellationToken = default)
     {

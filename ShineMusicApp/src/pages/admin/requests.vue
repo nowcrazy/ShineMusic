@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageState from '@/components/PageState.vue'
 /**
  * 管理端「需求管理」页：集中查看用户点歌需求，推进状态（纳入计划 / 开始处理 / 上传满足 / 拒绝）。
  *
@@ -15,7 +16,7 @@ import { useI18n } from 'vue-i18n'
 import { ChevronUp, Inbox, Play, RotateCcw, ShieldCheck, Upload, X } from 'lucide-vue-next'
 import { isAdmin } from '@/services/session'
 import { getAdminSongRequests, reopenSongRequest, updateSongRequestStatus } from '@/services/admin-requests'
-import { SONG_REQUEST_STATUS } from '@/services/requests'
+import { SONG_REQUEST_STATUS } from '@/utils/song-request-presentation'
 import { ApiError } from '@/services/http'
 import { formatDate } from '@/utils/format'
 import type { ApiSongRequest, SongRequestStatus } from '@/types/music'
@@ -184,8 +185,8 @@ function handleReopen(item: ApiSongRequest) {
       </view>
     </view>
 
-    <view v-if="loading" class="state-text">{{ $t('adminCommon.loading') }}</view>
-    <view v-else-if="loadError" class="state-text">{{ $t('requestsAdmin.loadError') }}</view>
+    <PageState v-if="loading" class="state-text" :text="$t('adminCommon.loading')" />
+    <PageState v-else-if="loadError" class="state-text" :text="$t('requestsAdmin.loadError')" />
     <view v-else-if="!items.length" class="state-empty">
       <Inbox :size="28" />
       <text>{{ $t('requestsAdmin.empty') }}</text>
@@ -252,7 +253,7 @@ function handleReopen(item: ApiSongRequest) {
 .filter-row { display: flex; flex-wrap: wrap; gap: 12rpx; padding-bottom: 22rpx; }
 .filter-chip { padding: 12rpx 24rpx; border: 1rpx solid var(--sm-border); border-radius: 32rpx; background: var(--sm-surface); color: var(--sm-text-2); font-size: 17rpx; }
 .filter-chip.active { border-color: transparent; background: var(--sm-accent); color: var(--sm-accent-ink); font-weight: 700; }
-.state-text { padding: 90rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
+.state-text { --page-state-padding: 90rpx 20rpx; }
 .state-empty { display: flex; flex-direction: column; align-items: center; gap: 16rpx; padding: 100rpx 20rpx; color: var(--sm-text-3); font-size: 18rpx; }
 .request-list { display: flex; flex-direction: column; gap: 16rpx; }
 .request-card { padding: 24rpx; border: 1rpx solid var(--sm-border); border-radius: 20rpx; background: var(--sm-surface); }

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
+import PageState from '@/components/PageState.vue'
 /**
  * 关注 / 粉丝页：顶部切换「关注中」与「粉丝」两个分组。
  * - 关注中：GET /me/following，逐条可取消关注；
@@ -78,8 +80,8 @@ onLoad(() => void load())
       </view>
     </view>
 
-    <view v-if="loading" class="page-state">{{ $t('followPage.loading') }}</view>
-    <view v-else-if="loadError" class="page-state">{{ $t('followPage.loadFailed') }}</view>
+    <PageState v-if="loading" class="page-state" :text="$t('followPage.loading')" />
+    <PageState v-else-if="loadError" class="page-state" :text="$t('followPage.loadFailed')" />
     <template v-else>
       <EmptyState
         v-if="!isAuthenticated"
@@ -125,7 +127,7 @@ onLoad(() => void load())
         </view>
       </template>
     </template>
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer />
   </view>
   <PlayerBar />
 </template>
@@ -137,7 +139,7 @@ onLoad(() => void load())
 .ftab { flex: 1; padding: 20rpx; border-radius: var(--sm-radius-field); color: var(--sm-text-2); font-size: 26rpx; font-weight: 700; text-align: center; transition: background 160ms var(--sm-ease), color 160ms var(--sm-ease); }
 .ftab.active { background: var(--sm-hero-ink-bg); color: var(--sm-hero-ink); }
 
-.page-state { padding: 100rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
+.page-state { --page-state-padding: 100rpx 20rpx; }
 
 .user-list { display: flex; flex-direction: column; }
 .user-item { display: flex; align-items: center; gap: 20rpx; min-height: 104rpx; padding: 14rpx 20rpx; border-radius: 22rpx; background: var(--sm-surface-2); }
@@ -145,7 +147,6 @@ onLoad(() => void load())
 .user-avatar { flex: none; display: grid; place-items: center; width: 64rpx; height: 64rpx; border-radius: 50%; background: var(--sm-accent-grad); color: var(--sm-accent-ink); font-size: 24rpx; font-weight: 800; }
 .user-name { flex: 1; min-width: 0; overflow: hidden; color: var(--sm-text); font-size: 24rpx; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .user-action { flex: none; padding: 12rpx 26rpx; border-radius: 999rpx; border: 1rpx solid var(--sm-border-strong); color: var(--sm-text-2); font-size: 18rpx; font-weight: 700; }
-.page-bottom-spacer { height: 180rpx; }
 .user-item { min-height: 144rpx; padding: 24rpx; border: 1px solid var(--sm-border); background: var(--sm-surface); }
 .user-avatar { width: 88rpx; height: 88rpx; }
 .user-action { min-height: 40px; display: flex; align-items: center; }

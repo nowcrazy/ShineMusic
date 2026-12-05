@@ -1,6 +1,6 @@
 /** 单独检测客户端的公网 IPv4，供日志展示；请求来源仍由后端独立记录。 */
 const PROBE_URL = 'https://ipv4.icanhazip.com'
-const TIMEOUT_MS = 1500
+const TIMEOUT_MS = 10_000
 export interface PublicIpv4Probe {
   address: string | null
   status: string
@@ -47,7 +47,7 @@ export function invalidatePublicIpv4(): void {
   pending = null
 }
 
-/** IPv4-only HTTPS出口检测，遵循客户端当前网络路由，不携带登录信息；最多等待 1.5 秒。 */
+/** IPv4-only HTTPS出口检测，遵循客户端当前网络路由，不携带登录信息；最多等待 10 秒。 */
 export function detectPublicIpv4(): Promise<string | null> {
   if (!watchingNetwork && typeof window !== 'undefined') {
     watchingNetwork = true

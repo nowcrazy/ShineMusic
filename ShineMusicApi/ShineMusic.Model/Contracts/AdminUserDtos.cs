@@ -58,7 +58,12 @@ public sealed record LoginAuditItem(
     string? LocalIpv4Status = null,
     DateTime? LocalIpv4CheckedAtUtc = null,
     string? LocalIpv4Reason = null,
-    string? LocalIpv4Source = null);
+    string? LocalIpv4Source = null,
+    string[] LocalIpv4s = null!)
+{
+    /// <summary>有序局域网 IPv4 列表；历史记录回退到单值或空数组。</summary>
+    public string[] LocalIpv4s { get; init; } = LocalIpv4s ?? (LocalIpv4 is null ? [] : [LocalIpv4]);
+}
 
 /// <summary>操作审计条目（管理端日志页展示）。</summary>
 public sealed record OperationAuditItem(
@@ -84,4 +89,9 @@ public sealed record OperationAuditItem(
     string? LocalIpv4Status = null,
     DateTime? LocalIpv4CheckedAtUtc = null,
     string? LocalIpv4Reason = null,
-    string? LocalIpv4Source = null);
+    string? LocalIpv4Source = null,
+    string[] LocalIpv4s = null!)
+{
+    /// <summary>有序局域网 IPv4 列表；历史记录回退到单值或空数组。</summary>
+    public string[] LocalIpv4s { get; init; } = LocalIpv4s ?? (LocalIpv4 is null ? [] : [LocalIpv4]);
+}

@@ -49,6 +49,8 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         var audit = await factory.Db.Queryable<LoginAuditEntry>().Where(entry => entry.Login == login).SingleAsync();
         Assert.Equal("117.185.162.50", audit.PublicIpv4);
         Assert.Equal(expectedLocal, audit.LocalIpv4);
+        Assert.Equal(expectedLocal is null ? Array.Empty<string>() : new[] { expectedLocal },
+            JsonSerializer.Deserialize<string[]>(audit.LocalIpv4sJson!));
         Assert.Equal(expectedSource, audit.ClientIp);
     }
 
@@ -113,6 +115,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
             Assert.Equal(saved.PublicIpv4, item.PublicIpv4);
             Assert.Equal(saved.LocalIpv4, item.LocalIpv4);
             Assert.Equal(saved.ClientIp, item.Ip);
+            Assert.Equal(new[] { "192.168.1.20" }, item.LocalIpv4s);
         }
 
         var login = new LoginAuditEntry
@@ -129,6 +132,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
             var item = Assert.Single(Assert.IsType<PageResult<LoginAuditItem>>(page).Items, row => row.Id == login.Id);
             Assert.Equal(login.PublicIpv4, item.PublicIpv4);
             Assert.Equal(login.LocalIpv4, item.LocalIpv4);
+            Assert.Equal(new[] { "192.168.1.20" }, item.LocalIpv4s);
             Assert.Equal(login.ClientIp, item.Ip);
         }
 
@@ -143,6 +147,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         Assert.Null(Assert.Single(Assert.IsType<PageResult<LoginAuditItem>>(legacyPage).Items).PublicIpv4);
         Assert.Null(Assert.Single(legacyPage.Items).LocalIpv4);
         var legacyItem = Assert.Single(legacyPage.Items);
+        Assert.Empty(legacyItem.LocalIpv4s);
         Assert.Null(legacyItem.DirectIp);
         Assert.Null(legacyItem.DirectIpStatus);
         Assert.Null(legacyItem.DirectIpCheckedAtUtc);
@@ -151,6 +156,19 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         Assert.Null(legacyItem.LocalIpv4CheckedAtUtc);
         Assert.Null(legacyItem.LocalIpv4Reason);
         Assert.Null(legacyItem.LocalIpv4Source);
+        foreach (var single in new string?[] { "172.20.1.2", null })
+        {
+            var legacyOperation = new AdminAuditEntry
+            {
+                Action = "legacy.local", ResourceType = "legacy", ResourceId = Guid.NewGuid().ToString(),
+                TraceId = "legacy", LocalIpv4 = single, LocalIpv4sJson = null
+            };
+            await factory.Db.Insertable(legacyOperation).ExecuteCommandAsync();
+            var operationPage = await client.GetFromJsonAsync<PageResult<OperationAuditItem>>(
+                $"/api/v1/admin/logs/operations?query={legacyOperation.ResourceId}");
+            var operationItem = Assert.Single(operationPage!.Items);
+            Assert.Equal(single is null ? Array.Empty<string>() : new[] { single }, operationItem.LocalIpv4s);
+        }
     }
 
     [Fact]
@@ -172,6 +190,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         db.Ado.ExecuteCommand("ALTER TABLE login_audit_entries DROP COLUMN local_ipv4");
         db.Ado.ExecuteCommand("ALTER TABLE admin_audit_entries DROP COLUMN local_ipv4");
         var networkColumns = new[] { "direct_ip", "direct_ip_status", "direct_ip_checked_at_utc", "direct_ip_reason",
+            "local_ipv4s_json",
             "local_ipv4_status", "local_ipv4_checked_at_utc", "local_ipv4_reason", "local_ipv4_source" };
         foreach (var table in new[] { "login_audit_entries", "admin_audit_entries" })
             foreach (var column in networkColumns)
@@ -184,10 +203,12 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         Assert.Equal(login.ClientIp, saved.ClientIp);
         Assert.Null(saved.PublicIpv4);
         Assert.Null(saved.LocalIpv4);
+        Assert.Null(saved.LocalIpv4sJson);
         var savedOperation = db.Queryable<AdminAuditEntry>().InSingle(operation.Id);
         Assert.Equal(operation.ClientIp, savedOperation.ClientIp);
         Assert.Null(savedOperation.PublicIpv4);
         Assert.Null(savedOperation.LocalIpv4);
+        Assert.Null(savedOperation.LocalIpv4sJson);
         Assert.Null(saved.DirectIpStatus);
         Assert.Null(saved.DirectIp);
         Assert.Null(saved.DirectIpCheckedAtUtc);
@@ -201,6 +222,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
             {
                 var column = Assert.Single(db.DbMaintenance.GetColumnInfosByTableName(table, false), info => info.DbColumnName == name);
                 Assert.True(column.IsNullable);
+                if (name == "local_ipv4s_json") Assert.Equal("text", column.DataType);
             }
             foreach (var name in new[] { "public_ipv4", "local_ipv4" })
             {

@@ -8,6 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "build:only": "vite build",
     "typecheck": "vue-tsc --noEmit",
+    "test:files": "node --test scripts/test-files.mjs",
     "test:session": "node scripts/test-session.mjs",
     "test:avatar": "node --test scripts/test-avatar.mjs",
     "test:public-ip": "node --test scripts/test-public-ip.mjs scripts/test-client-ip.mjs scripts/test-client-info.mjs",

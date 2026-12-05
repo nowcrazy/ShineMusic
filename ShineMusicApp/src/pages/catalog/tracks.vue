@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
+import PageState from '@/components/PageState.vue'
+import TrackListHeader from '@/components/TrackListHeader.vue'
 /**
  * 通用曲目列表页：按条件展示曲目并支持触底分页加载。
  * 进入参数（onLoad query，均可选）：
@@ -79,13 +82,11 @@ onReachBottom(async () => {
 <template>
   <view class="list-page">
     <!-- 加载中 / 失败状态 -->
-    <view v-if="loading" class="state-text">{{ $t('catalogPage.loading') }}</view>
-    <view v-else-if="loadError" class="state-text">{{ $t('catalogPage.tracksUnavailable') }}</view>
+    <PageState v-if="loading" class="state-text" :text="$t('catalogPage.loading')" />
+    <PageState v-else-if="loadError" class="state-text" :text="$t('catalogPage.tracksUnavailable')" />
     <template v-else>
       <!-- 列表头部：总数 -->
-      <view class="list-head">
-        <text class="list-count">{{ $t('catalogPage.totalCount', { count: total }) }}</text>
-      </view>
+      <TrackListHeader class="list-head" variant="card" :label="$t('catalogPage.totalCount', { count: total })" />
       <TrackRow
         v-for="(track, index) in tracks"
         :key="track.id"
@@ -94,11 +95,11 @@ onReachBottom(async () => {
         :queue="tracks"
       />
       <!-- 列表尾部：空态 / 已全部加载 / 正在加载下一页 -->
-      <view v-if="!tracks.length" class="state-text">{{ $t('catalogPage.noTracksYet') }}</view>
+      <PageState v-if="!tracks.length" class="state-text" :text="$t('catalogPage.noTracksYet')" />
       <view v-else-if="tracks.length >= total" class="list-end">{{ $t('catalogPage.endOfList') }}</view>
       <view v-else-if="loadingMore" class="list-end">{{ $t('catalogPage.loadingMore') }}</view>
     </template>
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer />
   </view>
 
   <!-- 全局播放条 -->
@@ -108,9 +109,11 @@ onReachBottom(async () => {
 <style lang="scss" scoped>
 /* 曲目列表（方向 B · 玻璃质感） */
 .list-page { min-height: 100vh; padding: 24rpx 40rpx 60rpx; background: var(--sm-page-bg); box-sizing: border-box; }
-.state-text { padding: 80rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
-.list-head { padding: 24rpx 32rpx; margin-bottom: 24rpx; background: var(--sm-surface); border: 1px solid var(--sm-border); border-radius: var(--sm-radius-card); }
-.list-count { color: var(--sm-text); font-size: 26rpx; font-weight: 700; }
+.list-head {
+  --list-header-margin: 0 0 24rpx;
+  --list-header-color: var(--sm-text);
+  --list-header-font-size: 26rpx;
+  --list-header-font-weight: 700;
+}
 .list-end { padding: 36rpx 0 20rpx; color: var(--sm-text-3); font-size: 17rpx; text-align: center; }
-.page-bottom-spacer { height: 180rpx; }
 </style>

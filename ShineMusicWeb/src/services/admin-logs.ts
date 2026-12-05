@@ -13,6 +13,7 @@ export interface AuditNetworkProbe {
   directIpStatus?: string | null
   directIpCheckedAtUtc?: string | null
   directIpReason?: string | null
+  localIpv4s?: string[] | null
   localIpv4Status?: string | null
   localIpv4CheckedAtUtc?: string | null
   localIpv4Reason?: string | null
@@ -28,7 +29,7 @@ export interface LoginAuditItem extends AuditNetworkProbe {
   ip: string
   /** 公网 IPv4；客户端探测与请求来源独立保存，旧记录可能为空。 */
   publicIpv4?: string | null
-  /** 局域网 IPv4；仅保存实际可获取的地址，浏览器未提供时为空。 */
+  /** 旧版首个本机内网 IPv4；新记录使用 localIpv4s 展示候选列表。 */
   localIpv4?: string | null
   clientType: string | null
   clientPlatform?: string | null

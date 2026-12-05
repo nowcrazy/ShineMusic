@@ -62,6 +62,7 @@ function harness({ libraryHttp, realVueAndCollections = false } = {}) {
     './client-local-ip': {
       detectLocalIpv4: async () => null,
       cachedLocalIpv4: () => null,
+      cachedLocalIpv4s: () => [],
       cachedLocalIpProbe: () => ({ status: 'not_detected', checkedAt: null, reason: null, source: null }),
     },
     './catalog': { mapTrack: value => value, resetCatalogCaches: reset('catalog') },

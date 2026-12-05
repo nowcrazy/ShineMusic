@@ -32,7 +32,7 @@ public sealed class RecommendationController(RecommendationService recommendatio
         var dto = new DailyRecommendationDto(
             result.Date.ToString("yyyy-MM-dd"),
             result.Personalized,
-            result.Tracks.Select(CatalogController.ToDto).ToArray());
+            result.Tracks.Select(TrackDtoMapper.ToDto).ToArray());
         return Results.Ok(dto);
     }
 }

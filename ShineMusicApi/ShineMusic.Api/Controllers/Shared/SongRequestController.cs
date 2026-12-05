@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;

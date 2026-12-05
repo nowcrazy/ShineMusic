@@ -21,8 +21,9 @@ function harness() {
     console, URL, Headers, Response, AbortController,
     Date: class extends Date { static now() { return now } },
     __SM_API_BASE__: '',
+    location: { origin: 'https://music.test' },
     window: { addEventListener: (name, fn) => listeners.set(name, fn) },
-    setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, ms }); return id },
+    setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, ms, time: now + ms }); return id },
     clearTimeout: id => timers.delete(id),
     fetch(url, options) {
       return new Promise((resolve, reject) => probes.push({ url, options, resolve, reject }))
@@ -52,7 +53,12 @@ function harness() {
   const helper = load('services/client-public-ip')
   return {
     helper, load, probes, requests, timers, listeners, context,
-    advance(ms) { now += ms },
+    advance(ms) {
+      now += ms
+      for (const [id, timer] of [...timers]) {
+        if (timer.time <= now) { timers.delete(id); timer.fn() }
+      }
+    },
     respond(index = 0, body = '117.185.162.50\n', status = 200) {
       probes[index].resolve(new Response(body, { status }))
     },
@@ -93,12 +99,27 @@ test('concurrent probes share one IPv4-only request without credentials and expi
   assert.equal(await third, '8.8.8.8')
 })
 
+test('a slow public IP response still reaches the login audit headers', async () => {
+  const h = harness()
+  const work = h.load('services/http').http.post('/api/v1/auth/login', {}, false)
+  h.advance(5_000)
+  await flush()
+  assert.equal(h.probes[0].options.signal.aborted, false)
+  assert.equal(h.requests.length, 0)
+  h.respond()
+  await work
+  assert.equal(h.requests[0].header['X-Client-Direct-IP'], '117.185.162.50')
+  assert.equal(h.requests[0].header['X-Client-Direct-IP-Status'], 'success')
+})
+
 test('timeout releases the caller and temporarily caches failure; late responses cannot replace it', async () => {
   const h = harness()
   const pending = h.helper.detectPublicIpv4()
   const timer = [...h.timers.values()][0]
-  assert.equal(timer.ms, 1500)
-  timer.fn()
+  assert.equal(timer.ms, 10_000)
+  h.advance(9_999)
+  assert.equal(h.probes[0].options.signal.aborted, false)
+  h.advance(1)
   assert.equal(await pending, null)
   assert.equal(h.probes[0].options.signal.aborted, true)
   h.respond()

@@ -25,7 +25,8 @@ import type {
 } from '@/types/api.generated'
 import { t } from '@/locale'
 import { getAccessToken } from './tokens'
-import { API_PREFIX, assertSessionRevisionCurrent, captureSessionRevision, fetchWithSession, http, resolveUrl } from './http'
+import { API_PREFIX, http, resolveUrl } from './http'
+import { uploadMultipart } from './files'
 
 /** 导入源文件信息 */
 export interface ImportSourceFile {
@@ -165,7 +166,7 @@ export const ImportBatchStatusLabel: Record<string, string> = {
 
 /**
  * 上传一批音频文件到导入队列。
- * 使用 uni.uploadFile 发送 multipart/form-data，文件字段名为 files。
+ * 使用统一 multipart 请求层，文件字段名为 files。
  *
  * @param filePaths 本地文件路径数组（uni.chooseMessageFile / chooseFile 返回的 tempFilePath）
  * @param songRequestId 可选：关联的点歌需求 id，发布后自动标记该需求为已满足
@@ -173,68 +174,25 @@ export const ImportBatchStatusLabel: Record<string, string> = {
  */
 export async function uploadImportFiles(filePaths: string[], songRequestId?: string): Promise<LibraryImportBatch> {
   if (filePaths.length === 0) throw new Error(t('services.selectAtLeastOneAudioFile'))
-  // uni.uploadFile 仅支持单文件，逐个上传会产生多个批次；
-  // 这里取第一个文件上传，后续可扩展为多文件分批或后端支持多文件。
-  // 实际上后端一次请求可接收多文件，但 uni.uploadFile 限制单文件，
-  // 因此循环调用上传接口会创建多个批次——为保持单批次，这里只传第一个文件。
-  const filePath = filePaths[0]
-  return new Promise((resolve, reject) => {
-    uni.uploadFile({
-      url: resolveUrl(`${API_PREFIX}/admin/library/imports`),
-      filePath,
-      name: 'files',
-      header: buildAuthHeader(),
-      formData: songRequestId ? { songRequestId } : undefined,
-      success: (res) => {
-        try {
-          const body = JSON.parse(res.data)
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(body as LibraryImportBatch)
-          } else {
-            const detail = body?.error ?? {}
-            reject(new Error(detail.message || t('services.uploadFailedWithStatus', { status: res.statusCode })))
-          }
-        } catch {
-          reject(new Error(t('services.uploadResponseParseFailed')))
-        }
-      },
-      fail: (err) => reject(new Error(err.errMsg || t('importReview.networkError'))),
-    })
-  })
+  // Preserve the single-file entry point; batch callers use uploadImportFilesBatch.
+  return uploadMultipart(`${API_PREFIX}/admin/library/imports`, [{ field: 'files', source: filePaths[0] }],
+    songRequestId ? { songRequestId } : {})
 }
 
 /**
  * 一次性上传「音频 + 同名歌词」的混合批次（仅 H5 可用）。
  *
- * 与 uploadImportFiles 的差异：用 fetch + FormData 在一次请求里携带多个文件，
- * 后端会把 .lrc/.txt 按文件名主干与音频配对，让歌词自动挂到对应曲目上。
- * 非 H5 端受 uni.uploadFile 单文件限制，仍需逐个上传。
+ * 在一次 multipart 请求中携带多个文件；后端按文件名将歌词与音频配对。
  *
  * @param files 浏览器原生 File 对象数组（来自 uni.chooseFile 的 tempFiles）
  * @param songRequestId 可选：关联的点歌需求 id
  * @returns 新建的导入批次
  */
 export async function uploadImportFilesBatch(files: File[], songRequestId?: string): Promise<LibraryImportBatch> {
-  const revision = captureSessionRevision()
   if (files.length === 0) throw new Error(t('services.selectAtLeastOneFile'))
-  const form = new FormData()
-  for (const file of files) form.append('files', file, file.name)
-  if (songRequestId) form.append('songRequestId', songRequestId)
-
-  // 不手动设置 Content-Type，交由浏览器生成带 boundary 的 multipart 头。
-  const send = () =>
-    fetchWithSession(resolveUrl(`${API_PREFIX}/admin/library/imports`), {
-      method: 'POST',
-      headers: buildAuthHeader(),
-      body: form,
-    }, revision)
-  const response = await send()
-  const body = await response.json().catch(() => null)
-  assertSessionRevisionCurrent(revision)
-  if (!response.ok) {
-    throw new Error(body?.error?.message ?? t('services.uploadFailedWithStatus', { status: response.status }))
-  }
-  return body as LibraryImportBatch
+  return uploadMultipart(`${API_PREFIX}/admin/library/imports`, files.map(file => ({
+    field: 'files', source: file, filename: file.name,
+  })), songRequestId ? { songRequestId } : {})
 }
 
 /**
@@ -305,34 +263,15 @@ export function getPreviewUrl(itemId: string): string {
 
 /**
  * 上传歌词文件（.lrc / .txt）到指定导入条目，后端解析内容并写入 lyrics 字段。
- * 使用 uni.uploadFile 发送 multipart/form-data，文件字段名为 file。
+ * 使用统一 multipart 请求层，文件字段名为 file。
  * @param itemId 导入条目 ID
  * @param filePath 本地歌词文件路径
  * @returns 更新后的导入条目
  */
 export function uploadLyricsFile(itemId: string, filePath: string): Promise<LibraryImportItem> {
-  return new Promise((resolve, reject) => {
-    uni.uploadFile({
-      url: resolveUrl(`${API_PREFIX}/admin/library/import-items/${itemId}/lyrics-file`),
-      filePath,
-      name: 'file',
-      header: buildAuthHeader(),
-      success: (res) => {
-        try {
-          const body = JSON.parse(res.data)
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve(body as LibraryImportItem)
-          } else {
-            const detail = body?.error ?? {}
-            reject(new Error(detail.message || t('services.uploadFailedWithStatus', { status: res.statusCode })))
-          }
-        } catch {
-          reject(new Error(t('services.uploadResponseParseFailed')))
-        }
-      },
-      fail: (err) => reject(new Error(err.errMsg || t('importReview.networkError'))),
-    })
-  })
+  return uploadMultipart(`${API_PREFIX}/admin/library/import-items/${itemId}/lyrics-file`, [
+    { field: 'file', source: filePath },
+  ])
 }
 
 /** 修正导入条目的元数据；歌词传空字符串清空，省略保持原值。 */
@@ -470,10 +409,4 @@ export function rescoreImportItems(request: ApiRescoreImportItems): Promise<ApiI
 /** Record an administrator's explicit verification of selected fields. */
 export function verifyImportScore(itemId: string, request: ApiVerifyImportScore): Promise<ApiLibraryImportItem> {
   return http.post<ApiLibraryImportItem>(`${API_PREFIX}/admin/import-items/${itemId}/verify-score`, request)
-}
-
-/** 构造鉴权头（供 uni.uploadFile 使用） */
-function buildAuthHeader(): Record<string, string> {
-  const token = getAccessToken()
-  return token ? { Authorization: `Bearer ${token}` } : {}
 }

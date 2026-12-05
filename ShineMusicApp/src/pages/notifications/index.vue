@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageState from '@/components/PageState.vue'
 /**
  * 站内信页：查看系统与需求相关的通知（需求被拒绝/入库/重新开启等）。
  *
@@ -142,8 +143,8 @@ function goLogin() {
       <view class="login-button" @tap="goLogin"><text>{{ $t('auth.goLogin') }}</text></view>
     </view>
 
-    <view v-else-if="loading" class="state-text">{{ $t('notifications.loading') }}</view>
-    <view v-else-if="loadError" class="state-text">{{ $t('notifications.loadFailed') }}</view>
+    <PageState v-else-if="loading" class="state-text" :text="$t('notifications.loading')" />
+    <PageState v-else-if="loadError" class="state-text" :text="$t('notifications.loadFailed')" />
     <view v-else-if="!items.length" class="state-empty">
       <Bell :size="28" />
       <text class="state-title">{{ $t('notifications.empty') }}</text>
@@ -186,7 +187,7 @@ function goLogin() {
 .heading-subtitle { margin-top: 8rpx; color: var(--sm-text-2); font-size: 17rpx; }
 .read-all { display: inline-flex; flex: none; align-items: center; gap: 6rpx; padding: 12rpx 22rpx; border: 1rpx solid var(--sm-border); border-radius: 30rpx; background: var(--sm-surface); color: var(--sm-text-2); font-size: 15rpx; font-weight: 700; }
 .read-all.disabled { opacity: .55; }
-.state-text { padding: 90rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
+.state-text { --page-state-padding: 90rpx 20rpx; }
 .state-empty { display: flex; flex-direction: column; align-items: center; gap: 14rpx; padding: 110rpx 30rpx; color: var(--sm-text-3); }
 .state-title { color: var(--sm-text-2); font-size: 20rpx; font-weight: 700; }
 .state-hint { color: var(--sm-text-3); font-size: 16rpx; }

@@ -1,4 +1,4 @@
-/** 可获取时记录局域网 IPv4；浏览器隐藏地址、平台不支持时保持为空。 */
+/** 可获取时记录本机内网 IPv4 候选；浏览器候选可能包含虚拟网卡。 */
 const DETECT_TIMEOUT_MS = 500
 const SUCCESS_CACHE_MS = 30_000
 const FAILURE_CACHE_MS = 5_000
@@ -10,13 +10,15 @@ export interface LocalIpProbe {
   source: string | null
 }
 
-interface LocalResult extends LocalIpProbe { address: string | null }
+interface LocalResult extends LocalIpProbe { address: string | null; addresses: string[] }
 const emptyProbe = (): LocalIpProbe => ({ status: 'not_detected', checkedAt: null, reason: null, source: null })
-const result = (status: string, reason: string | null, source: string, address: string | null = null): LocalResult =>
-  ({ status, reason, source, address, checkedAt: new Date(Date.now()).toISOString() })
+const result = (status: string, reason: string | null, source: string, address: string | null = null, addresses = address ? [address] : []): LocalResult =>
+  ({ status, reason, source, address, addresses, checkedAt: new Date(Date.now()).toISOString() })
 let cachedProbe = emptyProbe()
 
 let cached: string | null = null
+let cachedAddresses: string[] = []
+const MAX_ADDRESSES = 16
 let expiresAt = 0
 let networkRevision = 0
 let watchingNetwork = false
@@ -37,6 +39,10 @@ export function cachedLocalIpv4(): string | null {
   return Date.now() < expiresAt ? cached : null
 }
 
+export function cachedLocalIpv4s(): string[] {
+  return Date.now() < expiresAt ? [...cachedAddresses] : []
+}
+
 export function cachedLocalIpProbe(): LocalIpProbe {
   return Date.now() < expiresAt ? { ...cachedProbe } : emptyProbe()
 }
@@ -44,6 +50,7 @@ export function cachedLocalIpProbe(): LocalIpProbe {
 export function invalidateLocalIpv4(): void {
   networkRevision++
   cached = null
+  cachedAddresses = []
   cachedProbe = emptyProbe()
   expiresAt = 0
   const previous = pending
@@ -104,10 +111,15 @@ function browserLocalIpv4(): { promise: Promise<LocalResult>; cancel: () => void
     let channel: RTCDataChannel | undefined
     let sawMdns = false
     let done = false
+    const addresses = new Set<string>()
     let timer: ReturnType<typeof setTimeout> | undefined
     const finish = (value: LocalResult) => {
       if (done) return
       done = true
+      if (addresses.size) {
+        const collected = [...addresses]
+        value = result('success', null, 'webrtc', collected[0], collected)
+      }
       if (timer !== undefined) clearTimeout(timer)
       if (peer) {
         peer.onicecandidate = null
@@ -129,7 +141,7 @@ function browserLocalIpv4(): { promise: Promise<LocalResult>; cancel: () => void
         const literal = candidate.address || fields[4]
         if (typeof literal === 'string' && /\.local\.?$/i.test(literal)) sawMdns = true
         const address = normalizeLocalIpv4(literal)
-        if (address) finish(result('success', null, 'webrtc', address))
+        if (address && addresses.size < MAX_ADDRESSES) addresses.add(address)
       }
       peer.onicegatheringstatechange = () => {
         if (peer?.iceGatheringState === 'complete') noCandidate()
@@ -160,7 +172,8 @@ export function detectLocalIpv4(): Promise<string | null> {
   // #endif
   const promise = probe.promise.then(value => {
     if (revision !== networkRevision) return null
-    const { address, ...metadata } = value
+    const { address, addresses, ...metadata } = value
+    cachedAddresses = addresses
     cached = address
     cachedProbe = metadata
     expiresAt = Date.now() + (address ? SUCCESS_CACHE_MS : FAILURE_CACHE_MS)

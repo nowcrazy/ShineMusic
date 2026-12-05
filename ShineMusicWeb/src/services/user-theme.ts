@@ -12,9 +12,8 @@
  * session 模块调用 syncRemoteTheme()：远端启用 → 拉取配置与壁纸并应用；
  * 远端停用而本地处于 custom → 回退默认预设主题。
  */
-import { t } from '@/locale'
-import { API_PREFIX, assertAuthenticatedRequestAllowed, assertSessionRevisionCurrent, captureSessionRevision, fetchWithSession, http, refreshAccessToken, resolveUrl } from './http'
-import { getAccessToken } from './tokens'
+import { API_PREFIX, assertSessionRevisionCurrent, captureSessionRevision, downloadBlob, http } from './http'
+import { uploadMultipart } from './files'
 import {
   applyCustomTheme,
   applyTheme,
@@ -45,81 +44,12 @@ export function fetchMyTheme(): Promise<ApiUserTheme> {
  * @param filePath 本地图片临时路径（uni.chooseImage 返回的 tempFilePaths[0]）
  * @returns 上传成功后的完整主题配置
  *
- * 实现说明：
- * - H5 用原生 fetch + FormData（uni.uploadFile 对 blob: 临时路径的兼容性不稳，
- *   且其 fail 回调拿不到状态码）；401 时走与 http 层一致的单飞刷新后重试一次——
- *   常规 JSON 请求由 http 层自动刷新，文件上传这条手动带令牌的路径必须自己补齐，
- *   否则访问令牌过期时上传会静默失败（本地预览正常、服务端没存上）。
- * - 非 H5 仍走 uni.uploadFile（原生文件路径可用）。
+ * 鉴权、401 刷新、响应解析与会话隔离由统一 multipart 请求层处理。
  */
-export async function uploadWallpaper(filePath: string): Promise<ApiUserTheme> {
-  assertAuthenticatedRequestAllowed()
-  const revision = captureSessionRevision()
-  // #ifdef H5
-  if (typeof fetch === 'undefined') throw new Error(t('services.uploadNotSupported'))
-  const blob = await (await fetch(filePath)).blob()
-  const send = () => {
-    const form = new FormData()
-    form.append('wallpaper', blob, 'wallpaper')
-    const headers: Record<string, string> = {}
-    const token = getAccessToken()
-    if (token) headers.Authorization = `Bearer ${token}`
-    return fetchWithSession(resolveUrl(`${API_PREFIX}/me/theme/wallpaper`), {
-      method: 'POST',
-      headers,
-      body: form,
-    }, revision)
-  }
-  let response = await send()
-  if (response.status === 401 && (await refreshAccessToken())) {
-    response = await send()
-  }
-  const body = await response.json().catch(() => null)
-  assertSessionRevisionCurrent(revision)
-  if (response.status < 200 || response.status >= 300) {
-    const detail = (body as { error?: { message?: string } } | null)?.error
-    throw new Error(detail?.message || t('services.uploadFailedWithStatus', { status: response.status }))
-  }
-  return body as ApiUserTheme
-  // #endif
-  // #ifndef H5
-  // 401 时走单飞刷新后重试一次（与 http 层一致）：访问令牌过期时 uni.uploadFile 会静默失败
-  const sendOnce = () =>
-    new Promise<ApiUserTheme>((resolve, reject) => {
-      const token = getAccessToken()
-      const header: Record<string, string> = {}
-      if (token) header.Authorization = `Bearer ${token}`
-      uni.uploadFile({
-        url: resolveUrl(`${API_PREFIX}/me/theme/wallpaper`),
-        name: 'wallpaper',
-        filePath,
-        header,
-        success: (res) => {
-          try {
-            const body = typeof res.data === 'string' ? JSON.parse(res.data) : res.data
-            if (res.statusCode < 200 || res.statusCode >= 300) {
-              const detail = (body as { error?: { message?: string } })?.error
-              const error = new Error(detail?.message || t('services.uploadFailedWithStatus', { status: res.statusCode }))
-              ;(error as { status?: number }).status = res.statusCode
-              reject(error)
-              return
-            }
-            resolve(body as ApiUserTheme)
-          } catch (error) {
-            reject(new Error(error instanceof Error ? error.message : t('services.uploadResponseParseFailed')))
-          }
-        },
-        fail: (err) => reject(new Error(err.errMsg || t('services.uploadFailed'))),
-      })
-    })
-  try {
-    return await sendOnce()
-  } catch (error) {
-    const status = (error as { status?: number }).status
-    if (status === 401 && (await refreshAccessToken())) return sendOnce()
-    throw error
-  }
-  // #endif
+export function uploadWallpaper(filePath: string): Promise<ApiUserTheme> {
+  return uploadMultipart(`${API_PREFIX}/me/theme/wallpaper`, [
+    { field: 'wallpaper', source: filePath, filename: 'wallpaper' },
+  ])
 }
 
 /** 更新主题配置（色板/遮罩/启用开关；颜色传 null 表示清除该槽位） */
@@ -164,49 +94,14 @@ function toConfig(remote: ApiUserTheme): CustomThemeConfig {
  */
 export async function fetchWallpaperObjectUrl(): Promise<string | null> {
   const revision = captureSessionRevision()
-  // #ifdef H5
   try {
     if (typeof document === 'undefined') return null
-    const send = async () => {
-      const headers: Record<string, string> = {}
-      const token = getAccessToken()
-      if (token) headers.Authorization = `Bearer ${token}`
-      return fetchWithSession(resolveUrl(`${API_PREFIX}/me/theme/wallpaper`), { headers }, revision)
-    }
-    let response = await send()
-    if (response.status === 401 && (await refreshAccessToken())) {
-      response = await send()
-    }
-    if (!response.ok) return null
-    const blob = await response.blob()
+    const blob = await downloadBlob(`${API_PREFIX}/me/theme/wallpaper`, revision)
     assertSessionRevisionCurrent(revision)
     return URL.createObjectURL(blob)
   } catch {
     return null
   }
-  // #endif
-  // #ifndef H5
-  // App 端无 blob/objectURL：带鉴权下载到本地临时文件，返回本地路径供 CSS/缩略图直接引用
-  try {
-    const downloadOnce = () =>
-      new Promise<{ statusCode: number; tempFilePath: string }>((resolve, reject) => {
-        const headers: Record<string, string> = {}
-        const token = getAccessToken()
-        if (token) headers.Authorization = `Bearer ${token}`
-        uni.downloadFile({
-          url: resolveUrl(`${API_PREFIX}/me/theme/wallpaper`),
-          header: headers,
-          success: (res) => resolve({ statusCode: res.statusCode, tempFilePath: res.tempFilePath }),
-          fail: reject,
-        })
-      })
-    let res = await downloadOnce()
-    if (res.statusCode === 401 && (await refreshAccessToken())) res = await downloadOnce()
-    return res.statusCode === 200 && res.tempFilePath ? res.tempFilePath : null
-  } catch {
-    return null
-  }
-  // #endif
 }
 
 /**

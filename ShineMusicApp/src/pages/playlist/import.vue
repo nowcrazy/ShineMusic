@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
 /**
  * 歌单解析导入页：粘贴外部平台（网易云/QQ 音乐/酷我/酷狗/汽水/YouTube Music）分享链接，
  * 解析预览（标记已匹配曲库的曲目）→ 一键导入生成新歌单，未匹配曲目后台静默下载补齐。
@@ -118,7 +119,7 @@ async function handleImport() {
       </view>
     </template>
 
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer style="--player-spacer-height: 120rpx" />
   </scroll-view>
 </template>
 
@@ -155,7 +156,6 @@ async function handleImport() {
 .track-status.pending { color: var(--sm-text-3); }
 .spin { animation: sm-spin 1s linear infinite; }
 @keyframes sm-spin { to { transform: rotate(360deg); } }
-.page-bottom-spacer { height: 120rpx; }
 .url-card { padding: 40rpx; background: var(--sm-surface); border-radius: var(--sm-radius-card); }
 .url-input { min-height: 48px; font-size: 16px; }
 .page-sub, .track-artist { font-size: 24rpx; }

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
+import PageState from '@/components/PageState.vue'
+import TrackListHeader from '@/components/TrackListHeader.vue'
 /**
  * 播放历史页：按曲目聚类的最近收听记录（最近收听时间 + 累计播放次数）。
  * 数据来自 GET /me/history（鉴权），复用 TrackRow 渲染，支持分页加载。
@@ -69,8 +72,8 @@ onReachBottom(loadMore)
 
 <template>
   <view class="history-page">
-    <view v-if="loading" class="page-state">{{ t('history.loading') }}</view>
-    <view v-else-if="loadError" class="page-state">{{ t('history.loadError') }}</view>
+    <PageState v-if="loading" class="page-state" :text="t('history.loading')" />
+    <PageState v-else-if="loadError" class="page-state" :text="t('history.loadError')" />
     <template v-else>
       <EmptyState
         v-if="!isAuthenticated"
@@ -87,7 +90,7 @@ onReachBottom(loadMore)
         :hint="t('history.emptyHint')"
       />
       <template v-else>
-        <view class="list-head"><text class="list-count">{{ t('history.totalCount', { count: total }) }}</text></view>
+        <TrackListHeader class="list-head" variant="card" :label="t('history.totalCount', { count: total })" />
         <view v-for="entry in entries" :key="entry.track.id" class="history-item">
           <view class="hi-head">
             <text class="hi-date">{{ historyLabel(entry.lastPlayedAt) }}</text>
@@ -98,20 +101,17 @@ onReachBottom(loadMore)
         <view v-if="hasMore" class="load-more" @tap="loadMore">{{ t('history.loadMore') }}</view>
       </template>
     </template>
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer />
   </view>
   <PlayerBar />
 </template>
 
 <style lang="scss" scoped>
 .history-page { min-height: 100vh; padding: 24rpx 40rpx 60rpx; background: var(--sm-page-bg); box-sizing: border-box; }
-.page-state { padding: 100rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
-.list-head { padding: 24rpx 32rpx; margin-bottom: 32rpx; background: var(--sm-surface); border: 1px solid var(--sm-border); border-radius: var(--sm-radius-card); }
-.list-count { color: var(--sm-text-2); font-size: 18rpx; }
+.page-state { --page-state-padding: 100rpx 20rpx; }
 .history-item { margin-bottom: 28rpx; }
 .hi-head { display: flex; align-items: center; justify-content: space-between; padding: 20rpx 8rpx; margin-top: 24rpx; }
 .hi-date { color: var(--sm-text); font-size: 30rpx; font-weight: 700; }
 .hi-count { color: var(--sm-text-2); font-size: 24rpx; }
 .load-more { padding: 30rpx 0 10rpx; color: var(--sm-accent); font-size: 18rpx; text-align: center; }
-.page-bottom-spacer { height: 180rpx; }
 </style>

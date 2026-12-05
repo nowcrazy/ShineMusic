@@ -25,7 +25,7 @@ import { formatDateTime } from '@/utils/format'
 import { describeIp } from '@/utils/ip'
 import { clientPlatformLabel } from '@/utils/client-platform'
 import AuditNetworkStatus from '@/components/AuditNetworkStatus.vue'
-import { probeStatusLabel } from '@/utils/network-probe'
+import { localIpAddresses, probeStatusLabel } from '@/utils/network-probe'
 
 const activeTab = ref<'login' | 'operation'>('login')
 
@@ -197,12 +197,12 @@ onMounted(loadLogin)
             <el-button size="small" type="primary" plain @click="searchLogin">搜索</el-button>
           </div>
 
-          <el-table :data="loginRows" v-loading="loginLoading" size="default" empty-text="暂无登录日志" max-height="55vh">
+          <el-table class="audit-table" scrollbar-always-on :data="loginRows" v-loading="loginLoading" size="default" empty-text="暂无登录日志" max-height="var(--audit-table-max-height)">
             <el-table-column label="时间" prop="createdAtUtc" sortable width="170">
               <template #default="{ row }">{{ formatDateTime(row.createdAtUtc) }}</template>
             </el-table-column>
-            <el-table-column label="账号" prop="login" sortable min-width="180" show-overflow-tooltip />
-            <el-table-column label="结果" prop="result" sortable width="130">
+            <el-table-column label="账号" prop="login" sortable width="100" show-overflow-tooltip />
+            <el-table-column label="结果" prop="result" sortable width="90">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.result === 'success' ? 'success' : 'danger'">
                   {{ row.result === 'success' ? '成功' : '失败' }}
@@ -212,20 +212,20 @@ onMounted(loadLogin)
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="平台" prop="clientPlatform" sortable width="100">
+            <el-table-column label="平台" prop="clientPlatform" sortable width="80">
               <template #default="{ row }">{{ clientPlatformLabel(row) }}</template>
             </el-table-column>
-            <el-table-column label="入口" prop="clientType" sortable width="110">
+            <el-table-column label="入口" prop="clientType" sortable width="100">
               <template #default="{ row }">
                 <el-tag size="small" :type="clientTag(row.clientType).type" effect="plain">
                   {{ clientTag(row.clientType).label }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="设备" prop="deviceInfo" sortable min-width="180" show-overflow-tooltip>
+            <el-table-column label="设备" prop="deviceInfo" sortable min-width="260" show-overflow-tooltip>
               <template #default="{ row }">{{ row.deviceInfo || '—' }}</template>
             </el-table-column>
-            <el-table-column label="访问 IP" prop="ip" sortable :sort-by="ipSortValue" min-width="220">
+            <el-table-column label="访问 IP" prop="ip" sortable :sort-by="ipSortValue" min-width="200">
               <template #header>
                 <el-tooltip content="登录或操作请求经可信代理处理后的来源地址，可能是代理出口；与探测结果分开保存。" placement="top">
                   <span class="ip-column-label">访问 IP</span>
@@ -244,10 +244,10 @@ onMounted(loadLogin)
                 <span v-else class="text-faint">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="直连检测 IP" prop="directIp" sortable min-width="190">
+            <el-table-column label="公网出口 IP" prop="directIp" sortable min-width="160">
               <template #header>
-                <el-tooltip content="专用检测服务观测的公网出口；须配置专用域名及代理 DIRECT 规则，探测成功本身不证明规则已生效。" placement="top">
-                  <span class="ip-column-label">直连检测 IP</span>
+                <el-tooltip content="通过第三方服务查询该次请求的公网 IPv4 出口，可能是代理或 VPN 出口，不保证绕过代理。" placement="top">
+                  <span class="ip-column-label">公网出口 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
@@ -255,18 +255,18 @@ onMounted(loadLogin)
                 <span v-else class="text-faint">{{ probeStatusLabel(row.directIpStatus) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="局域网 IP" prop="localIpv4" sortable min-width="150">
+            <el-table-column label="本机内网地址" prop="localIpv4" sortable min-width="170">
               <template #header>
-                <el-tooltip content="客户端实际提供的局域网 IPv4，仅作辅助信息；不从请求来源推断设备地址。采集原因见状态列。" placement="top">
-                  <span class="ip-column-label">局域网 IP</span>
+                <el-tooltip content="客户端提供的本机内网 IPv4 候选，可能包含虚拟网卡；浏览器可能隐藏部分地址，无法据此确定 Wi-Fi 或默认网卡。" placement="top">
+                  <span class="ip-column-label">本机内网地址</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
-                <span v-if="row.localIpv4" class="mono ip-public">{{ row.localIpv4 }}</span>
+                <div v-if="localIpAddresses(row).length" class="mono ip-public"><div v-for="address in localIpAddresses(row)" :key="address">{{ address }}</div></div>
                 <span v-else class="text-faint">{{ probeStatusLabel(row.localIpv4Status) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="采集状态" min-width="240">
+            <el-table-column label="采集状态" min-width="260">
               <template #default="{ row }"><AuditNetworkStatus :row="row" /></template>
             </el-table-column>
           </el-table>
@@ -317,7 +317,7 @@ onMounted(loadLogin)
             <el-button size="small" type="primary" plain @click="searchOperations">搜索</el-button>
           </div>
 
-          <el-table :data="opRows" v-loading="opLoading" size="default" empty-text="暂无操作日志" max-height="55vh">
+          <el-table class="audit-table" scrollbar-always-on :data="opRows" v-loading="opLoading" size="default" empty-text="暂无操作日志" max-height="var(--audit-table-max-height)">
             <el-table-column label="时间" prop="createdAtUtc" sortable width="170">
               <template #default="{ row }">{{ formatDateTime(row.createdAtUtc) }}</template>
             </el-table-column>
@@ -352,10 +352,10 @@ onMounted(loadLogin)
                 </span>
               </template>
             </el-table-column>
-            <el-table-column label="平台" prop="clientPlatform" sortable width="100">
+            <el-table-column label="平台" prop="clientPlatform" sortable width="80">
               <template #default="{ row }">{{ clientPlatformLabel(row, isSystemActor(row)) }}</template>
             </el-table-column>
-            <el-table-column label="入口" prop="clientType" sortable width="110">
+            <el-table-column label="入口" prop="clientType" sortable width="100">
               <template #default="{ row }">
                 <el-tag size="small" :type="clientTag(row.clientType).type" effect="plain">
                   {{ clientTag(row.clientType).label }}
@@ -384,10 +384,10 @@ onMounted(loadLogin)
                 <span v-else class="text-faint">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="直连检测 IP" prop="directIp" sortable min-width="190">
+            <el-table-column label="公网出口 IP" prop="directIp" sortable min-width="160">
               <template #header>
-                <el-tooltip content="专用检测服务观测的公网出口；须配置专用域名及代理 DIRECT 规则，探测成功本身不证明规则已生效。" placement="top">
-                  <span class="ip-column-label">直连检测 IP</span>
+                <el-tooltip content="通过第三方服务查询该次请求的公网 IPv4 出口，可能是代理或 VPN 出口，不保证绕过代理。" placement="top">
+                  <span class="ip-column-label">公网出口 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
@@ -395,18 +395,18 @@ onMounted(loadLogin)
                 <span v-else class="text-faint">{{ probeStatusLabel(row.directIpStatus) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="局域网 IP" prop="localIpv4" sortable min-width="150">
+            <el-table-column label="本机内网地址" prop="localIpv4" sortable min-width="170">
               <template #header>
-                <el-tooltip content="客户端实际提供的局域网 IPv4，仅作辅助信息；不从请求来源推断设备地址。采集原因见状态列。" placement="top">
-                  <span class="ip-column-label">局域网 IP</span>
+                <el-tooltip content="客户端提供的本机内网 IPv4 候选，可能包含虚拟网卡；浏览器可能隐藏部分地址，无法据此确定 Wi-Fi 或默认网卡。" placement="top">
+                  <span class="ip-column-label">本机内网地址</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
-                <span v-if="row.localIpv4" class="mono ip-public">{{ row.localIpv4 }}</span>
+                <div v-if="localIpAddresses(row).length" class="mono ip-public"><div v-for="address in localIpAddresses(row)" :key="address">{{ address }}</div></div>
                 <span v-else class="text-faint">{{ probeStatusLabel(row.localIpv4Status) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="采集状态" min-width="240">
+            <el-table-column label="采集状态" min-width="260">
               <template #default="{ row }"><AuditNetworkStatus :row="row" /></template>
             </el-table-column>
           </el-table>
@@ -425,6 +425,37 @@ onMounted(loadLogin)
 </template>
 
 <style scoped>
+/* 表体仍由 max-height 限高，横向滚动时额外为滚动条预留 12px。 */
+.audit-table {
+  --audit-table-max-height: 55vh;
+}
+
+.audit-table.el-table--scrollable-x {
+  max-height: calc(var(--audit-table-max-height) + 12px) !important;
+}
+
+/* 横向滚动条独占一行，避免覆盖可视区域底部的日志文字。 */
+.audit-table.el-table--scrollable-x :deep(.el-scrollbar) {
+  display: flex;
+  flex-direction: column;
+}
+
+.audit-table.el-table--scrollable-x :deep(.el-scrollbar__wrap) {
+  min-height: 0;
+  flex: 1;
+}
+
+.audit-table.el-table--scrollable-x :deep(.el-scrollbar__bar.is-horizontal) {
+  position: relative;
+  inset: auto;
+  flex-shrink: 0;
+  margin: 4px 2px 2px;
+}
+
+.audit-table.el-table--scrollable-x :deep(.el-scrollbar__bar.is-vertical) {
+  bottom: 14px;
+}
+
 .filters {
   display: flex;
   gap: 8px;
@@ -432,7 +463,9 @@ onMounted(loadLogin)
 }
 
 .reason {
-  margin-left: 6px;
+  display: block;
+  margin-top: 2px;
+  line-height: 18px;
   color: var(--adm-text-2);
   font-size: 12px;
 }

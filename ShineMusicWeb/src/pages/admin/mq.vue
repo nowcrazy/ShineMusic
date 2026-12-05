@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminLoadError from '@/components/common/AdminLoadError.vue'
 /**
  * 消息队列监控：查看 RabbitMQ 各队列的积压、处理中、在线消费者与收发速率，支持 10s 自动刷新。
  * 数据来自后端转发的 RabbitMQ Management HTTP API；插件不可达时提示 502 原因。
@@ -491,7 +492,7 @@ onUnmounted(() => applyAutoRefresh(false))
 
       <el-tabs v-model="reliabilityTab" @tab-change="changeReliabilityTab">
         <el-tab-pane label="消费者失败消息" name="dead-letters">
-          <el-alert v-if="deadLettersError" type="error" :closable="false" show-icon :title="deadLettersError" />
+          <AdminLoadError v-if="deadLettersError" :message="deadLettersError" />
           <el-table v-loading="deadLettersLoading" :data="deadLetters ? [...deadLetters.items] : []" row-key="id" empty-text="没有失败消息">
             <el-table-column label="时间" prop="failedAtUtc" sortable min-width="165">
               <template #default="{ row }">{{ formatTaskDate(row.failedAtUtc) }}</template>
@@ -531,7 +532,7 @@ onUnmounted(() => applyAutoRefresh(false))
         </el-tab-pane>
 
         <el-tab-pane label="Outbox 投递失败" name="outbox">
-          <el-alert v-if="outboxError" type="error" :closable="false" show-icon :title="outboxError" />
+          <AdminLoadError v-if="outboxError" :message="outboxError" />
           <el-table v-loading="outboxLoading" :data="failedOutbox ? [...failedOutbox.items] : []" row-key="id" empty-text="没有达到重试上限的消息">
             <el-table-column label="创建时间" prop="createdAtUtc" sortable min-width="165">
               <template #default="{ row }">{{ formatTaskDate(row.createdAtUtc) }}</template>

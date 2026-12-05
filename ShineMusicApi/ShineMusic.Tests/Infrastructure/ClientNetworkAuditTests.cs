@@ -185,6 +185,7 @@ public sealed class ClientNetworkAuditTests
             context.Request.Headers[prefix + "-Reason"] = "network_error";
         }
         context.Request.Headers["X-Client-Local-IPv4"] = "192.168.1.5";
+        context.Request.Headers["X-Client-Local-IPv4s"] = "10.1.2.3,192.168.1.5";
         var details = ClientNetworkAudit.Resolve(context);
         Assert.Equal(status, details.DirectIpStatus);
         Assert.Equal(status, details.LocalIpv4Status);
@@ -193,6 +194,7 @@ public sealed class ClientNetworkAuditTests
         Assert.Equal("network_error", details.DirectIpReason);
         Assert.Null(details.DirectIp);
         Assert.Null(details.LocalIpv4);
+        Assert.Empty(details.LocalIpv4s!);
     }
 
     [Theory]
@@ -298,6 +300,129 @@ public sealed class ClientNetworkAuditTests
             context.Request.Headers["X-Client-Direct-IP-Reason"] = reason;
             Assert.Null(ClientNetworkAudit.Resolve(context).DirectIpReason);
         }
+    }
+
+    [Theory]
+    [InlineData("10.0.0.1,172.16.0.1,172.31.255.255,192.168.1.2", "10.0.0.1|172.16.0.1|172.31.255.255|192.168.1.2")]
+    [InlineData("192.168.1.2,10.0.0.1,192.168.1.2,10.0.0.2", "192.168.1.2|10.0.0.1|10.0.0.2")]
+    public void List_only_reports_succeed_and_preserve_first_occurrence_order(string header, string expected)
+    {
+        using var services = Services(new NetworkTestClock(Now));
+        var context = Request(services);
+        context.Request.Headers["X-Client-Local-IPv4s"] = header;
+        var details = ClientNetworkAudit.Resolve(context);
+        Assert.Equal(expected.Split('|'), details.LocalIpv4s);
+        Assert.Equal(expected.Split('|')[0], details.LocalIpv4);
+        Assert.Equal("success", details.LocalIpv4Status);
+        Assert.Equal("client_reported", details.LocalIpv4Source);
+        Assert.Equal("内网 192.168.10.1", ClientIp.Resolve(context));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("10.0.0.1,")]
+    [InlineData(",10.0.0.1")]
+    [InlineData("10.0.0.1,,192.168.1.2")]
+    [InlineData("10.0.0.1, 192.168.1.2")]
+    [InlineData("10.0.0.1,192.168.1.2 ")]
+    [InlineData("10.0.0.1,192.168.01.2")]
+    [InlineData("10.0.0.1,100.64.0.1")]
+    [InlineData("10.0.0.1,172.15.0.1")]
+    [InlineData("10.0.0.1,172.32.0.1")]
+    [InlineData("10.0.0.1,8.8.8.8")]
+    [InlineData("10.0.0.1,127.0.0.1")]
+    [InlineData("10.0.0.1,169.254.1.1")]
+    [InlineData("10.0.0.1,fd00::1")]
+    [InlineData("10.0.0.1,::ffff:192.168.1.2")]
+    [InlineData("10.0.0.1,device.local")]
+    [InlineData("10.0.0.1,10.1")]
+    [InlineData("10.0.0.1,0x0a000001")]
+    public void Invalid_list_is_rejected_whole_and_independently_falls_back_to_single(string header)
+    {
+        using var services = Services(new NetworkTestClock(Now));
+        var context = Request(services);
+        context.Request.Headers["X-Client-Local-IPv4s"] = header;
+        context.Request.Headers["X-Client-Local-IP-Status"] = "success";
+        var rejected = ClientNetworkAudit.Resolve(context);
+        Assert.Null(rejected.LocalIpv4);
+        Assert.Empty(rejected.LocalIpv4s!);
+        Assert.Equal("failed", rejected.LocalIpv4Status);
+        Assert.Equal("invalid_ip", rejected.LocalIpv4Reason);
+        context.Request.Headers["X-Client-Local-IPv4"] = "192.168.2.3";
+        var fallback = ClientNetworkAudit.Resolve(context);
+        Assert.Equal(new[] { "192.168.2.3" }, fallback.LocalIpv4s);
+        Assert.Equal("192.168.2.3", fallback.LocalIpv4);
+        Assert.Equal("success", fallback.LocalIpv4Status);
+    }
+
+    [Fact]
+    public void List_enforces_raw_item_count_and_255_character_limit_before_deduplication()
+    {
+        using var services = Services(new NetworkTestClock(Now));
+        var context = Request(services);
+        var maximum = string.Join(',', Enumerable.Repeat("192.168.255.255", 16));
+        // RFC1918 addresses have at most 15 characters; this value reaches 255 exactly.
+        Assert.Equal(255, maximum.Length);
+        context.Request.Headers["X-Client-Local-IPv4s"] = maximum;
+        Assert.Equal(new[] { "192.168.255.255" }, ClientNetworkAudit.Resolve(context).LocalIpv4s);
+        foreach (var invalid in new[] { maximum + ",", string.Join(',', Enumerable.Repeat("10.0.0.1", 17)) })
+        {
+            context.Request.Headers["X-Client-Local-IPv4s"] = invalid;
+            Assert.Empty(ClientNetworkAudit.Resolve(context).LocalIpv4s!);
+            context.Request.Headers["X-Client-Local-IPv4"] = "10.2.3.4";
+            Assert.Equal(new[] { "10.2.3.4" }, ClientNetworkAudit.Resolve(context).LocalIpv4s);
+            context.Request.Headers.Remove("X-Client-Local-IPv4");
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("success")]
+    public void Valid_list_wins_conflicting_or_invalid_single_header(string? status)
+    {
+        using var services = Services(new NetworkTestClock(Now));
+        var context = Request(services);
+        if (status is not null) context.Request.Headers["X-Client-Local-IP-Status"] = status;
+        context.Request.Headers["X-Client-Local-IPv4s"] = "10.1.2.3,192.168.1.2";
+        foreach (var single in new[] { "192.168.2.3", "invalid" })
+        {
+            context.Request.Headers["X-Client-Local-IPv4"] = single;
+            var details = ClientNetworkAudit.Resolve(context);
+            Assert.Equal("10.1.2.3", details.LocalIpv4);
+            Assert.Equal(new[] { "10.1.2.3", "192.168.1.2" }, details.LocalIpv4s);
+            Assert.Equal("success", details.LocalIpv4Status);
+        }
+    }
+
+    [Fact]
+    public void Multiple_list_header_values_are_rejected_and_old_single_still_succeeds()
+    {
+        using var services = Services(new NetworkTestClock(Now));
+        var context = Request(services);
+        context.Request.Headers["X-Client-Local-IPv4s"] = new StringValues(["10.1.2.3", "192.168.1.2"]);
+        Assert.Empty(ClientNetworkAudit.Resolve(context).LocalIpv4s!);
+        context.Request.Headers["X-Client-Local-IPv4"] = "172.16.1.2";
+        Assert.Equal(new[] { "172.16.1.2" }, ClientNetworkAudit.Resolve(context).LocalIpv4s);
+        context.Request.Headers.Remove("X-Client-Local-IPv4s");
+        Assert.Equal(new[] { "172.16.1.2" }, ClientNetworkAudit.Resolve(context).LocalIpv4s);
+    }
+
+    [Theory]
+    [InlineData("invented", "webrtc", "invalid_status")]
+    [InlineData("success", "invented", "invalid_source")]
+    public void Invalid_status_or_source_clears_both_local_fields(string status, string source, string reason)
+    {
+        using var services = Services(new NetworkTestClock(Now));
+        var context = Request(services);
+        context.Request.Headers["X-Client-Local-IPv4s"] = "10.1.2.3,192.168.1.2";
+        context.Request.Headers["X-Client-Local-IPv4"] = "172.16.1.2";
+        context.Request.Headers["X-Client-Local-IP-Status"] = status;
+        context.Request.Headers["X-Client-Local-IP-Source"] = source;
+        var details = ClientNetworkAudit.Resolve(context);
+        Assert.Null(details.LocalIpv4);
+        Assert.Empty(details.LocalIpv4s!);
+        Assert.Equal("failed", details.LocalIpv4Status);
+        Assert.Equal(reason, details.LocalIpv4Reason);
     }
 
     private static ServiceProvider Services(NetworkTestClock clock) => new ServiceCollection()

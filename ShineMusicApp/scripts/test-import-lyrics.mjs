@@ -86,7 +86,18 @@ function formHarness(web = false) {
   const module = { exports: {} }
   vm.runInNewContext(code, {
     module, exports: module.exports,
-    require: name => { assert.ok(deps[name], `Unexpected dependency: ${name}`); return deps[name] },
+    require: name => {
+      // This harness executes form logic without rendering child components.
+      // Resolve real component files so UI extraction does not break these
+      // tests, while missing files and unmocked services still fail explicitly.
+      if (name.startsWith('@/components/') && name.endsWith('.vue')) {
+        const sourceRoot = new URL(web ? '../../ShineMusicWeb/src/' : '../src/', import.meta.url)
+        assert.ok(fs.existsSync(new URL(name.slice(2), sourceRoot)), `Missing component: ${name}`)
+        return { default: {} }
+      }
+      assert.ok(deps[name], `Unexpected dependency: ${name}`)
+      return deps[name]
+    },
     uni: {
       showToast: ({ title }) => notices.push(title),
       chooseFile: options => { uploaded = options.success({ tempFiles: [{ path: '/picked/new.lrc' }] }) },

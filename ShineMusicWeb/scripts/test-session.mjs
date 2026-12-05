@@ -350,4 +350,20 @@ await test('protected 503 suspends permissions and unavailable sessions still ex
   assert.equal(x.tokens.hasSession(), false)
 })
 
+await test('server changes end the active session and clear its personal state synchronously', async () => {
+  const x = setup()
+  await x.authenticate()
+  const generation = x.session.sessionGeneration.value
+  const library = x.load('services/library')
+  library.favoriteTracks.value = [{ id: 'private-A' }]
+  x.http.setApiBaseOverride('https://other.test')
+  assert.equal(x.session.sessionStatus.value, 'anonymous')
+  assert.equal(x.session.currentUser.value, null)
+  assert.equal(x.tokens.getAccessToken(), '')
+  assert.equal(x.tokens.getRefreshToken(), '')
+  assert.ok(x.session.sessionGeneration.value > generation)
+  assert.deepEqual(Array.from(library.favoriteTracks.value), [])
+  await assert.rejects(x.http.http.get('/api/v1/me/library'), e => e.code === 'session_unavailable')
+})
+
 console.log(`A08 Web behavior: ${passed}/${passed} passed`)

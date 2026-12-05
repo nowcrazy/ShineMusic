@@ -1,6 +1,6 @@
 /** 公网 IPv4 探测结果仅供日志展示，不替代服务端看到的请求来源地址。 */
 const PROBE_URL = 'https://ipv4.icanhazip.com'
-const PROBE_TIMEOUT_MS = 1500
+const PROBE_TIMEOUT_MS = 10_000
 const SUCCESS_CACHE_MS = 60_000
 const FAILURE_CACHE_MS = 5_000
 

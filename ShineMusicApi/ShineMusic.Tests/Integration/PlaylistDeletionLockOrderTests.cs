@@ -1,8 +1,5 @@
-using System.Security.Claims;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Mvc;
-using ShineMusic.Api.Controllers;
 using ShineMusic.Model.Entities;
+using ShineMusic.Repository.Persistence;
 using ShineMusic.Tests.Acceptance;
 using Xunit;
 
@@ -11,17 +8,6 @@ namespace ShineMusic.Tests.Integration;
 [Collection("Source download database acceptance")]
 public sealed class PlaylistDeletionLockOrderTests
 {
-    private static UserCollectionController Controller(Guid userId) => new()
-    {
-        ControllerContext = new ControllerContext
-        {
-            HttpContext = new DefaultHttpContext
-            {
-                User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", userId.ToString())], "test"))
-            }
-        }
-    };
-
     [Fact]
     public async Task Playlist_deletion_locks_parent_before_children_in_the_settlers_lock_order()
     {
@@ -41,10 +27,10 @@ public sealed class PlaylistDeletionLockOrderTests
             writes.Add(statement);
         };
 
-        var response = await Controller(owner).DeletePlaylist(playlist.Id, fixture.Db, default);
+        var deleted = await new SqlSugarPlaylistStore(fixture.Db).DeleteAsync(playlist.Id, owner, audit: null, default);
         fixture.Db.Aop.OnLogExecuting = null;
 
-        Assert.Equal(204, Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode);
+        Assert.True(deleted);
         Assert.Equal(3, writes.Count);
         Assert.StartsWith("UPDATE", writes[0], StringComparison.OrdinalIgnoreCase);
         Assert.Contains("user_playlists", writes[0], StringComparison.OrdinalIgnoreCase);
@@ -73,10 +59,10 @@ public sealed class PlaylistDeletionLockOrderTests
                 || sql.TrimStart().StartsWith("DELETE", StringComparison.OrdinalIgnoreCase)) writes++;
         };
 
-        var response = await Controller(Guid.NewGuid()).DeletePlaylist(playlist.Id, fixture.Db, default);
+        var deleted = await new SqlSugarPlaylistStore(fixture.Db).DeleteAsync(playlist.Id, Guid.NewGuid(), audit: null, default);
         fixture.Db.Aop.OnLogExecuting = null;
 
-        Assert.Equal(404, Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode);
+        Assert.False(deleted);
         Assert.Equal(0, writes);
         Assert.Single(fixture.Db.Queryable<UserPlaylist>().ToList());
         Assert.Single(fixture.Db.Queryable<UserPlaylistTrack>().ToList());

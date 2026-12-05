@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
@@ -80,7 +81,7 @@ public sealed class CatalogController : ControllerBase
 
         var tracks = await query.Skip((pageNumber - 1) * size).Take(size).ToListAsync(cancellationToken);
         await CatalogQueries.HydrateTracksAsync(db, tracks, cancellationToken);
-        return Results.Ok(new PageResult<TrackDto>(tracks.Select(ToDto).ToArray(), pageNumber, size, total));
+        return Results.Ok(new PageResult<TrackDto>(tracks.Select(TrackDtoMapper.ToDto).ToArray(), pageNumber, size, total));
     }
 
     [HttpGet("tracks/{trackId:guid}", Name = "GetTrack")]
@@ -98,7 +99,7 @@ public sealed class CatalogController : ControllerBase
             track = privateTrack;
         }
         await CatalogQueries.HydrateTracksAsync(db, [track], cancellationToken);
-        return Results.Ok(ToDto(track));
+        return Results.Ok(TrackDtoMapper.ToDto(track));
     }
 
     [HttpGet("tracks/{trackId:guid}/stream", Name = "StreamTrack")]
@@ -205,7 +206,7 @@ public sealed class CatalogController : ControllerBase
                 link.Artist = linkArtist;
         album.AlbumArtists = albumArtists;
 
-        // 水合：专辑内已发布曲目（含完整导航，供 ToDto 映射）。
+        // 水合：专辑内已发布曲目（含完整导航，供 TrackDtoMapper.ToDto 映射）。
         var tracks = await db.Queryable<Track>()
             .Where(track => track.AlbumId == album.Id && track.PublishedAt.HasValue)
             .ToListAsync(cancellationToken);
@@ -213,7 +214,7 @@ public sealed class CatalogController : ControllerBase
         album.Tracks = tracks;
 
         var trackDtos = album.Tracks.OrderBy(track => track.DiscNumber).ThenBy(track => track.TrackNumber).ThenBy(track => track.Title)
-            .Select(ToDto).ToArray();
+            .Select(TrackDtoMapper.ToDto).ToArray();
         return Results.Ok(new AlbumDetailDto(
             album.Id,
             album.Title,
@@ -283,7 +284,7 @@ public sealed class CatalogController : ControllerBase
         foreach (var link in artist.AlbumArtists)
             link.Album = albumMap[link.AlbumId];
 
-        // 水合：艺人的已发布曲目（含完整导航，供 ToDto 映射）。
+        // 水合：艺人的已发布曲目（含完整导航，供 TrackDtoMapper.ToDto 映射）。
         var trackLinks = await db.Queryable<TrackArtist>().Where(link => link.ArtistId == artist.Id).ToListAsync(cancellationToken);
         var trackIds = trackLinks.Select(link => link.TrackId).Distinct().ToList();
         var tracks = trackIds.Count == 0
@@ -300,7 +301,7 @@ public sealed class CatalogController : ControllerBase
             .DistinctBy(album => album.Id)
             .OrderBy(album => album.Title)
             .Select(album => new AlbumSummaryDto(album.Id, album.Title)).ToArray();
-        var trackDtos = artist.TrackArtists.Select(link => link.Track).OrderBy(track => track.Title).Select(ToDto).ToArray();
+        var trackDtos = artist.TrackArtists.Select(link => link.Track).OrderBy(track => track.Title).Select(TrackDtoMapper.ToDto).ToArray();
         return Results.Ok(new ArtistDetailDto(artist.Id, artist.Name, artist.Biography, albumSummaries, trackDtos));
     }
 
@@ -372,7 +373,7 @@ public sealed class CatalogController : ControllerBase
         foreach (var link in collection.CollectionTracks)
             link.Track = trackMap[link.TrackId];
 
-        var trackDtos = collection.CollectionTracks.OrderBy(link => link.SortOrder).Select(link => ToDto(link.Track)).ToArray();
+        var trackDtos = collection.CollectionTracks.OrderBy(link => link.SortOrder).Select(link => TrackDtoMapper.ToDto(link.Track)).ToArray();
         return Results.Ok(new CollectionDetailDto(collection.Id, collection.Title, collection.Description, ArtworkUrl(collection.ArtworkId), trackDtos));
     }
 
@@ -442,35 +443,15 @@ public sealed class CatalogController : ControllerBase
             var featuredTrackMap = featuredTracks.ToDictionary(track => track.Id);
             featuredTrack = links.OrderBy(link => link.SortOrder)
                 .Where(link => featuredTrackMap.ContainsKey(link.TrackId))
-                .Select(link => ToDto(featuredTrackMap[link.TrackId]))
+                .Select(link => TrackDtoMapper.ToDto(featuredTrackMap[link.TrackId]))
                 .FirstOrDefault();
         }
         var homeDto = new MusicHomeDto(
             featuredTrack,
             collectionSummaries,
-            new PageResult<TrackDto>(recentTracks.Select(ToDto).ToArray(), 1, DefaultPageSize, totalTracks));
+            new PageResult<TrackDto>(recentTracks.Select(TrackDtoMapper.ToDto).ToArray(), 1, DefaultPageSize, totalTracks));
         await cache.SetStringAsync(HomeCacheKey, JsonSerializer.Serialize(homeDto), HomeCacheOptions, cancellationToken);
         return Results.Ok(homeDto);
-    }
-
-    internal static TrackDto ToDto(Track track)
-    {
-        var primaryAsset = track.MediaAssets.FirstOrDefault(asset => asset.IsPrimary) ?? track.MediaAssets.FirstOrDefault();
-        return new TrackDto(
-            track.Id,
-            track.Title,
-            track.TrackArtists.Where(link => link.Artist is not null).Select(link => new ArtistSummaryDto(link.Artist.Id, link.Artist.Name)).ToArray(),
-            track.Album is null ? null : new AlbumSummaryDto(track.Album.Id, track.Album.Title),
-            track.TrackNumber,
-            track.DiscNumber,
-            track.ReleaseYear,
-            track.TrackGenres.Select(link => link.Genre.Name).Where(name => !name.Contains('\uFFFD')).Order().ToArray(),
-            track.DurationMs,
-            ArtworkUrl(track.ArtworkId ?? track.Album?.ArtworkId),
-            primaryAsset is null ? null : new AudioDto(primaryAsset.Container, primaryAsset.Codec, primaryAsset.BitrateKbps),
-            track.ReleaseDate, track.Isrc, MetadataMerge.List(track.AlbumArtistsJson), MetadataMerge.List(track.OriginalGenresJson).Where(name => !name.Contains('\uFFFD')).ToArray(),
-            ExtensionMetadataDocument.Read(track.ExtensionMetadataJson), track.RegionCategory,
-            CatalogMetadataCompleteness.MissingFields(track));
     }
 
     /// <summary>批量构造歌单摘要：按集合 Id 统计各自「已发布曲目」数量（数据库行数口径），再映射 DTO。</summary>

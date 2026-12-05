@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 // =============================================================================
 // 文件：ListeningController.cs
 // 端点组：收听行为与用户反馈（个性化推荐的行为数据入口）。
@@ -165,7 +166,7 @@ public sealed class ListeningController : ControllerBase
         var items = pageRows
             .Where(row => trackMap.ContainsKey(row.TrackId))
             .Select(row => new ListeningHistoryItemDto(
-                CatalogController.ToDto(trackMap[row.TrackId]),
+                TrackDtoMapper.ToDto(trackMap[row.TrackId]),
                 DateTime.SpecifyKind(row.LastPlayed, DateTimeKind.Utc),
                 row.PlayCount))
             .ToArray();

@@ -190,15 +190,17 @@ async function mockApi(page: Page, options: MockOptions = {}) {
 
 async function openHome(page: Page) {
   await page.goto('/')
-  await expect(page.getByRole('button', { name: '曲库' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '曲库', exact: true })).toBeVisible()
 }
 
 test.describe('App H5 functional smoke', () => {
+  test.use({ locale: 'zh-CN' })
+
   test('anonymous users can browse public tracks and start playback', async ({ page }) => {
     await mockApi(page)
     await openHome(page)
 
-    await page.getByRole('button', { name: '曲库' }).click()
+    await page.getByRole('button', { name: '曲库', exact: true }).click()
     const playTrackButton = page.getByRole('button', { name: '播放 测试曲目' })
     await expect(playTrackButton).toBeVisible()
     await playTrackButton.click()
@@ -211,7 +213,7 @@ test.describe('App H5 functional smoke', () => {
     const { calls } = await mockApi(page)
     await openHome(page)
 
-    await page.getByRole('button', { name: '我的' }).click()
+    await page.getByRole('button', { name: '我的', exact: true }).click()
     await page.getByRole('button', { name: '登录 / 邀请注册' }).click()
     await expect(page.getByText('登录 Shine Music')).toBeVisible()
 
@@ -220,7 +222,7 @@ test.describe('App H5 functional smoke', () => {
     await expect(page.locator('.error-text')).toBeVisible()
     expect(calls.filter((call) => call.method === 'POST' && call.path.endsWith('/auth/login'))).toHaveLength(0)
 
-    const fields = page.locator('.field-input')
+    const fields = page.locator('.field-input input, input.field-input')
     await fields.nth(0).fill('qa@example.test')
     await fields.nth(1).fill('wrong-password')
     await loginButton.click()
@@ -228,33 +230,33 @@ test.describe('App H5 functional smoke', () => {
 
     await fields.nth(1).fill('qa-password')
     await loginButton.click()
-    await expect(page.getByText('QA 测试用户')).toBeVisible()
+    await expect(page.locator('.profile-card .profile-name')).toHaveText('QA 测试用户')
 
-    await page.getByRole('button', { name: '曲库' }).click()
+    await page.getByRole('button', { name: '曲库', exact: true }).click()
     await expect(page.getByRole('button', { name: '播放 测试曲目' })).toBeVisible()
     const favoriteButton = page.locator('.tr-row .tr-like')
     await favoriteButton.click()
     await expect(favoriteButton).toHaveAttribute('aria-pressed', 'true')
     expect(calls.some((call) => call.method === 'PUT' && call.path.endsWith('/me/favorites/track-qa-1'))).toBe(true)
 
-    await page.getByRole('button', { name: '我的' }).click()
+    await page.getByRole('button', { name: '我的', exact: true }).click()
     await expect(page.locator('.playlist-heading-actions')).toBeVisible()
     await page.locator('.playlist-heading-actions').getByRole('button', { name: '新建' }).click()
-    await page.locator('.sheet-input').fill('自动化歌单')
+    await page.locator('.sheet-input input, input.sheet-input').fill('自动化歌单')
     await page.locator('.sheet-btn.primary').click()
     await expect(page.getByText('自动化歌单')).toBeVisible()
     expect(calls.some((call) => call.method === 'POST' && call.path.endsWith('/me/playlists'))).toBe(true)
 
     await page.reload()
-    await page.getByRole('button', { name: '我的' }).click()
-    await expect(page.getByText('QA 测试用户')).toBeVisible()
+    await page.getByRole('button', { name: '我的', exact: true }).click()
+    await expect(page.locator('.profile-card .profile-name')).toHaveText('QA 测试用户')
   })
 
   test('public library shows a retry state after a request failure', async ({ page }) => {
     await mockApi(page, { failFirstTrackList: true })
     await openHome(page)
 
-    await page.getByRole('button', { name: '曲库' }).click()
+    await page.getByRole('button', { name: '曲库', exact: true }).click()
     const retryButton = page.locator('.state-retry').filter({ hasText: '加载失败，请稍后再试' })
     await expect(retryButton).toBeVisible()
     await retryButton.click()

@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 // 每日推荐算法服务。
 //
 // 输入信号（对应产品需求）：

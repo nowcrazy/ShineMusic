@@ -640,6 +640,7 @@ export interface ApiLoginAuditItem {
   localIpv4CheckedAtUtc?: string | null
   localIpv4Reason?: string | null
   localIpv4Source?: string | null
+  localIpv4s: readonly string[]
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AuthController.cs` */
@@ -796,6 +797,7 @@ export interface ApiOperationAuditItem {
   localIpv4CheckedAtUtc?: string | null
   localIpv4Reason?: string | null
   localIpv4Source?: string | null
+  localIpv4s: readonly string[]
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogDtos.cs` */

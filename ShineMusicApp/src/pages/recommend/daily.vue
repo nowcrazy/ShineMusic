@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
+import PageState from '@/components/PageState.vue'
+import TrackListHeader from '@/components/TrackListHeader.vue'
 /**
  * 每日推荐列表页。
  * 进入即拉取后端每日推荐（默认 30 首、互不重复、当日稳定）。
@@ -84,13 +87,13 @@ onPullDownRefresh(async () => {
     </view>
 
     <!-- 状态：加载中 / 失败 / 列表 -->
-    <view v-if="loading" class="state-text">{{ t('daily.picking') }}</view>
+    <PageState v-if="loading" class="state-text" :text="t('daily.picking')" />
     <view v-else-if="loadError" class="state-block">
-      <text class="state-text">{{ t('daily.loadError') }}</text>
+      <PageState class="state-text" :text="t('daily.loadError')" />
       <button class="retry-button" @tap="load"><RefreshCw :size="17" /><text>{{ t('daily.retry') }}</text></button>
     </view>
     <template v-else>
-      <view v-if="tracks.length" class="list-head"><text class="list-count">{{ t('daily.totalTracks', { count: tracks.length }) }}</text></view>
+      <TrackListHeader v-if="tracks.length" class="list-head" :label="t('daily.totalTracks', { count: tracks.length })" />
       <TrackRow
         v-for="(track, index) in tracks"
         :key="track.id"
@@ -98,9 +101,9 @@ onPullDownRefresh(async () => {
         :index="index"
         :queue="tracks"
       />
-      <view v-if="!tracks.length" class="state-text">{{ t('daily.quiet') }}</view>
+      <PageState v-if="!tracks.length" class="state-text" :text="t('daily.quiet')" />
     </template>
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer />
   </view>
 
   <!-- 全局播放条 -->
@@ -117,13 +120,9 @@ onPullDownRefresh(async () => {
 .hero-sub { color: var(--sm-text-2); font-size: 17rpx; }
 .hero-play { display: flex; align-items: center; gap: 8rpx; padding: 15rpx 24rpx; border-radius: var(--sm-radius-pill); background: var(--sm-hero-ink-bg); color: var(--sm-hero-ink); font-size: 18rpx; font-weight: 700; }
 .hero-play.disabled { opacity: .45; }
-.state-text { padding: 80rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
 .state-block { display: flex; flex-direction: column; align-items: center; gap: 20rpx; }
 .retry-button { display: flex; align-items: center; gap: 8rpx; padding: 14rpx 28rpx; border: 1rpx solid var(--sm-border-strong); border-radius: var(--sm-radius-pill); color: var(--sm-text); font-size: 18rpx; }
-.list-head { padding: 26rpx 0 14rpx; }
-.list-count { color: var(--sm-text-2); font-size: 18rpx; }
 .list-end { padding: 36rpx 0 20rpx; color: var(--sm-text-3); font-size: 17rpx; text-align: center; }
-.page-bottom-spacer { height: 180rpx; }
 .daily-page { padding: 28px 24px 80px; max-width: 940px; margin: auto; }
 .daily-hero { display: grid; grid-template-columns: 112px minmax(0,1fr); gap: 12px 20px; padding: 0; background: transparent; border: 0; }
 .hero-art { width: 112px; height: 112px; grid-row: span 2; }
@@ -131,8 +130,7 @@ onPullDownRefresh(async () => {
 .hero-sub { font-size: 12px; line-height: 1.6; }
 .hero-play { justify-self: start; margin: 0; padding: 10px 16px; font-size: 12px; line-height: 1.5; background: var(--sm-accent); color: var(--sm-accent-ink); }
 .hero-play::after, .retry-button::after { border: 0; }
-.list-head { padding: 24px 0 12px; }
-.list-count { font-size: 12px; }
-.state-text { font-size: 13px; }
+.list-head { --list-header-padding: 24px 0 12px; --list-header-font-size: 12px; }
+.state-text { --page-state-font-size: 13px; }
 @media(min-width:800px) { .daily-page { padding: 32px 32px 80px; } }
 </style>

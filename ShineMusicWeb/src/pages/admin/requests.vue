@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import AdminPagination from '@/components/common/AdminPagination.vue'
@@ -180,7 +181,7 @@ onMounted(load)
     </AdminPageHeader>
 
     <div class="panel">
-      <div class="filter-bar">
+      <AdminFilterBar class="filter-bar">
         <AdminSearchInput
           v-model="filter.q"
           placeholder="搜索曲名 / 艺人 / 专辑"
@@ -198,7 +199,7 @@ onMounted(load)
         </el-select>
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
         <span class="text-muted total">共 {{ total }} 条</span>
-      </div>
+      </AdminFilterBar>
 
       <el-table
         v-loading="loading"

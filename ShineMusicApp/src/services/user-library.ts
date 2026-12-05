@@ -21,9 +21,8 @@ import type {
   ApiUserUploadResponse,
 } from '@/types/music'
 import type { ApiUserUploadBatch } from '@/types/api.generated'
-import { API_PREFIX, ApiContextChangedError, ApiError, assertApiContextCurrent, assertApiRequestOrigin, captureApiContext, http, refreshAccessToken, resolveUrl, trackApiRequest } from './http'
-import { getAccessToken } from './tokens'
-import { clientInfoHeaders } from './client-info'
+import { API_PREFIX, assertApiContextCurrent, captureApiContext, http } from './http'
+import { uploadApiFile } from './file-requests'
 import { t } from '@/locale'
 
 // ---- 我的曲库状态（module 级单例，全局共享） ----
@@ -52,7 +51,7 @@ export async function precheckUploads(files: ApiPrecheckRequest['files']): Promi
 /**
  * 上传本地音频（可携带同名旁挂 .lrc 歌词）。
  *
- * 使用 uni.uploadFile 走 multipart/form-data；鉴权头由模块注入。
+ * 使用文件请求层发送 multipart/form-data，并统一处理鉴权和重试。
  * 文件对象沿用 uni.chooseFile 的 tempFile：{ path, name, size, type }，
  * .lrc 旁挂歌词应与音频同名（文件主干一致），后端按主干配对。
  *
@@ -60,78 +59,26 @@ export async function precheckUploads(files: ApiPrecheckRequest['files']): Promi
  * @returns 上传响应（Referenced / Queued / Rejected）
  * @throws 网络或后端错误（非 2xx 时抛出，消息取自后端 error.message）
  */
-export function uploadFiles(
+export async function uploadFiles(
   files: Array<{ path: string; name: string }>,
   retry = false,
   participatesInPublicReview = false,
 ): Promise<ApiUserUploadResponse> {
   const context = captureApiContext()
-  return new Promise((resolve, reject) => {
-    let settled = false
-    let unregister: () => void = () => {}
-    let task: ReturnType<typeof uni.uploadFile> | undefined
-    const finish = (handler: (value: any) => void, value: any) => {
-      if (settled) return
-      settled = true
-      unregister()
-      try { assertApiContextCurrent(context) } catch { reject(new ApiContextChangedError()); return }
-      handler(value)
-    }
-    const token = getAccessToken()
-    const header: Record<string, string> = clientInfoHeaders()
-    if (token) header.Authorization = `Bearer ${token}`
-    const target = resolveUrl(`${API_PREFIX}/me/uploads`)
-    assertApiRequestOrigin(context, target)
-    task = uni.uploadFile({
-      url: target,
-      name: 'files',
-      files: files.map((file) => ({ name: file.name, uri: file.path })),
-      header,
-      formData: { participatesInPublicReview: String(participatesInPublicReview) },
-      timeout: 120000,
-      success: async (res) => {
-        try {
-          assertApiContextCurrent(context)
-          if (res.statusCode === 401 && !retry && await refreshAccessToken()) {
-            assertApiContextCurrent(context)
-            finish(resolve, await uploadFiles(files, true, participatesInPublicReview))
-            return
-          }
-          let body: unknown
-          try {
-            body = typeof res.data === 'string' ? JSON.parse(res.data) : res.data
-          } catch {
-            if (res.statusCode >= 200 && res.statusCode < 300) {
-              throw new Error(t('services.uploadSuccessButParseFailed'))
-            }
-          }
-          if (res.statusCode < 200 || res.statusCode >= 300) {
-            const detail = (body as { error?: { code?: string; message?: string; traceId?: string } })?.error
-            finish(reject, new ApiError(res.statusCode, detail?.code || (res.statusCode === 413 ? 'upload_too_large' : 'internal_error'),
-              detail?.message || t('services.uploadFailedWithStatus', { status: res.statusCode }), detail?.traceId))
-            return
-          }
-          const response = body as Partial<ApiUserUploadResponse> | null
-          if (!response || !Array.isArray(response.referenced) || !Array.isArray(response.queued) || !Array.isArray(response.rejected)) {
-            throw new Error(t('services.uploadSuccessButParseFailed'))
-          }
-          finish(resolve, body as ApiUserUploadResponse)
-        } catch (error) {
-          finish(reject, error instanceof Error ? error : new Error(t('services.uploadResponseParseFailed')))
-        }
-      },
-      fail: (err) => {
-        finish(reject, /timeout|timed out/i.test(err.errMsg || '')
-          ? new Error(t('libraryPage.uploadTimeout'))
-          : new ApiError(0, 'network_error', err.errMsg || t('services.networkError')))
-      },
-    })
-    unregister = trackApiRequest(context, () => {
-      task?.abort?.()
-      finish(reject, new ApiContextChangedError())
-    })
-    if (settled) unregister()
-  })
+  const response = await uploadApiFile<ApiUserUploadResponse>(`${API_PREFIX}/me/uploads`, {
+    name: 'files',
+    files: files.map(file => ({ name: file.name, uri: file.path })),
+    formData: { participatesInPublicReview: String(participatesInPublicReview) },
+    timeoutMs: 120000,
+    retry: !retry,
+    timeoutMessage: t('libraryPage.uploadTimeout'),
+    parseMessage: t('services.uploadSuccessButParseFailed'),
+  }, context)
+  assertApiContextCurrent(context)
+  if (!response || !Array.isArray(response.referenced) || !Array.isArray(response.queued) || !Array.isArray(response.rejected)) {
+    throw new Error(t('services.uploadSuccessButParseFailed'))
+  }
+  return response
 }
 
 /** 查询本人的上传批次，区分文件已接收与后台处理完成。 */

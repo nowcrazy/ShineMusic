@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
+import PageState from '@/components/PageState.vue'
+import PlayAllButton from '@/components/PlayAllButton.vue'
 /**
  * 歌单详情页：展示歌单信息与曲目，支持播放全部、添加曲目、重命名、删除歌单、移除单曲。
  * 进入参数（onLoad query）：id —— 歌单 ID（缺失时展示错误态）。
@@ -7,7 +10,7 @@
 import { ref } from 'vue'
 import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
-import { ListMusic, Loader, Pencil, Play, Plus, Trash2, X } from 'lucide-vue-next'
+import { ListMusic, Loader, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
 import TrackRow from '@/components/TrackRow.vue'
 import PlayerBar from '@/components/PlayerBar.vue'
 import CoverArt from '@/components/CoverArt.vue'
@@ -220,8 +223,8 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
 <template>
   <scroll-view class="detail-page" scroll-y :show-scrollbar="false">
     <!-- 加载中 / 失败或不存在 的状态提示 -->
-    <view v-if="loading" class="state-text">{{ t('playlistPage.loading') }}</view>
-    <view v-else-if="loadError || !detail" class="state-text">{{ t('playlistPage.notFound') }}<button class="secondary-action" @tap="load()">{{ t('app.retry') }}</button></view>
+    <PageState v-if="loading" class="state-text" :text="t('playlistPage.loading')" />
+    <PageState v-else-if="loadError || !detail" class="state-text" :text="t('playlistPage.notFound')"><button class="secondary-action" @tap="load()">{{ t('app.retry') }}</button></PageState>
     <template v-else>
       <!-- 歌单头部：封面、名称、简介与操作组（播放/添加/重命名/删除） -->
       <view class="detail-header">
@@ -232,7 +235,7 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
         <text v-if="detail.description" class="detail-sub">{{ detail.description }}</text>
         <text class="detail-meta">{{ t('catalog.trackCount', { count: rows.length }) }}</text>
         <view class="header-actions">
-          <button v-if="tracks.length" class="play-all" @tap="playAll"><Play :size="16" fill="currentColor" /><text>{{ t('playlistPage.playAll') }}</text></button>
+          <PlayAllButton v-if="tracks.length" class="play-all" :label="t('playlistPage.playAll')" @play="playAll" />
           <button class="secondary-action" @tap="goPickTracks"><Plus :size="18" />{{ t('playlistPage.addTracks') }}</button>
         </view>
       </view>
@@ -275,7 +278,7 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
           <view class="add-button" @tap="goPickTracks"><Plus :size="15" /><text>{{ t('playlistPage.addTracks') }}</text></view>
         </view>
       </view>
-      <view class="page-bottom-spacer"></view>
+      <PlayerBottomSpacer />
     </template>
   </scroll-view>
 
@@ -286,7 +289,6 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
 <style lang="scss" scoped>
 /* 歌单详情（方向 B · 玻璃质感） */
 .detail-page { height: 100vh; padding: 32rpx 40rpx 0; box-sizing: border-box; background: var(--sm-page-bg); }
-.state-text { padding: 80rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
 .detail-header { display: flex; flex-direction: column; align-items: flex-start; padding: 40rpx; background: var(--sm-surface); border: 1px solid var(--sm-border); border-radius: var(--sm-radius-card); }
 .playlist-art { display: grid; place-items: center; align-self: center; width: 260rpx; height: 260rpx; border: 1rpx solid var(--sm-border-strong); border-radius: 26rpx; background: var(--sm-cover-bg); color: var(--sm-cover-ink); box-shadow: 0 18rpx 44rpx var(--sm-art-shadow); }
 .playlist-image { width: 100%; height: 100%; border-radius: inherit; }
@@ -294,7 +296,6 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
 .detail-sub { margin-top: 12rpx; color: var(--sm-text-2); font-size: 20rpx; line-height: 1.6; }
 .detail-meta { margin-top: 14rpx; color: var(--sm-text-2); font-size: 17rpx; }
 .header-actions { display: flex; align-items: center; gap: 16rpx; margin-top: 26rpx; }
-.play-all { display: flex; align-items: center; gap: 10rpx; padding: 16rpx 34rpx; border-radius: 44rpx; background: var(--sm-accent); color: var(--sm-accent-ink); font-size: 20rpx; font-weight: 800; box-shadow: 0 10rpx 30rpx var(--sm-accent-glow); }
 .icon-action { display: grid; place-items: center; width: 72rpx; height: 72rpx; border: 1rpx solid var(--sm-border); border-radius: 50%; background: var(--sm-surface-3); color: var(--sm-text-2); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .icon-action.danger { color: var(--sm-danger); }
 .detail-list { margin-top: 20rpx; }
@@ -312,7 +313,6 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
 @keyframes sm-spin { to { transform: rotate(360deg); } }
 .empty-tip { display: flex; flex-direction: column; align-items: center; gap: 22rpx; padding: 70rpx 0; color: var(--sm-text-2); font-size: 19rpx; }
 .add-button { display: flex; align-items: center; gap: 8rpx; padding: 14rpx 28rpx; border-radius: 40rpx; background: var(--sm-accent); color: var(--sm-accent-ink); font-size: 18rpx; font-weight: 700; }
-.page-bottom-spacer { height: 180rpx; }
 .header-actions, .management-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16rpx; }
 .management-bar { justify-content: flex-end; margin-top: 24rpx; }
 .secondary-action { display: flex; align-items: center; gap: 10rpx; margin: 0; padding: 12rpx 20rpx; background: var(--sm-surface-2); color: var(--sm-text-2); font-size: 24rpx; border-radius: var(--sm-radius-pill); }

@@ -1,3 +1,4 @@
+using ShineMusic.Repository.Persistence;
 // =============================================================================
 // 文件：CollectionManagementController.cs
 // 端点组：运营歌单（Editorial Collections）管理 —— 歌单的创建、信息修改、删除与曲目编排。
@@ -93,7 +94,7 @@ public sealed class CollectionManagementController : ControllerBase
         await CatalogQueries.HydrateTracksAsync(db, tracks, cancellationToken);
         var trackMap = tracks.ToDictionary(track => track.Id);
         var ordered = links.Where(link => trackMap.ContainsKey(link.TrackId))
-            .Select(link => CatalogController.ToDto(trackMap[link.TrackId])).ToArray();
+            .Select(link => TrackDtoMapper.ToDto(trackMap[link.TrackId])).ToArray();
         return Results.Ok(new AdminCollectionDetailDto(collection.Id, collection.Title, collection.Description,
             collection.ArtworkId.HasValue ? $"/api/v1/admin/collections/{collection.Id}/artwork" : null,
             collection.ArtworkId, collection.IsPublished, ordered));

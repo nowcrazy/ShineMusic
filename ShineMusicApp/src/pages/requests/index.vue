@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PageState from '@/components/PageState.vue'
 /**
  * 歌曲需求池页：浏览/投票歌曲需求，提交新需求；含“投票优先 / 最新提交 / 我的”三个 tab。
  * 进入参数：无。投票、提交、查看“我的”均需登录（requireLogin 拦截，未登录引导去登录页）。
@@ -15,12 +16,11 @@ import {
   getMySongRequests,
   getSongRequestTimeline,
   getSongRequests,
-  SONG_REQUEST_EVENT_LABEL,
-  SONG_REQUEST_STATUS,
   voteSongRequest,
   withdrawSongRequest,
   type SongRequestTimelineItem,
 } from '@/services/requests'
+import { SONG_REQUEST_EVENT_LABEL, SONG_REQUEST_STATUS } from '@/utils/song-request-presentation'
 import { isAdmin, isAuthenticated, requireLogin } from '@/services/session'
 import { describeError, ErrorCodes } from '@/services/errors'
 import { formatDate } from '@/utils/format'
@@ -386,11 +386,9 @@ function formatCount(n: number): string {
       <view class="login-tip-button" @tap="goLogin"><text>{{ $t('auth.goLogin') }}</text></view>
     </view>
 
-    <view v-else-if="loading" class="state-text">{{ $t('requestsPage.loading') }}</view>
-    <view v-else-if="loadError" class="state-text">{{ $t('requestsPage.loadFailed') }}</view>
-    <view v-else-if="!items.length" class="state-text">
-      {{ tab === 'mine' ? $t('requestsPage.emptyMine') : $t('requestsPage.emptyAll') }}
-    </view>
+    <PageState v-else-if="loading" class="state-text" :text="$t('requestsPage.loading')" />
+    <PageState v-else-if="loadError" class="state-text" :text="$t('requestsPage.loadFailed')" />
+    <PageState v-else-if="!items.length" class="state-text" :text="tab === 'mine' ? $t('requestsPage.emptyMine') : $t('requestsPage.emptyAll')" />
 
     <!-- 需求列表：左侧投票栏 + 需求信息与状态徽章；底部为分页加载区 -->
     <view v-else class="request-list">
@@ -459,7 +457,7 @@ function formatCount(n: number): string {
         </view>
       </view>
       <!-- 分页尾部：加载中 / 到底 / 手动加载更多 -->
-      <view v-if="loadingMore" class="state-text">{{ $t('requestsPage.loadingMore') }}</view>
+      <PageState v-if="loadingMore" class="state-text" :text="$t('requestsPage.loadingMore')" />
       <view v-else-if="!hasMore" class="list-end">{{ $t('requestsPage.endOfList') }}</view>
       <view v-else class="load-more" @tap="loadMore"><text>{{ $t('requestsPage.loadMore') }}</text></view>
     </view>
@@ -503,7 +501,7 @@ function formatCount(n: number): string {
 .tabs { display: flex; gap: 14rpx; margin-top: 28rpx; }
 .tab-chip { padding: 14rpx 28rpx; border: 1rpx solid var(--sm-border); border-radius: 36rpx; background: var(--sm-surface); color: var(--sm-text-2); font-size: 19rpx; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .tab-chip.active { border-color: transparent; background: var(--sm-accent); color: var(--sm-accent-ink); font-weight: 700; }
-.state-text { padding: 90rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
+.state-text { --page-state-padding: 90rpx 20rpx; }
 .request-list { margin-top: 26rpx; display: flex; flex-direction: column; gap: 16rpx; }
 .request-card { display: flex; align-items: center; gap: 20rpx; padding: 24rpx; border: 1rpx solid var(--sm-border); border-radius: var(--sm-radius-card); background: var(--sm-surface); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
 /* 投票栏：紧凑胶囊，高度随内容自适应并垂直居中（不随卡片拉伸成长条）；

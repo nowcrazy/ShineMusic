@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import AdminPagination from '@/components/common/AdminPagination.vue'
@@ -406,7 +407,7 @@ onMounted(loadTracks)
     </AdminPageHeader>
 
     <div class="panel">
-      <div class="filter-bar">
+      <AdminFilterBar class="filter-bar">
         <AdminSearchInput
           v-model="query"
           placeholder="搜索曲名 / 艺人 / 专辑"
@@ -423,7 +424,7 @@ onMounted(loadTracks)
         <el-button :icon="VideoPlay" :disabled="loading || !tracks.length" @click="playPage">播放本页</el-button>
         <span class="play-hint"><el-icon><Headset /></el-icon>双击歌曲播放</span>
         <span class="text-muted total">共 {{ total }} 首</span>
-      </div>
+      </AdminFilterBar>
       <el-alert v-if="filterMismatch" class="filter-mismatch" type="warning" :closable="false" show-icon title="部分结果与当前筛选规则不一致，请更新服务后重试。" />
 
       <el-table

@@ -1,6 +1,8 @@
-/** 浏览器允许公开的局域网 IPv4，仅供日志展示；不解析 mDNS 或请求设备权限。 */
+/** 浏览器公开的本机内网 IPv4 候选，可能包含虚拟网卡；不解析 mDNS 或请求设备权限。 */
 const TIMEOUT_MS = 500
 let cached: string | null = null
+let cachedAddresses: string[] = []
+const MAX_ADDRESSES = 16
 export interface LocalIpProbe { status: string; checkedAt: string | null; reason: string | null; source: string | null }
 let metadata: LocalIpProbe | null = null
 let expiresAt = 0
@@ -21,6 +23,10 @@ export function cachedLocalIpv4(): string | null {
   return Date.now() < expiresAt ? cached : null
 }
 
+export function cachedLocalIpv4s(): string[] {
+  return Date.now() < expiresAt ? [...cachedAddresses] : []
+}
+
 export function cachedLocalIpProbe(): LocalIpProbe {
   return metadata && Date.now() < expiresAt
     ? { ...metadata }
@@ -30,6 +36,7 @@ export function cachedLocalIpProbe(): LocalIpProbe {
 export function invalidateLocalIpv4(): void {
   networkRevision++
   cached = null
+  cachedAddresses = []
   metadata = null
   expiresAt = 0
   const previous = pending
@@ -55,6 +62,7 @@ export function detectLocalIpv4(): Promise<string | null> {
     let channel: RTCDataChannel | undefined
     let done = false
     let hiddenAddress = false
+    const addresses = new Set<string>()
     const finish = (value: string | null, status = 'unavailable', reason: string | null = hiddenAddress ? 'address_not_exposed' : 'no_candidate') => {
       if (done) return
       done = true
@@ -66,6 +74,8 @@ export function detectLocalIpv4(): Promise<string | null> {
         try { peer.close() } catch { /* 探测失败不阻断业务。 */ }
       }
       if (revision !== networkRevision) { resolve(null); return }
+      cachedAddresses = [...addresses]
+      value = cachedAddresses[0] ?? null
       cached = value
       metadata = { status: value ? 'success' : status, reason: value ? null : reason, source: 'webrtc', checkedAt: new Date(Date.now()).toISOString() }
       expiresAt = Date.now() + (value ? 60_000 : 5_000)
@@ -86,7 +96,7 @@ export function detectLocalIpv4(): Promise<string | null> {
         const rawAddress = candidate.address || fields[4]
         if (typeof rawAddress === 'string' && rawAddress.endsWith('.local')) hiddenAddress = true
         const address = normalizeLocalIpv4(rawAddress)
-        if (address) finish(address)
+        if (address && addresses.size < MAX_ADDRESSES) addresses.add(address)
       }
       connection.onicegatheringstatechange = () => {
         if (connection.iceGatheringState === 'complete') finish(null)

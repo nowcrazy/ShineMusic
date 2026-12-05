@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import AdminPagination from '@/components/common/AdminPagination.vue'
@@ -785,7 +786,7 @@ onMounted(() => {
         <el-tab-pane v-for="tab in statusTabs" :key="tab.name" :label="tab.label" :name="tab.name" />
       </el-tabs>
 
-      <div class="toolbar">
+      <AdminFilterBar class="toolbar">
         <AdminSearchInput
           v-model="keyword"
           placeholder="搜索曲名 / 艺人 / 专辑"
@@ -805,7 +806,7 @@ onMounted(() => {
           <el-option v-for="(label, value) in statusText" :key="value" :label="label" :value="value" />
         </el-select>
         <span class="text-faint sort-hint">点击列头可排序：曲名 / 状态 / 评分</span>
-      </div>
+      </AdminFilterBar>
 
       <!-- 分段统计提示：仅在全部/pending_review tab 下显示 -->
       <div
@@ -1286,12 +1287,7 @@ onMounted(() => {
 
 .score-hint-text { flex: 1; }
 
-.toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-}
+.toolbar { --filter-bar-gap: 12px; --filter-bar-margin: 0 0 12px; --filter-bar-justify: space-between; }
 
 .status-select { width: 200px; }
 

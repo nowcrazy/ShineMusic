@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminLoadError from '@/components/common/AdminLoadError.vue'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Headset } from '@element-plus/icons-vue'
@@ -139,7 +140,7 @@ onBeforeUnmount(() => { disposed = true; listGeneration++; stopPreview() })
       </template>
     </AdminPageHeader>
     <el-alert title="审核只决定公共收录。拒绝或到期均不删除上传者的私人歌曲。到期时间采用服务器当前配置。" type="info" :closable="false" show-icon />
-    <el-alert v-if="settingsError" class="settings-error" :title="settingsError" type="error" :closable="false" show-icon />
+    <AdminLoadError v-if="settingsError" class="settings-error" :message="settingsError" />
     <div v-if="settings" class="settings-strip" aria-label="服务器审核配置">
       <span>私人确认 {{ settings.privateReviewDays }} 天</span>
       <span>公开候选 {{ settings.publicReviewDays }} 天</span>
@@ -154,7 +155,7 @@ onBeforeUnmount(() => { disposed = true; listGeneration++; stopPreview() })
         <el-radio-button value="pending">待审核</el-radio-button><el-radio-button value="approved">已通过</el-radio-button><el-radio-button value="rejected">已拒绝</el-radio-button><el-radio-button value="expired">已到期</el-radio-button><el-radio-button value="">全部</el-radio-button>
       </el-radio-group>
     </div>
-    <el-alert v-if="errorMessage" :title="errorMessage" type="error" :closable="false" show-icon />
+    <AdminLoadError v-if="errorMessage" :message="errorMessage" />
     <div class="table-card">
       <el-table v-loading="loading" :data="rows" row-key="id" empty-text="当前没有候选条目">
         <el-table-column label="歌曲 / 艺人" min-width="210"><template #default="{ row }"><div class="track-copy"><strong>{{ row.title || '未命名' }}</strong><span>{{ row.artists.join(' / ') || '—' }}</span><small>{{ row.albumTitle || '—' }}</small></div></template></el-table-column>

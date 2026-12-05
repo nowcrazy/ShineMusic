@@ -48,7 +48,14 @@ export async function fetchWithSession(url: string, options: RequestInit = {}, r
   assertSessionRevisionCurrent(revision)
   assertAuthenticatedRequestAllowed()
   const base = currentApiBase()
+  const assertCurrent = () => {
+    assertSessionRevisionCurrent(revision)
+    if (currentApiBase() !== base) throw new ApiError(0, 'session_changed', '服务器地址已变化，请重试')
+  }
+  assertApiRequestUrl(url, base)
   const send = async () => {
+    assertCurrent()
+    options.signal?.throwIfAborted()
     if (options.method && !/^(GET|HEAD)$/i.test(options.method)) {
       await Promise.all([detectPublicIpv4(), detectLocalIpv4(), detectDirectIp()])
       if (currentApiBase() !== base) throw new ApiError(0, 'session_changed', '服务器地址已变化，请重试')
@@ -59,17 +66,18 @@ export async function fetchWithSession(url: string, options: RequestInit = {}, r
     for (const [name, value] of Object.entries(clientInfoHeaders())) headers.set(name, value)
     const token = getAccessToken()
     if (token) headers.set('Authorization', `Bearer ${token}`)
-    try { return await fetch(url, { ...options, headers }) } catch (error) {
-      if (isSessionRevisionCurrent(revision)) unavailableHandler?.()
-      throw error
+    try { return await fetch(url, { ...options, headers, redirect: 'error' }) } catch (error) {
+      if (isSessionRevisionCurrent(revision) && !options.signal?.aborted) unavailableHandler?.()
+      if (options.signal?.aborted) throw error
+      throw new ApiError(0, 'network_error', (error as { message?: string })?.message || t('services.networkError'))
     }
   }
   let response = await send()
-  assertSessionRevisionCurrent(revision)
+  assertCurrent()
   if (response.status === 401 && await refreshAccessToken()) {
-    assertSessionRevisionCurrent(revision)
+    assertCurrent()
     response = await send()
-    assertSessionRevisionCurrent(revision)
+    assertCurrent()
   }
   if (response.status === 401) {
     unauthorizedHandler?.()
@@ -78,9 +86,9 @@ export async function fetchWithSession(url: string, options: RequestInit = {}, r
   for (const method of ['arrayBuffer', 'blob', 'formData', 'json', 'text'] as const) {
     const read = response[method].bind(response)
     Object.defineProperty(response, method, { value: async () => {
-      assertSessionRevisionCurrent(revision)
+      assertCurrent()
       const value = await read()
-      assertSessionRevisionCurrent(revision)
+      assertCurrent()
       return value
     } })
   }
@@ -140,7 +148,13 @@ export function getApiBaseOverride(): string {
  */
 export function setApiBaseOverride(url: string) {
   loadServerOverride()
+  const previous = currentApiBase()
   overrideBase = normalizeServerBase(url)
+  if (currentApiBase() !== previous) {
+    invalidateSessionRequests()
+    // The registered session handler also clears credentials, cached state and reactive generation.
+    unauthorizedHandler?.()
+  }
   overrideLoaded = true
   try {
     if (overrideBase) uni.setStorageSync(SERVER_BASE_STORAGE_KEY, overrideBase)
@@ -202,6 +216,45 @@ export function resolveUrl(path: string): string {
   console.warn('未配置 VITE_API_BASE_URL，非 H5 环境无法访问相对接口路径')
   return path
   // #endif
+}
+
+/** API credentials may only be sent to the configured backend origin. */
+function assertApiRequestUrl(url: string, base = currentApiBase()): void {
+  const browserBase = typeof location !== 'undefined' ? location.origin : undefined
+  try {
+    const origin = new URL(base || browserBase || '').origin
+    if (new URL(url, base || browserBase).origin !== origin) {
+      throw new ApiError(0, 'untrusted_origin', '请求地址不属于当前服务器')
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError(0, 'invalid_url', '请求地址无效')
+  }
+}
+
+/** Parse upload JSON and backend errors once, preserving the session boundary. */
+export async function readJsonResponse<T>(response: Response, revision = captureSessionRevision()): Promise<T> {
+  let body: unknown
+  try { body = await response.json() } catch {
+    assertSessionRevisionCurrent(revision)
+    if (response.ok) throw new ApiError(response.status, 'invalid_response', t('services.uploadResponseParseFailed'))
+  }
+  assertSessionRevisionCurrent(revision)
+  if (!response.ok) {
+    const detail = (body as ErrorBody | undefined)?.error
+    throw new ApiError(response.status, detail?.code || 'internal_error',
+      detail?.message || t('services.requestFailed', { status: response.status }), detail?.traceId)
+  }
+  return body as T
+}
+
+/** Authenticated binary read; object URL ownership belongs to the caller. */
+export async function downloadBlob(path: string, revision = captureSessionRevision(), signal?: AbortSignal): Promise<Blob> {
+  const response = await fetchWithSession(resolveUrl(path), { signal }, revision)
+  if (!response.ok) await readJsonResponse<never>(response, revision)
+  const blob = await response.blob()
+  assertSessionRevisionCurrent(revision)
+  return blob
 }
 
 interface ErrorBody {
@@ -281,6 +334,7 @@ export async function request<T>(
   const revision = captureSessionRevision()
   const base = currentApiBase()
   const { withAuth = true, timeoutMs, _retry = false } = options
+  assertApiRequestUrl(resolveUrl(path), base)
   // /me is the verification request used to leave the unavailable state.
   if (withAuth && path !== `${API_PREFIX}/me`) assertAuthenticatedRequestAllowed()
   if (method !== 'GET') {

@@ -21,3 +21,9 @@ export function probeReasonLabel(reason?: string | null): string {
 export function localIpSourceLabel(source?: string | null): string {
   return ({ webrtc: '浏览器', android_interface: 'Android 网卡', client_reported: '客户端上报' } as Record<string, string>)[source ?? ''] ?? ''
 }
+
+/** 优先显示多地址记录；旧数据仅展示当时保存的单地址，不推断网卡类型。 */
+export function localIpAddresses(row: { localIpv4s?: string[] | null; localIpv4?: string | null }): string[] {
+  const values = row.localIpv4s?.length ? row.localIpv4s : row.localIpv4 ? [row.localIpv4] : []
+  return [...new Set(values)]
+}

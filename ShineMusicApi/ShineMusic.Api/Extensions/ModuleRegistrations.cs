@@ -42,10 +42,13 @@ public static class ModuleRegistrations
         services.AddSingleton<IMediaTranscoder, MediaTranscoderAdapter>();
         services.AddScoped<ITrackPlaybackStore, SqlSugarTrackPlaybackStore>();
         services.AddScoped<IArtworkVisibilityStore, SqlSugarArtworkVisibilityStore>();
+        services.AddScoped<IPlaylistStore, SqlSugarPlaylistStore>();
+        services.AddScoped<IUserCollectionStore, SqlSugarUserCollectionStore>();
         // Application 层用例：接口层通过它们表达用例，不再直接注入 ISqlSugarClient。
         services.AddScoped<ArtworkReadUseCase>();
         services.AddScoped<RecommendationStrategyUseCase>();
         services.AddScoped<AdminPlaylistManagementService>();
+        services.AddScoped<UserCollectionService>();
         services.AddScoped<ImportStagingService>();
         services.AddScoped<ImportPublishService>();
         services.AddScoped<ImportScoringService>();

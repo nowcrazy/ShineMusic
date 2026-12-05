@@ -68,6 +68,7 @@ public sealed class AuthController : ControllerBase
             ClientIp = ClientInfo.ResolveIp(HttpContext),
             PublicIpv4 = ShineMusic.Common.ClientIp.ResolvePublicIpv4(HttpContext),
             LocalIpv4 = network.LocalIpv4,
+            LocalIpv4sJson = System.Text.Json.JsonSerializer.Serialize(network.LocalIpv4s ?? Array.Empty<string>()),
             DirectIp = network.DirectIp,
             DirectIpStatus = network.DirectIpStatus,
             DirectIpCheckedAtUtc = network.DirectIpCheckedAtUtc,

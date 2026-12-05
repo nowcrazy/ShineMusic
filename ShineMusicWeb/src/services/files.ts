@@ -1,0 +1,31 @@
+/** Web multipart transport; authentication and retries stay in the HTTP layer. */
+import { resolveBrowserFile } from '@/platform/files'
+import { assertAuthenticatedRequestAllowed, assertSessionRevisionCurrent, captureSessionRevision,
+  fetchWithSession, readJsonResponse, resolveUrl } from './http'
+
+export interface MultipartFile {
+  field: string
+  source: string | Blob
+  filename?: string
+}
+
+export async function uploadMultipart<T>(
+  path: string,
+  files: MultipartFile[],
+  fields: Record<string, string> = {},
+  revision = captureSessionRevision(),
+  signal?: AbortSignal,
+): Promise<T> {
+  assertSessionRevisionCurrent(revision)
+  assertAuthenticatedRequestAllowed()
+  const url = resolveUrl(path)
+  const form = new FormData()
+  for (const [name, value] of Object.entries(fields)) form.append(name, value)
+  for (const entry of files) {
+    const file = await resolveBrowserFile(entry.source, signal)
+    assertSessionRevisionCurrent(revision)
+    form.append(entry.field, file, entry.filename ?? (file instanceof File ? file.name : 'upload.bin'))
+  }
+  const response = await fetchWithSession(url, { method: 'POST', body: form, signal }, revision)
+  return readJsonResponse<T>(response, revision)
+}

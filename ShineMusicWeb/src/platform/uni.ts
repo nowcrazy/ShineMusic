@@ -24,7 +24,7 @@ import {
 } from './ui'
 import { assertAuthenticatedRequestAllowed, assertSessionRevisionCurrent, captureSessionRevision, fetchWithSession } from '@/services/http'
 
-const FILE_REGISTRY = new Map<string, File>()
+import { browserFileRegistry as FILE_REGISTRY, resolveBrowserFile } from './files'
 
 function invoke(options: Record<string, any>, key: 'success' | 'fail' | 'complete', payload?: any) {
   const handler = options[key]
@@ -78,19 +78,6 @@ function parseBody(text: string, contentType: string): unknown {
     }
   }
   return text
-}
-
-/** 把 uni.uploadFile 的 filePath（blob URL / File 对象 / 本地路径）解析为浏览器 File。 */
-async function resolveFile(filePath: string, explicit?: unknown): Promise<File> {
-  if (explicit instanceof File) return explicit
-  const registered = FILE_REGISTRY.get(filePath)
-  if (registered) return registered
-  if (filePath.startsWith('blob:') || filePath.startsWith('data:')) {
-    const response = await fetch(filePath)
-    const blob = await response.blob()
-    return new File([blob], 'upload.bin', { type: blob.type })
-  }
-  throw new Error(`无法读取本地文件：${filePath}`)
 }
 
 function request(options: Record<string, any>) {
@@ -148,38 +135,34 @@ function request(options: Record<string, any>) {
 
 function uploadFile(options: Record<string, any>) {
   const revision = captureSessionRevision()
-  const url = String(options.url ?? '')
-  const fieldName = String(options.name ?? 'file')
-  const headers: Record<string, string> = { ...(options.header ?? {}) }
-
-  const send = async (overrides: Record<string, string>): Promise<{ status: number; text: string }> => {
-    assertSessionRevisionCurrent(revision)
-    assertAuthenticatedRequestAllowed()
-    const file = await resolveFile(String(options.filePath ?? ''), options.file)
-    const form = new FormData()
-    for (const [key, value] of Object.entries(options.formData ?? {})) {
-      if (value !== undefined && value !== null) form.append(key, String(value))
-    }
-    form.append(fieldName, file, file.name)
-    const response = await fetchWithSession(url, { method: 'POST', headers: overrides, body: form }, revision)
-    const body = await response.text()
-    assertSessionRevisionCurrent(revision)
-    return { status: response.status, text: body }
-  }
-
+  const controller = new AbortController()
   void (async () => {
     try {
-      const result = await send(headers)
+      assertAuthenticatedRequestAllowed()
+      const entries = Array.isArray(options.files) ? options.files : [{ uri: options.filePath, file: options.file }]
+      const form = new FormData()
+      for (const [key, value] of Object.entries(options.formData ?? {})) {
+        if (value !== undefined && value !== null) form.append(key, String(value))
+      }
+      for (const entry of entries) {
+        const file = await resolveBrowserFile(entry.file instanceof Blob ? entry.file : String(entry.uri ?? ''), controller.signal)
+        assertSessionRevisionCurrent(revision)
+        form.append(String(options.name ?? 'file'), file, entry.name ?? (file instanceof File ? file.name : 'upload.bin'))
+      }
+      controller.signal.throwIfAborted()
+      const response = await fetchWithSession(String(options.url ?? ''), {
+        method: 'POST', headers: options.header, body: form, signal: controller.signal,
+      }, revision)
+      const data = await response.text()
       assertSessionRevisionCurrent(revision)
-      invoke(options, 'success', { statusCode: result.status, data: result.text })
+      invoke(options, 'success', { statusCode: response.status, data })
     } catch (error: unknown) {
       invoke(options, 'fail', { errMsg: error instanceof Error ? error.message : String(error) })
     } finally {
       invoke(options, 'complete')
     }
   })()
-
-  return { abort: () => undefined }
+  return { abort: () => controller.abort() }
 }
 
 function downloadFile(options: Record<string, any>) {

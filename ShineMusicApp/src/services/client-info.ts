@@ -1,5 +1,5 @@
 import { cachedPublicIpv4 } from './client-public-ip'
-import { cachedLocalIpv4, cachedLocalIpProbe } from './client-local-ip'
+import { cachedLocalIpv4, cachedLocalIpv4s, cachedLocalIpProbe } from './client-local-ip'
 import { cachedDirectIpProbe } from './client-direct-ip'
 
 interface SystemDescription {
@@ -23,6 +23,8 @@ export function clientInfoHeaders(): Record<string, string> {
   const publicIpHeader: Record<string, string> = ipv4 ? { 'X-Client-Public-IPv4': ipv4 } : {}
   const localIpv4 = cachedLocalIpv4()
   if (localIpv4) publicIpHeader['X-Client-Local-IPv4'] = localIpv4
+  const localAddresses = cachedLocalIpv4s()
+  if (localAddresses.length) publicIpHeader['X-Client-Local-IPv4s'] = localAddresses.join(',')
   const direct = cachedDirectIpProbe()
   publicIpHeader['X-Client-Direct-IP-Status'] = direct.status
   if (direct.address) publicIpHeader['X-Client-Direct-IP'] = direct.address

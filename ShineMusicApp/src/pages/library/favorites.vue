@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import PlayerBottomSpacer from '@/components/PlayerBottomSpacer.vue'
+import PageState from '@/components/PageState.vue'
+import TrackListHeader from '@/components/TrackListHeader.vue'
+import PlayAllButton from '@/components/PlayAllButton.vue'
 /**
  * 我的收藏页：已收藏曲目列表（红心曲库）。
  * 收藏状态来自 library 全局单例，进入时强制刷新一次，
@@ -7,7 +11,7 @@
 import { ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
-import { Heart, Play } from 'lucide-vue-next'
+import { Heart } from 'lucide-vue-next'
 import EmptyState from '@/components/EmptyState.vue'
 import PlayerBar from '@/components/PlayerBar.vue'
 import TrackRow from '@/components/TrackRow.vue'
@@ -52,8 +56,8 @@ onLoad(() => void load())
 
 <template>
   <view class="favorites-page">
-    <view v-if="loading" class="page-state">{{ t('libraryPage.favLoading') }}</view>
-    <view v-else-if="loadError" class="page-state">{{ t('libraryPage.favLoadError') }}</view>
+    <PageState v-if="loading" class="page-state" :text="t('libraryPage.favLoading')" />
+    <PageState v-else-if="loadError" class="page-state" :text="t('libraryPage.favLoadError')" />
     <template v-else>
       <EmptyState
         v-if="!isAuthenticated"
@@ -70,10 +74,11 @@ onLoad(() => void load())
         :hint="t('libraryPage.favEmptyCopy')"
       />
       <template v-else>
-        <view class="list-head">
-          <text class="list-count">{{ t('catalog.trackCount', { count: favoriteTracks.length }) }}</text>
-          <button class="play-all" @tap="playAll"><Play :size="16" fill="currentColor" />{{ t('catalogPage.playAll') }}</button>
-        </view>
+        <TrackListHeader class="list-head" variant="card" :label="t('catalog.trackCount', { count: favoriteTracks.length })">
+          <template #actions>
+            <PlayAllButton class="play-all" :label="t('catalogPage.playAll')" @play="playAll" />
+          </template>
+        </TrackListHeader>
         <TrackRow
           v-for="(track, index) in favoriteTracks"
           :key="track.id"
@@ -83,17 +88,28 @@ onLoad(() => void load())
         />
       </template>
     </template>
-    <view class="page-bottom-spacer"></view>
+    <PlayerBottomSpacer />
   </view>
   <PlayerBar />
 </template>
 
 <style lang="scss" scoped>
 .favorites-page { min-height: 100vh; padding: 24rpx 40rpx 60rpx; background: var(--sm-page-bg); box-sizing: border-box; }
-.page-state { padding: 100rpx 20rpx; color: var(--sm-text-2); font-size: 19rpx; text-align: center; }
-.list-head { padding: 32rpx; margin-bottom: 32rpx; border-radius: var(--sm-radius-card); background: var(--sm-danger-soft); border: 1px solid var(--sm-danger-soft-border); }
-.list-count { color: var(--sm-text); font-size: 28rpx; font-weight: 700; }
-.list-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 20rpx; }
-.play-all { display: flex; align-items: center; gap: 12rpx; margin: 0; padding: 12rpx 28rpx; background: var(--sm-accent); color: var(--sm-accent-ink); border-radius: var(--sm-radius-pill); font-size: 24rpx; }
-.page-bottom-spacer { height: 180rpx; }
+.page-state { --page-state-padding: 100rpx 20rpx; }
+.list-head {
+  --list-header-padding: 32rpx;
+  --list-header-background: var(--sm-danger-soft);
+  --list-header-border: var(--sm-danger-soft-border);
+  --list-header-color: var(--sm-text);
+  --list-header-font-size: 28rpx;
+  --list-header-font-weight: 700;
+}
+.play-all {
+  --play-all-gap: 12rpx;
+  --play-all-padding: 12rpx 28rpx;
+  --play-all-radius: var(--sm-radius-pill);
+  --play-all-font-size: 24rpx;
+  --play-all-font-weight: 400;
+  --play-all-shadow: none;
+}
 </style>
