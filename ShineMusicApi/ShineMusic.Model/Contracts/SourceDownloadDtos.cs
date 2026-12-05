@@ -83,7 +83,30 @@ public sealed record TaskAttemptErrorDto(
     string Provider,
     int AttemptIndex,
     string? ErrorCode,
-    string? Message);
+    string? Message,
+    string? ReasonCode = null,
+    string? Stage = null,
+    TaskAttemptDiagnosticsDto? Diagnostics = null,
+    bool FallbackDiscoveryAttempted = false,
+    string? FallbackDiscoveryOutcome = null,
+    int FallbackCandidatesFound = 0);
+
+/// <summary>单次下载尝试的安全诊断计数，不包含地址、请求头或响应正文。</summary>
+public sealed record TaskAttemptDiagnosticsDto(
+    int ResolvedCandidates = 0,
+    int QualityFilteredCandidates = 0,
+    int DownloadAttempts = 0,
+    int AudioRejectedCandidates = 0,
+    int ResolutionErrors = 0,
+    int DownloadErrors = 0,
+    IReadOnlyList<TaskResolutionDiagnosticDto>? Resolution = null);
+
+/// <summary>解析阶段的安全事件，仅记录固定阶段、原因码、HTTP 状态及候选数量。</summary>
+public sealed record TaskResolutionDiagnosticDto(
+    string Stage,
+    string Code,
+    int? HttpStatus = null,
+    int? CandidateCount = null);
 
 /// <summary>任务分页响应。</summary>
 public sealed record ExternalDownloadTaskListDto(

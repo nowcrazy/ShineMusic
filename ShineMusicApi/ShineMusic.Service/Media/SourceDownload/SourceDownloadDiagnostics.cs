@@ -1,3 +1,5 @@
+using ShineMusic.Model.Contracts;
+
 namespace ShineMusic.Service.SourceDownload;
 
 /// <summary>Only fixed codes and counts are persisted; never resolver URLs, headers or response bodies.</summary>
@@ -7,7 +9,8 @@ internal sealed record DownloadAttemptDiagnostics(
     int DownloadAttempts = 0,
     int AudioRejectedCandidates = 0,
     int ResolutionErrors = 0,
-    int DownloadErrors = 0);
+    int DownloadErrors = 0,
+    IReadOnlyList<TaskResolutionDiagnosticDto>? Resolution = null);
 
 internal sealed class SourceCandidateUnavailableException(
     string reasonCode, string stage, string message) : Exception(message)

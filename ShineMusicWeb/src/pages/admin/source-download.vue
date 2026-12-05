@@ -3,6 +3,8 @@ import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import AdminPagination from '@/components/common/AdminPagination.vue'
 import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
+import SourceAttemptDiagnostics from '@/components/SourceAttemptDiagnostics.vue'
+
 /**
  * 音源抓歌：从 Audius / Jamendo 等外部平台搜索曲目，批量创建下载任务并跟踪结果。
  */
@@ -441,6 +443,7 @@ onMounted(loadTasks)
           />
         </el-select>
       </div>
+      <p class="text-faint">已完成（completed）表示下载流程完成，可能包含待审核任务；发布结果需另行核实。</p>
 
       <el-table
         v-loading="taskLoading"
@@ -483,30 +486,11 @@ onMounted(loadTasks)
         </el-table-column>
         <el-table-column :label="t('sourceDownload.failReason')" prop="errorMessage" sortable min-width="180">
           <template #default="{ row }">
-            <el-popover v-if="row.status === 'failed'" placement="left" :width="420" trigger="click">
+            <el-popover v-if="row.status === 'failed' || row.attemptErrors?.length" placement="left" :width="420" trigger="click">
               <template #reference>
-                <span class="fail-reason">{{ row.errorMessage || row.errorCode || '—' }}</span>
+                <span class="fail-reason">{{ row.errorMessage || row.errorCode || '查看逐源诊断' }}</span>
               </template>
-              <div class="attempt-detail">
-                <div v-if="row.errorMessage" class="attempt-summary">
-                  {{ row.errorCode || '' }} {{ row.errorMessage }}
-                </div>
-                <div v-if="row.attemptErrors?.length" class="attempt-title">
-                  {{ t('sourceDownload.attemptDetailTitle') }}
-                </div>
-                <div
-                  v-for="(attempt, index) in row.attemptErrors"
-                  :key="index"
-                  class="attempt-row"
-                >
-                  <el-tag size="small" type="danger" effect="plain">{{ providerLabel(attempt.provider) }}</el-tag>
-                  <span class="text-faint">{{ t('sourceDownload.attemptRound', { index: attempt.attemptIndex }) }}</span>
-                  <span class="attempt-error">{{ attempt.errorCode || '' }} {{ attempt.message || '' }}</span>
-                </div>
-                <div v-if="!row.attemptErrors?.length" class="text-faint">
-                  {{ t('sourceDownload.singleSourceOnly') }}
-                </div>
-              </div>
+              <SourceAttemptDiagnostics :task="row" />
             </el-popover>
             <span v-else-if="row.errorMessage" class="text-muted">{{ row.errorCode || '' }} {{ row.errorMessage }}</span>
             <span v-else class="text-faint">—</span>
@@ -569,31 +553,4 @@ onMounted(loadTasks)
   cursor: pointer;
 }
 
-.attempt-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.attempt-summary {
-  color: var(--adm-text-1);
-}
-
-.attempt-title {
-  color: var(--adm-text-2);
-  font-weight: 600;
-}
-
-.attempt-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.attempt-error {
-  color: var(--adm-text-2);
-  word-break: break-word;
-}
 </style>

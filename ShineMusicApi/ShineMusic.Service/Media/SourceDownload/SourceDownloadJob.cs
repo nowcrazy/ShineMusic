@@ -389,7 +389,8 @@ public sealed class SourceDownloadJob(
         var downloadVerified = false;
         var handoffCommitted = false;
         var downloadWatch = System.Diagnostics.Stopwatch.StartNew();
-        var attemptDiagnostics = new DownloadAttemptDiagnostics();
+        var resolutionDiagnostics = new List<TaskResolutionDiagnosticDto>();
+        var attemptDiagnostics = new DownloadAttemptDiagnostics(Resolution: resolutionDiagnostics);
         var failureStage = "provider_access";
         var heartbeat = leaseService.StartExternalDownloadHeartbeat(taskId, attemptId, cancellationToken);
         var executionToken = heartbeat.Token;
@@ -470,7 +471,12 @@ public sealed class SourceDownloadJob(
                 var qualityChain = _qualityGate.GetAllowedQualityChain().ToArray();
                 // 延迟源按其声明的优先级逐个解析，成功后立即停止；旧音质梯度源保留原排序。
                 await using var candidateEnumerator = EnumerateDownloadCandidatesAsync(provider,
-                    task.ProviderTrackId, download, qualityChain, executionToken).GetAsyncEnumerator(executionToken);
+                    task.ProviderTrackId, download, qualityChain, executionToken, diagnostic =>
+                    {
+                        // Bound diagnostic storage independently of endpoint count; never include request data.
+                        if (resolutionDiagnostics.Count < 64)
+                            resolutionDiagnostics.Add(new(diagnostic.Stage, diagnostic.Code, diagnostic.HttpStatus, diagnostic.CandidateCount));
+                    }).GetAsyncEnumerator(executionToken);
                 while (true)
                 {
                     try
@@ -1261,8 +1267,17 @@ public sealed class SourceDownloadJob(
         string providerTrackId,
         SourceDownloadInfo? preResolved,
         AudioQualityLevel[] qualityChain,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken,
+        Action<NeteaseSourceProvider.DownloadDiagnostic>? diagnostic = null)
     {
+        if (provider is NeteaseSourceProvider netease && diagnostic is not null)
+        {
+            await foreach (var candidate in netease.ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(
+                providerTrackId, qualityChain, diagnostic, cancellationToken).WithCancellation(cancellationToken))
+                yield return candidate;
+            yield break;
+        }
+
         if (provider is ILazySourceDownloadProvider lazy)
         {
             await foreach (var candidate in lazy.ResolveDownloadCandidatesLazilyAsync(providerTrackId, qualityChain, cancellationToken)

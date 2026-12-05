@@ -26,8 +26,26 @@ public sealed class AuthOptions
     public int AccessTokenMinutes { get; set; } = 15;
 
     /// <summary>刷新令牌（RefreshToken）有效期，单位天，取值范围 1～90，默认 30。</summary>
+    /// <remarks>仅供旧客户端/未标注客户端类型的存量会话作为兼容回退。</remarks>
     public int RefreshTokenDays { get; set; } = 30;
+
+    /// <summary>App 刷新令牌滚动闲置有效期，单位天，取值范围 1～90，默认 90。</summary>
+    public int AppRefreshTokenDays { get; set; } = 90;
+
+    /// <summary>Web 刷新令牌滚动闲置有效期，单位天，取值范围 1～90，默认 30。</summary>
+    public int WebRefreshTokenDays { get; set; } = 30;
 
     /// <summary>管理员邀请链接的有效期，单位小时，取值范围 1～720（最长 30 天），默认 48。</summary>
     public int InvitationExpiryHours { get; set; } = 48;
+}
+
+/// <summary>登录客户端类别只决定刷新令牌闲置期限，不授予任何访问权限。</summary>
+public static class AuthClientTypes
+{
+    public const string App = "app";
+    public const string Web = "web";
+
+    /// <summary>未知或遗漏的类型按 Web 的较短时限处理。</summary>
+    public static string Normalize(string? clientType) =>
+        string.Equals(clientType, App, StringComparison.OrdinalIgnoreCase) ? App : Web;
 }

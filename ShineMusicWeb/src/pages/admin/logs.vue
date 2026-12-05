@@ -266,7 +266,7 @@ onMounted(loadLogin)
                 <span v-else class="text-faint">{{ probeStatusLabel(row.localIpv4Status) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="采集状态" min-width="260">
+            <el-table-column label="采集状态" min-width="200">
               <template #default="{ row }"><AuditNetworkStatus :row="row" /></template>
             </el-table-column>
           </el-table>
@@ -406,7 +406,7 @@ onMounted(loadLogin)
                 <span v-else class="text-faint">{{ probeStatusLabel(row.localIpv4Status) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="采集状态" min-width="260">
+            <el-table-column label="采集状态" min-width="200">
               <template #default="{ row }"><AuditNetworkStatus :row="row" /></template>
             </el-table-column>
           </el-table>

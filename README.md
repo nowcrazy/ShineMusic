@@ -15,14 +15,15 @@
 - `ShineMusicApp/`：uni-app + Vue 3 的 **App 前端**，只发 APK（`yarn build:app`）；`yarn dev:h5` 提供同源码的浏览器开发调试形态，**没有 H5 发版构建**
 - `ShineMusicWeb/`：Vue 3 + Vite + Element Plus 的 **Web 管理后台**，独立工程与登录页；生产产物由后端同域托管，不单独部署站点
   Web 曲库管理支持单曲播放和播放本页，全局播放栏支持切歌、进度拖动与播放模式切换，切换后台页面持续播放。歌词入口可查看纯文本及同步高亮的 LRC 歌词，并切换语言/译文版本；曲库列表与播放栏均可下载已确认的音频原件到本机。退出登录或切换账号会停止并清空播放。鉴权播放通过会话请求加载临时 AAC 音频，完整加载后起播；首次加载可能需要等待转码和传输。
-- `ShineMusicApi/tools/generate-ts-contracts.py`：契约单一来源，一次生成同时写入 App/Web 两份 `src/types/api.generated.ts`；`--check` 用于防漂移
+- `ShineMusicApi/tools/ContractGenerator`：C# 契约生成器，一次生成同时写入 App/Web 两份 `src/types/api.generated.ts`；`--check` 用于防漂移，替代原 Python 生成脚本
+- `ShineMusicApi/tools/ApiProbe`：C# 真实 API 冒烟与私有上传到播放检查；运行命令、环境变量和验证边界见 [工具说明](ShineMusicApi/tools/README.md)
 - `ShineMusicApi/tools/yt-dlp.exe`：YouTube Music / B 站下载桥接，路径见 `appsettings.json` 的 `SourceDownload:YtDlp`；可选本地 Cookie 不入库，空模板为 `ShineMusicApi/tools/youtube-cookies.example.txt`
 - `config/hosts.json`：前后端共用的唯一地址配置（不入库，模板 `config/hosts.example.json` 已入库）
-- `.github/workflows/ci.yml`：CI 分 api、app、web 三个独立 job；覆盖后端 Release 构建和测试、前端契约与类型、会话与网络采集回归、App 歌词/通知栏/原件保存及 H5 浏览器测试，最后分别构建 App 与 Web。具体步骤以工作流及分项目 README 为准
+- `.github/workflows/ci.yml`：CI 分 `api`、`app`、`app-e2e`、`web` 四个独立 job。`api` 构建后端与 C# 工具，并运行业务及工具测试；`app` 检查契约、类型、会话、头像、文件传输、网络采集、歌词、通知栏、原件保存和 i18n 后构建 App 资源；`app-e2e` 单独运行 H5 Chromium 冒烟测试；`web` 检查契约、类型、会话、头像、播放/歌词、网络采集和原件导出后构建后台。具体步骤以工作流及分项目 README 为准
 
 ## 本地运行
 
-前置：.NET 10 SDK、Node 22 + yarn、Python 3.12（契约生成器）、Docker Desktop、本机可执行 `ffmpeg` / `ffprobe`。
+前置：.NET 10 SDK、Node 22 + yarn、Docker Desktop、本机可执行 `ffmpeg` / `ffprobe`。
 
 本地 Compose 基础设施只发布到宿主机 `127.0.0.1`，包括 API 管理任务所用的 RabbitMQ 管理端口；API / Worker 按仓库现有方式直接在宿主机运行，并使用下面的 `.env` 凭据连接本机服务。未来单独部署到服务器时的网络拓扑和对外监听方式尚待另行确定。
 
@@ -180,9 +181,9 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 
 检查清单以 [.github/workflows/ci.yml](.github/workflows/ci.yml) 为准，不再按固定的“十一道闸门”计数。各命令都应检查退出码，任何检查失败都不能按通过记录。
 
-- **App**：`yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`yarn test:client-public-ip`、`yarn test:client-local-ip`、`yarn test:music-notification`、`yarn test:lyrics`、`yarn test:import-lyrics`、`yarn test:original-audio`、`yarn test:e2e`、`yarn check:i18n`、`yarn build:app`。首次运行浏览器测试先执行 `yarn playwright install chromium`；Linux CI 使用 `--with-deps`。H5 测试覆盖浏览器行为，Android 原生能力仍须真机验证。
-- **Web**：`yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`yarn test:public-ip`、`yarn test:local-ip`、`yarn test:original-audio`、`yarn build:only`。另外可运行 `yarn test:avatar`、`yarn test:player` 验证头像与播放/歌词逻辑；当前工作流尚未调用这两项，不能将其描述为 CI 已覆盖。
-- **后端**：在 `ShineMusicApi/` 运行 `dotnet restore ShineMusic.slnx`、`dotnet build ShineMusic.slnx --configuration Release --no-restore`，并按下述隔离脚本执行全量测试。CI 使用专用 PostgreSQL 服务及已安装的 FFmpeg 执行 Release 测试。
+- **App**：`app` job 运行 `yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`node --test scripts/test-avatar.mjs`、`yarn test:requests`、`yarn test:client-public-ip`、`yarn test:client-local-ip`、`yarn test:music-notification`、`yarn test:lyrics`、`yarn test:import-lyrics`、`yarn test:original-audio`、`yarn check:i18n`、`yarn build:app`。独立的 `app-e2e` job 执行 `yarn test:e2e`；首次本机运行浏览器测试先执行 `yarn playwright install chromium`，Linux CI 使用 `--with-deps`。H5 测试覆盖浏览器行为，Android 原生能力仍须真机验证。
+- **Web**：`yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`yarn test:avatar`、`yarn test:player`、`yarn test:public-ip`、`yarn test:local-ip`、`yarn test:original-audio`、`yarn build:only` 均由 `web` job 执行；头像和播放/歌词回归已经纳入 CI。`yarn test:files` 可按需本机运行，当前不在工作流中。
+- **后端**：在 `ShineMusicApi/` 运行 `dotnet restore ShineMusic.slnx`、`dotnet build ShineMusic.slnx --configuration Release --no-restore`，并按下述隔离脚本执行业务测试；工具回归另运行 `dotnet test tools/ToolTests/ToolTests.csproj --configuration Release`。CI 使用专用 PostgreSQL 服务及已安装的 FFmpeg，对整个解决方案执行 Release 测试，同时包含业务和工具测试。
 
 本地后端验证从仓库根目录执行，支持 Windows PowerShell 5.1 和 PowerShell 7：
 
@@ -262,7 +263,7 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 
 ## 接口契约与文档
 
-- 契约单一来源：`ShineMusicApi/tools/generate-ts-contracts.py` 从后端 C# `record` 生成 App/Web 两份 `src/types/api.generated.ts`。改动 DTO 后在任一前端执行 `yarn gen:contracts` 并提交两份产物；CI 用 `yarn check:contracts` 防漂移。
+- 契约单一来源：`ShineMusicApi/tools/ContractGenerator` 从后端 C# `record` 生成 App/Web 两份 `src/types/api.generated.ts`。改动 DTO 后在任一前端执行 `yarn gen:contracts` 并提交两份产物；CI 用 `yarn check:contracts` 防漂移。
 - API 历史前缀 `/api/v1`；双栈兼容入口 `/admin/v1/<rest>` → `/api/v1/admin/<rest>`、`/app/v1/<rest>` → `/api/v1/<rest>`，仅在路由前重写路径，鉴权、限流、错误体与 DTO 完全共用；`GET /health` 匿名存活探针；`GET /api/v1/system/capabilities` 返回非敏感能力开关快照。Swagger 仅开发环境在 `/swagger` 暴露。
 - 鉴权三级：未标 `[Authorize]` 匿名、`[Authorize]` 需登录、`[Authorize(Roles="admin")]` 仅管理员。`capabilities` 只控制前端入口显隐，**授权始终由 API 执行**。
 - **用户上传与曲库审核**：登录用户的上传可保留为私人曲目；疑似重复或质量冲突进入私人审核，用户可查看、确认或提交公开曲库候选。曲目移出个人曲库会进入可恢复回收站，默认保留 7 天；管理员在 `/api/v1/admin/library-candidates` 审核公开候选。候选试听使用受限的临时兼容音频缓存，不改写原始音频资产。
@@ -280,6 +281,7 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 | [后端验收测试说明](ShineMusicApi/ShineMusic.Tests/Acceptance/README.md) | 媒体验证、音源降级、故障隔离及测试边界 |
 | [bilingual-lyrics.md](scripts/bilingual-lyrics.md) | 中文译文来源、后台补充、双语播放与升级说明 |
 | [MetadataProbe](tools/MetadataProbe/README.md) | 独立元数据工具及测试、NuGet 还原目录隔离 |
+| [开发与回归工具](ShineMusicApi/tools/README.md) | C# 契约生成、真实 API 冒烟、私有上传到播放检查及工具回归 |
 
 部署、功能与 CI 公共说明以本 README、分项目 README 及上述可跟踪文档为准。本机 `docs/` 中的连接说明、系统流程图和提交操作手册可辅助维护，整个目录继续由 Git 忽略，新克隆不包含这些本机文档。第三方 `tools/bgutil-pot/` 的 README 属于上游项目文档，不作为 ShineMusic 当前功能说明。
 
@@ -297,4 +299,4 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 
 - **App**：`yarn build:app` → `ShineMusicApp/dist/build/app` → HBuilderX 云打包 → 安装包**仅通过 GitHub Release 分发**，不入仓库。H5 无发版构建。
 - **Web 后台**：`yarn build:only` → `ShineMusicWeb/dist`；后端在 dist 存在时同域托管，与 API 同源，无需额外站点或跨域配置。
-- **后端**：本地使用上述 `scripts/Test-Backend.ps1` 完成 Release 构建和隔离数据库全量测试；CI 在其独立 PostgreSQL 测试库环境中执行同一套测试。`Directory.Build.props` 已开启 `TreatWarningsAsErrors` + NetAnalyzers，任何新增告警直接失败。测试项目含领域规则、路径安全、双栈路由、后台任务分组、架构约束与真实数据库启动测试。
+- **后端**：本地使用上述 `scripts/Test-Backend.ps1` 完成 `ShineMusic.Tests` 的 Release 构建和隔离数据库测试；C# 工具回归另运行 `dotnet test ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release`。CI 在其独立 PostgreSQL 测试库环境中构建和测试整个 `ShineMusic.slnx`，同时覆盖业务测试与工具测试。`Directory.Build.props` 已开启 `TreatWarningsAsErrors` + NetAnalyzers，任何新增告警直接失败。业务测试含领域规则、路径安全、双栈路由、后台任务分组、架构约束与真实数据库启动测试；工具测试使用受控 HTTP 和契约样例，不代替真实账号的上传播放验收。

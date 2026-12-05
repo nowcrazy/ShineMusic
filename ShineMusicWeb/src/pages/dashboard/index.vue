@@ -39,6 +39,7 @@ import type {
 import type { ApiPageResult } from '@/types/music'
 import BaseChart from '@/components/BaseChart.vue'
 import UnmatchedTracksDialog from '@/components/UnmatchedTracksDialog.vue'
+import SourceAttemptDiagnostics from '@/components/SourceAttemptDiagnostics.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import { describeError } from '@/services/errors'
 import { formatDateTime } from '@/utils/format'
@@ -754,7 +755,7 @@ function providerLabel(provider: string) {
         <div class="chart-head">
           <div>
             <div class="panel-title">近 14 天任务趋势</div>
-            <p class="chart-sub">新建与完成的音源任务量（按最近 {{ qualityAggregated }} 条任务聚合）；点击进入音源下载页</p>
+            <p class="chart-sub">新建与完成的音源任务量（按最近 {{ qualityAggregated }} 条任务聚合）；已完成可含待审核，发布结果需另行核实；点击进入音源下载页</p>
           </div>
         </div>
         <BaseChart
@@ -906,10 +907,15 @@ function providerLabel(provider: string) {
 
     <el-dialog v-model="failedDialogVisible" title="失败歌曲明细" width="960px" top="6vh">
       <div class="failed-toolbar">
-        <span class="text-faint">共 {{ failedTotal }} 条失败任务（仅统计 failed 状态）</span>
+        <span class="text-faint">共 {{ failedTotal }} 条失败任务（仅统计 failed 状态）；展开行查看逐源诊断</span>
         <el-button size="small" :loading="failedLoading" @click="loadFailedTasks">刷新</el-button>
       </div>
       <el-table v-loading="failedLoading" :data="failedTasks" max-height="460" empty-text="暂无失败任务">
+        <el-table-column type="expand" label="诊断" width="60">
+          <template #default="{ row }">
+            <SourceAttemptDiagnostics :task="row" />
+          </template>
+        </el-table-column>
         <el-table-column label="曲名" prop="title" sortable min-width="200" show-overflow-tooltip>
           <template #default="{ row }">{{ row.title || '—' }}</template>
         </el-table-column>
@@ -936,7 +942,7 @@ function providerLabel(provider: string) {
                 {{ providerLabel(attempt.provider) }}<span v-if="attempt.errorCode"> · {{ attempt.errorCode }}</span>
               </el-tag>
             </div>
-            <span v-else class="text-faint">仅 1 个源</span>
+            <span v-else class="text-faint">旧记录，需重新诊断</span>
           </template>
         </el-table-column>
         <el-table-column label="失败原因" prop="errorMessage" sortable min-width="240" show-overflow-tooltip>

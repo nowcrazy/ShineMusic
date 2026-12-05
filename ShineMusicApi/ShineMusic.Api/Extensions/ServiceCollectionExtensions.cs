@@ -51,7 +51,7 @@ public static class ServiceCollectionExtensions
 
                     ## 鉴权
                     除标注为匿名的端点外，其余接口需在请求头携带 `Authorization: Bearer &lt;access-token&gt;`。
-                    访问令牌通过 `/api/v1/auth/login` 获取，有效期 15 分钟；过期后用刷新令牌调用 `/api/v1/auth/refresh` 换取新令牌。
+                    访问令牌通过 `/api/v1/auth/login` 获取，有效期 15 分钟；App refresh token 默认 90 天、Web 默认 30 天滚动闲置有效，过期后用刷新令牌换取新令牌。
 
                     ## 错误响应
                     所有错误统一返回 `ApiErrorResponse`：
@@ -227,6 +227,8 @@ public static class ServiceCollectionExtensions
             .Validate(options => Encoding.UTF8.GetByteCount(options.SigningKey) >= 32, "Auth:SigningKey must be configured with at least 32 UTF-8 bytes.")
             .Validate(options => options.AccessTokenMinutes is >= 1 and <= 60, "Auth:AccessTokenMinutes must be between 1 and 60.")
             .Validate(options => options.RefreshTokenDays is >= 1 and <= 90, "Auth:RefreshTokenDays must be between 1 and 90.")
+            .Validate(options => options.AppRefreshTokenDays is >= 1 and <= 90, "Auth:AppRefreshTokenDays must be between 1 and 90.")
+            .Validate(options => options.WebRefreshTokenDays is >= 1 and <= 90, "Auth:WebRefreshTokenDays must be between 1 and 90.")
             .Validate(options => options.InvitationExpiryHours is >= 1 and <= 720, "Auth:InvitationExpiryHours must be between 1 and 720.")
             .ValidateOnStart();
         services.Configure<InvitationEmailOptions>(configuration.GetSection(InvitationEmailOptions.SectionName));
@@ -334,6 +336,15 @@ public static class ServiceCollectionExtensions
             .BindConfiguration(LibraryImportOptions.SectionName)
             .Validate(options => options.AutoPublishThreshold is >= 0 and <= 100,
                 "LibraryImport:AutoPublishThreshold must be between 0 and 100.")
+            .ValidateOnStart();
+        services.AddOptions<BodianSourceOptions>()
+            .BindConfiguration(BodianSourceOptions.SectionName)
+            .Validate(options => options.TimeoutSeconds is >= 1 and <= 30,
+                "SourceDownload:Bodian:TimeoutSeconds must be between 1 and 30.")
+            .Validate(options => options.MaxResponseBytes is >= 4096 and <= 2097152,
+                "SourceDownload:Bodian:MaxResponseBytes must be between 4096 and 2097152.")
+            .Validate(options => options.MinRequestIntervalMilliseconds is >= 100 and <= 5000,
+                "SourceDownload:Bodian:MinRequestIntervalMilliseconds must be between 100 and 5000.")
             .ValidateOnStart();
         services
             .AddOptions<SourceDownloadOptions>()

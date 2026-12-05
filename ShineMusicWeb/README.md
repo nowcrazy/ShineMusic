@@ -4,7 +4,7 @@
 
 ## 安装与本地运行
 
-命令在 `ShineMusicWeb/` 中执行。建议使用与 CI 一致的 Node.js 22、Yarn，以及可通过 `python` 调用的 Python 3.12；Python 用于生成、校验后端类型契约。
+命令在 `ShineMusicWeb/` 中执行。建议使用与 CI 一致的 Node.js 22、Yarn，以及 .NET 10 SDK；C# 工具用于生成、校验后端类型契约。
 
 ```sh
 yarn install --frozen-lockfile
@@ -68,6 +68,8 @@ yarn test:player
 yarn build:only
 ```
 
-`test:public-ip` 覆盖公网地址、客户端地址与辅助信息，`test:local-ip` 包含局域网及直连探测回归，`test:player` 同时覆盖播放和歌词逻辑。脚本测试通过不能替代浏览器中实际播放、拖动、歌单操作和网络异常验收。后端 DTO 改动后可运行 `yarn gen:contracts`，同时检查 App/Web 两份生成契约；CI 用 `check:contracts` 防止漂移。
+上述命令均由 CI 的 `web` job 执行，包括头像鉴权与资源释放、播放器及歌词回归。`test:public-ip` 覆盖公网地址、客户端地址与辅助信息，`test:local-ip` 包含局域网及直连探测回归，`test:player` 同时覆盖播放和歌词逻辑。`yarn test:files` 另提供文件辅助逻辑回归，当前未加入 CI。脚本测试通过不能替代浏览器中实际播放、拖动、歌单操作和网络异常验收；Web job 当前没有 Playwright 或 i18n 残留检查。
+
+后端 DTO 改动后可运行 `yarn gen:contracts`，同时检查 App/Web 两份生成契约；CI 用 `check:contracts` 防止漂移。两个命令均调用 .NET 10 的 `ContractGenerator`，不再依赖 Python。
 
 `yarn import:from-app` 是源码迁移辅助工具，会复制或更新 Web 文件，不属于普通安装、构建或发布步骤。只有明确需要同步迁移源码时使用，并检查差异。前端地址和代理实现见 [vite.config.ts](vite.config.ts)，完整提交与部署要求见[根 README](../README.md)。

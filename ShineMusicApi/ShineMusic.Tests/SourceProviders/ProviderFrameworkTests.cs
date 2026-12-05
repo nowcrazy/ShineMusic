@@ -409,7 +409,7 @@ public sealed class ProviderFrameworkTests
     [Fact]
     public void Metadata_catalog_covers_all_fields_and_preserves_entry_point_semantics()
     {
-        Assert.Equal(11, ProviderMetadataCatalog.ProviderNames.Count());
+        Assert.Equal(12, ProviderMetadataCatalog.ProviderNames.Count());
         foreach (var provider in ProviderMetadataCatalog.ProviderNames)
         {
             var fields = ProviderMetadataCatalog.GetFields(provider);

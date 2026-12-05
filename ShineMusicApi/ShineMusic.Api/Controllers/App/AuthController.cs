@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Entities;
+using ShineMusic.Model.Options;
 using ShineMusic.Repository.Data;
 using ShineMusic.Service;
 using SqlSugar;
@@ -281,7 +282,7 @@ public sealed class AuthController : ControllerBase
         }
 
         // 校验通过：签发 JWT 访问令牌并落库新的刷新令牌（仅存哈希）。
-        var tokens = await IssueTokensAsync(user, userService, tokenService, db, Guid.NewGuid());
+        var tokens = await IssueTokensAsync(user, userService, tokenService, db, Guid.NewGuid(), AuthClientTypes.Normalize(request.ClientType));
         _logger.LogInformation("Login succeeded | Login={Login} | UserId={UserId} | Ip={Ip} | Ua={Ua}",
             loginIdentifier, user.Id, ClientIp, ClientAgent);
         WriteLoginAudit(db, loginIdentifier, user.Id, "success", "ok");
@@ -349,15 +350,19 @@ public sealed class AuthController : ControllerBase
             }
 
             var roles = await userService.GetEffectiveRolesAsync(tokenUser);
+            var clientType = roles.Contains(RoleNames.Admin, StringComparer.OrdinalIgnoreCase)
+                ? AuthClientTypes.Web
+                : AuthClientTypes.Normalize(storedToken.ClientType ?? request.ClientType);
             var accessToken = tokenService.CreateAccessToken(tokenUser, roles, sessionId);
             // 落库的是新刷新令牌的哈希；明文 replacement.Token 仅在本次响应中返回给客户端。
             await db.Insertable(new ShineMusic.Model.Entities.RefreshToken
             {
                 UserId = storedToken.UserId,
                 SessionId = sessionId,
+                ClientType = clientType,
                 TokenHash = replacement.Hash,
                 CreatedAtUtc = now,
-                ExpiresAtUtc = tokenService.GetRefreshTokenExpiry(now)
+                ExpiresAtUtc = tokenService.GetRefreshTokenExpiry(now, clientType)
             }).ExecuteCommandAsync();
             await db.Ado.CommitTranAsync();
             _logger.LogInformation("Token refreshed | UserId={UserId} | Ip={Ip}", storedToken.UserId, ClientIp);
@@ -429,24 +434,32 @@ public sealed class AuthController : ControllerBase
     /// <param name="tokenService">DI：创建访问/刷新令牌及计算到期时间。</param>
     /// <param name="db">DI：写入 RefreshTokens 表。</param>
     /// <param name="sessionId">当前设备登录会话标识。</param>
+    /// <param name="clientType">客户端会话期限策略；管理员会话强制使用 Web 策略。</param>
     /// <returns>AuthTokenResponse（明文访问令牌 + 明文刷新令牌 + Bearer + 剩余秒数）。</returns>
     private static async Task<AuthTokenResponse> IssueTokensAsync(
         ApplicationUser user,
         UserService userService,
         TokenService tokenService,
         ISqlSugarClient db,
-        Guid sessionId)
+        Guid sessionId,
+        string clientType)
     {
         var now = DateTime.UtcNow;
         var refresh = TokenService.CreateRefreshToken();
-        var access = tokenService.CreateAccessToken(user, await userService.GetEffectiveRolesAsync(user), sessionId);
+        var roles = await userService.GetEffectiveRolesAsync(user);
+        // App is a public client hint, not an authorization signal; privileged sessions retain Web's shorter policy.
+        var sessionClientType = roles.Contains(RoleNames.Admin, StringComparer.OrdinalIgnoreCase)
+            ? AuthClientTypes.Web
+            : clientType;
+        var access = tokenService.CreateAccessToken(user, roles, sessionId);
         await db.Insertable(new ShineMusic.Model.Entities.RefreshToken
         {
             UserId = user.Id,
             SessionId = sessionId,
+            ClientType = sessionClientType,
             TokenHash = refresh.Hash,
             CreatedAtUtc = now,
-            ExpiresAtUtc = tokenService.GetRefreshTokenExpiry(now)
+            ExpiresAtUtc = tokenService.GetRefreshTokenExpiry(now, sessionClientType)
         }).ExecuteCommandAsync();
         return new AuthTokenResponse(access.Token, refresh.Token, "Bearer", GetExpiresInSeconds(access.ExpiresAtUtc));
     }
@@ -502,6 +515,6 @@ public sealed class AuthController : ControllerBase
 // 以下为本端点组使用的请求/响应 DTO（由请求体反序列化或作为响应载荷返回）。
 public sealed record ValidateInvitationRequest(string? InvitationToken);   // 邀请校验请求体：明文邀请令牌（邮件链接令牌或注册码/CDK）
 public sealed record RegisterRequest(string? InvitationToken, string Password, string DisplayName, string? Email = null); // 注册请求体：邀请令牌 + 密码 + 昵称 + 邮箱（仅 CDK 渠道必填）
-public sealed record LoginRequest(string? Email, string? Username, string Password); // 登录请求体：邮箱或用户名 + 密码
-public sealed record RefreshTokenRequest(string? RefreshToken);           // 刷新/登出请求体：刷新令牌（登出时可空）
+public sealed record LoginRequest(string? Email, string? Username, string Password, string? ClientType = null); // 登录请求体：邮箱或用户名 + 密码 + 可选客户端时限类别
+public sealed record RefreshTokenRequest(string? RefreshToken, string? ClientType = null); // 刷新/登出请求体：刷新令牌（登出时可空）及旧会话迁移用的客户端类别
 public sealed record InvitationValidationResponse(string Email, string Channel, DateTime ExpiresAt); // 邀请校验成功响应：脱敏邮箱（CDK 为空）+ 渠道(email|code) + 到期时间（UTC）

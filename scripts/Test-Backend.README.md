@@ -80,14 +80,29 @@ The generated database password is passed through
 process environment variables and is not printed or placed in CLI arguments.
 Existing process values are restored when the script exits.
 
-The default run builds the isolated Release test project and its application
-dependencies, then executes all backend tests. It does not build the normal API
+The default run builds the isolated Release `ShineMusic.Tests` project and its application
+dependencies, then executes that project's tests. It does not build the normal API
 or Worker outputs. Use `-SkipBuild` only when a matching current isolated Release
 test build is already available with the same output selection.
 A uniquely named `backend-isolation-...trx` report is written under
 `ShineMusicApi/.artifacts/test-results`; `-ResultsDirectory` can select another
 directory, with relative paths resolved from the repository root.
 Use `-TrxFileName backend-isolation-final.trx` when a fixed report name is needed.
+
+The separate `ToolTests` project covers the C# contract generator and API probe
+tools. `Test-Backend.ps1` does not run it; execute it separately when verifying
+changes to those tools. These controlled tests need neither Docker nor FFmpeg
+and do not connect to the running API:
+
+```powershell
+dotnet test ./ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release
+```
+
+The solution-level CI build and test commands include both `ShineMusic.Tests`
+and `ToolTests`. A solution-level `--no-build` test run therefore requires a
+matching current Release build of both projects, not just the standalone build
+shown above. Runtime API checks remain separate; see
+[the tool instructions](../ShineMusicApi/tools/README.md).
 
 Each test has a 120-second hang timeout. Use `-TestHangTimeoutSeconds` (30 to
 3600) when a slower environment needs a different limit. A timeout ends the test

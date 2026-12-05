@@ -62,6 +62,9 @@ public static class ProviderMetadataCatalog
             "格式列表及配置 ToneFlag → InferQuality", "格式列表含 SQ");
         Add("kuwo", "MUSICRID", "SONGNAME|name", "ARTIST|artist", "ALBUM|album", "DURATION|duration",
             "releaseYear/releaseDate/publishTime/year", null, "|pic", null, "固定 standard", "固定 false");
+        Add("bodian", "MUSICRID 去前缀|请求的原生数字 ID（如响应带 ID 则核对）", "SONGNAME|name", "ARTIST 按 & 拆分|artist 按 & 拆分",
+            "ALBUM|album", "DURATION|duration", "releaseYear/releaseDate/publishTime/year", null, null, null,
+            "unknown；取链后仍须实测", "固定 false，未请求无损");
         Add("qq", "songmid", "songname|songname/name/title", "singer[].name", "albumname|albumname/album.name/album.title", "interval",
             "pubtime/year|pubtime/year/time_public/album.time_public", null, "albummid → 拼接封面 URL|albummid/album.mid → 拼接封面 URL", null,
             "pay.payplay → high/standard|固定 standard", "pay.payplay == 1|固定 false");

@@ -4,6 +4,12 @@
 
 更新日期：2026-12-05。本目录包含 .NET 10 API、可独立运行的媒体 Worker，以及模型、业务、持久化、公共组件、后台任务和测试工程。产品概览、前端与仓库依赖准备见 [根 README](../README.md)；本文集中说明后端运行、任务恢复、发布规则和运维命令。
 
+## 开发与回归工具
+
+原有三个 Python 脚本已由 .NET 10 控制台工具替代：`tools/ContractGenerator` 使用 Roslyn 生成和检查 App/Web 契约，`tools/ApiProbe` 提供 `smoke` 与 `upload-to-stream` 子命令。运行这些工具不再需要 Python，前端仍使用 `yarn gen:contracts` 和 `yarn check:contracts`。新工具及 `tools/ToolTests` 已加入解决方案，由现有 CI 构建和测试步骤覆盖。
+
+命令、凭据配置、退出码、真实写操作和迁移验收记录见 [开发与回归工具](tools/README.md)。上传检查遵循当前的用户私有入库流程，原脚本的管理员公开导入审核调用已移除。
+
 ## 初始化与运行
 
 以下 PowerShell 命令均从**仓库根目录**执行。先按根 README 使用 `scripts/New-LocalInfrastructureEnv.ps1` 生成根 `.env`，并从 `config/hosts.example.json` 创建本机地址配置，填写自己的服务器地址，再启动基础设施。`.env.example` 只列变量名，空模板不能直接用于启动。`.env` 与 `config/hosts.json` 保持本地，不提交实际凭据或部署域名。
@@ -101,5 +107,7 @@ docker pull postgres:16-alpine
 ```
 
 脚本要求 Docker 可用，以及能定位同时包含 `ffmpeg` 和 `ffprobe` 的目录；可通过 `-FfmpegBin` 指定。它建立独立临时 PostgreSQL 实例与测试库，结束后清理，不读取开发 `.env`。也可直接使用 `dotnet test`，相关真实数据库测试可配置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION`，数据库名必须以 `shinemusic_test` 开头；详细环境、筛选与测试边界见 [测试说明](ShineMusic.Tests/Acceptance/README.md)、[脚本说明](../scripts/Test-Backend.README.md) 和 [FFmpeg 工具说明](tools/ffmpeg/README.md)。
+
+`Test-Backend.ps1` 针对 `ShineMusic.Tests` 执行，不包含独立的 C# 工具回归。工具测试无需数据库，可从仓库根目录另运行 `dotnet test ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release`。CI 则对整个 `ShineMusic.slnx` 执行 Release 构建与测试，因此同时覆盖业务测试和 `ToolTests`；需要真实账号与测试音频的 `ApiProbe upload-to-stream` 不在 CI 中运行。
 
 外部在线音源是否可用、平台 Cookie、可选 yt-dlp/bgutil 和上游网络，不由离线回归结果保证。部署依赖准备和仓库跟踪边界见根 README；测试结果、缓存、二进制依赖与本机日志保留为本地生成内容。

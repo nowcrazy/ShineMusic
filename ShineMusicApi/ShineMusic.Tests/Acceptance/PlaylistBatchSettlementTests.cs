@@ -92,6 +92,100 @@ public sealed class PlaylistBatchSettlementTests
             Assert.Equal(index, Assert.Single(links, link => link.TrackId == trackIds[index]).SortOrder);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Failed_pending_follows_same_task_recovery_and_settles_once_without_reordering(
+        bool needsReview, bool alreadyLinked)
+    {
+        using var fixture = new SourceDownloadAcceptanceFixture();
+        var playlist = Playlist(fixture);
+        var task = TaskRow(ExternalDownloadTaskStatuses.Failed);
+        var trackId = Guid.NewGuid();
+        var addedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var before = new UserPlaylistTrack { PlaylistId = playlist.Id, TrackId = Guid.NewGuid(), SortOrder = 0, AddedAtUtc = addedAt };
+        var after = new UserPlaylistTrack { PlaylistId = playlist.Id, TrackId = Guid.NewGuid(), SortOrder = 20, AddedAtUtc = addedAt };
+        fixture.Db.Insertable(new[] { before, after }).ExecuteCommand();
+        if (alreadyLinked)
+            fixture.Db.Insertable(new UserPlaylistTrack
+            {
+                PlaylistId = playlist.Id, TrackId = trackId, SortOrder = 2
+            }).ExecuteCommand();
+        fixture.Db.Insertable(task).ExecuteCommand();
+        var rows = new[] { Pending(playlist.Id, 7, "failed", task.Id), Pending(playlist.Id, 9, "failed", task.Id) };
+        fixture.Db.Insertable(rows).ExecuteCommand();
+        var service = Service(fixture);
+
+        async Task AssertPendingAfterSettlementAsync(string expectedStatus)
+        {
+            // Exercise the background selector too: a failed row must be revisited without rematching
+            // or creating a replacement task. Repeated delivery must preserve the original links.
+            for (var repeat = 0; repeat < 2; repeat++)
+            {
+                var outcome = await service.BackfillPendingAsync(1, TimeSpan.FromSeconds(10), default);
+                Assert.Equal(0, outcome.Processed);
+            }
+            var saved = fixture.Db.Queryable<UserPlaylistPendingTrack>().OrderBy(item => item.SortOrder).ToList();
+            Assert.Equal(rows.Length, saved.Count);
+            for (var index = 0; index < rows.Length; index++)
+            {
+                Assert.Equal(rows[index].Id, saved[index].Id);
+                Assert.Equal(task.Id, saved[index].DownloadTaskId);
+                Assert.Equal(rows[index].PlaylistId, saved[index].PlaylistId);
+                Assert.Equal(rows[index].SortOrder, saved[index].SortOrder);
+                Assert.Equal(rows[index].Title, saved[index].Title);
+                Assert.Equal(expectedStatus, saved[index].Status);
+            }
+            Assert.Equal(task.Id, Assert.Single(fixture.Db.Queryable<ExternalDownloadTask>().ToList()).Id);
+            Assert.Equal(alreadyLinked ? 3 : 2, fixture.Db.Queryable<UserPlaylistTrack>().Count());
+            Assert.Empty(fixture.Bus.Messages);
+        }
+
+        await AssertPendingAfterSettlementAsync("failed");
+        // These isolated database transitions model retry/download/import outcomes. This test
+        // verifies settlement, not the retry endpoint or real provider availability.
+        foreach (var status in new[] { ExternalDownloadTaskStatuses.Queued, ExternalDownloadTaskStatuses.Downloading,
+                     ExternalDownloadTaskStatuses.ImportQueued })
+        {
+            fixture.Db.Updateable<ExternalDownloadTask>().SetColumns(item => item.Status == status)
+                .Where(item => item.Id == task.Id).ExecuteCommand();
+            await AssertPendingAfterSettlementAsync("downloading");
+        }
+
+        var import = Import(needsReview ? LibraryImportItemStatuses.PendingReview : LibraryImportItemStatuses.Published,
+            needsReview ? null : trackId);
+        fixture.Db.Insertable(import).ExecuteCommand();
+        fixture.Db.Updateable<ExternalDownloadTask>()
+            .SetColumns(item => item.Status == ExternalDownloadTaskStatuses.Completed)
+            .SetColumns(item => item.ImportItemId == import.Id)
+            .Where(item => item.Id == task.Id).ExecuteCommand();
+        if (needsReview)
+        {
+            await AssertPendingAfterSettlementAsync("needs_review");
+            import.Status = LibraryImportItemStatuses.Published;
+            import.PublishedTrackId = trackId;
+            fixture.Db.Updateable(import).ExecuteCommand();
+        }
+
+        for (var repeat = 0; repeat < 2; repeat++)
+            await service.BackfillPendingAsync(1, TimeSpan.FromSeconds(10), default);
+
+        Assert.Empty(fixture.Db.Queryable<UserPlaylistPendingTrack>().ToList());
+        var links = fixture.Db.Queryable<UserPlaylistTrack>().OrderBy(item => item.SortOrder).ToList();
+        Assert.Equal(new[] { before.TrackId, trackId, after.TrackId }, links.Select(item => item.TrackId).ToArray());
+        Assert.Equal(new[] { 0, alreadyLinked ? 2 : 7, 20 }, links.Select(item => item.SortOrder).ToArray());
+        Assert.Equal((before.PlaylistId, before.TrackId), (links[0].PlaylistId, links[0].TrackId));
+        Assert.Equal((after.PlaylistId, after.TrackId), (links[2].PlaylistId, links[2].TrackId));
+        Assert.Equal(before.AddedAtUtc, links[0].AddedAtUtc);
+        Assert.Equal(after.AddedAtUtc, links[2].AddedAtUtc);
+        var savedTask = Assert.Single(fixture.Db.Queryable<ExternalDownloadTask>().ToList());
+        Assert.Equal(task.Id, savedTask.Id);
+        Assert.Equal(import.Id, savedTask.ImportItemId);
+        Assert.Empty(fixture.Bus.Messages);
+    }
+
     [Fact]
     public async Task Duplicate_download_failure_rematches_in_one_batch_before_promotion()
     {

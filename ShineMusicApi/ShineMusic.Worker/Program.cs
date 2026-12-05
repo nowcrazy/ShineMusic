@@ -25,6 +25,8 @@ using ShineMusic.Common.Configuration;
 using ShineMusic.Repository.Data;
 using SqlSugar;
 
+PostgresTimestampConfiguration.Initialize();
+
 var repoRoot = FindRepoRoot(Directory.GetCurrentDirectory());
 var apiContentRoot = Path.Combine(repoRoot, "ShineMusicApi", "ShineMusic.Api");
 

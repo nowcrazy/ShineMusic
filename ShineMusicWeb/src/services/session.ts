@@ -129,7 +129,7 @@ setRefreshHandler(() => {
       if (!refreshToken) return false
       const tokens = await http.post<ApiAuthTokens>(
         '/api/v1/auth/refresh',
-        { refreshToken },
+        { refreshToken, clientType: 'web' },
         false,
       )
       assertSessionRevisionCurrent(revision)
@@ -204,7 +204,7 @@ export async function login(email: string, password: string) {
   const revision = captureSessionRevision()
   const tokens = await http.post<ApiAuthTokens>(
     '/api/v1/auth/login',
-    { email: email.trim(), password },
+    { email: email.trim(), password, clientType: 'web' },
     false,
   )
   assertSessionRevisionCurrent(revision)

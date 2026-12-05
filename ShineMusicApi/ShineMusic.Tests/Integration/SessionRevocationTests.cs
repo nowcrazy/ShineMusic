@@ -72,6 +72,78 @@ public sealed class SessionRevocationTests : IClassFixture<SessionRevocationFact
         Assert.Equal(HttpStatusCode.Unauthorized, otherRefresh.StatusCode);
     }
 
+    [Fact]
+    public async Task App_refresh_lifetime_is_ninety_days_and_rotation_preserves_client_policy()
+    {
+        var user = await _factory.CreateUserAsync($"app-session-{Guid.NewGuid():N}@example.test", "App-Session-Password-123!");
+        using var client = _factory.CreateClient();
+        var loginAt = DateTime.UtcNow;
+
+        using var login = await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = user.Email,
+            password = "App-Session-Password-123!",
+            clientType = "app"
+        });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        var issued = await login.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        Assert.NotNull(issued);
+        var firstRow = await _factory.Db.Queryable<RefreshToken>()
+            .FirstAsync(token => token.TokenHash == TokenService.HashToken(issued.RefreshToken));
+        Assert.Equal("app", firstRow.ClientType);
+        Assert.True(firstRow.ExpiresAtUtc >= loginAt.AddDays(90));
+
+        var refreshAt = DateTime.UtcNow;
+        using var refresh = await client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = issued.RefreshToken });
+        Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
+        var rotated = await refresh.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        Assert.NotNull(rotated);
+        var rotatedRow = await _factory.Db.Queryable<RefreshToken>()
+            .FirstAsync(token => token.TokenHash == TokenService.HashToken(rotated.RefreshToken));
+        Assert.Equal("app", rotatedRow.ClientType);
+        Assert.True(rotatedRow.ExpiresAtUtc >= refreshAt.AddDays(90));
+    }
+
+    [Fact]
+    public async Task Web_and_privileged_sessions_keep_the_shorter_refresh_policy()
+    {
+        var webUser = await _factory.CreateUserAsync($"web-session-{Guid.NewGuid():N}@example.test", "Web-Session-Password-123!");
+        var adminUser = await _factory.CreateUserAsync($"admin-session-{Guid.NewGuid():N}@example.test", "Admin-Session-Password-123!");
+        await _factory.AddRoleAsync(adminUser.Id, RoleNames.Admin);
+        using var client = _factory.CreateClient();
+
+        var webAt = DateTime.UtcNow;
+        using var webLogin = await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = webUser.Email,
+            password = "Web-Session-Password-123!",
+            clientType = "web"
+        });
+        Assert.Equal(HttpStatusCode.OK, webLogin.StatusCode);
+        var webTokens = await webLogin.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        Assert.NotNull(webTokens);
+        var webRow = await _factory.Db.Queryable<RefreshToken>()
+            .FirstAsync(token => token.TokenHash == TokenService.HashToken(webTokens.RefreshToken));
+        Assert.Equal("web", webRow.ClientType);
+        Assert.True(webRow.ExpiresAtUtc >= webAt.AddDays(30));
+
+        var adminAt = DateTime.UtcNow;
+        using var adminLogin = await client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = adminUser.Email,
+            password = "Admin-Session-Password-123!",
+            clientType = "app"
+        });
+        Assert.Equal(HttpStatusCode.OK, adminLogin.StatusCode);
+        var adminTokens = await adminLogin.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        Assert.NotNull(adminTokens);
+        var adminRow = await _factory.Db.Queryable<RefreshToken>()
+            .FirstAsync(token => token.TokenHash == TokenService.HashToken(adminTokens.RefreshToken));
+        Assert.Equal("web", adminRow.ClientType);
+        Assert.True(adminRow.ExpiresAtUtc >= adminAt.AddDays(30));
+        Assert.True(adminRow.ExpiresAtUtc < adminAt.AddDays(31));
+    }
+
     [Theory]
     [InlineData("role")]
     [InlineData("lock")]

@@ -15,6 +15,8 @@ using ShineMusic.Common.Logging;
 using ShineMusic.Model.Options;
 using ShineMusic.Repository.Data;
 
+PostgresTimestampConfiguration.Initialize();
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Local development uses the same credentials as Compose. Explicit per-environment,

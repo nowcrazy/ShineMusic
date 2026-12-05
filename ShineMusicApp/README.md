@@ -4,7 +4,7 @@ ShineMusic 的 uni-app + Vue 3 客户端，当前以 Android APK 为发布目标
 
 ## 安装与开发
 
-命令在 `ShineMusicApp/` 中执行。建议使用与 CI 一致的 Node.js 22、Yarn，以及可通过 `python` 调用的 Python 3.12；Python 用于生成、校验 API 类型契约。保留 `yarn.lock`，按锁文件安装：
+命令在 `ShineMusicApp/` 中执行。建议使用与 CI 一致的 Node.js 22、Yarn，以及 .NET 10 SDK；C# 工具用于生成、校验 API 类型契约。保留 `yarn.lock`，按锁文件安装：
 
 ```sh
 yarn install --frozen-lockfile
@@ -55,6 +55,7 @@ yarn check:contracts
 yarn typecheck
 yarn check:i18n
 yarn test:session
+yarn test:requests
 yarn test:client-public-ip
 yarn test:client-local-ip
 yarn test:lyrics
@@ -64,7 +65,9 @@ yarn test:music-notification
 yarn build:app
 ```
 
-`test:client-local-ip` 同时覆盖本机局域网与直连探测辅助逻辑。修改后端 DTO 时运行 `yarn gen:contracts`，一起检查并提交 App/Web 两份 `src/types/api.generated.ts`；不要手改生成契约。
+`test:requests` 覆盖文件传输的鉴权与取消，`test:client-local-ip` 同时覆盖本机局域网与直连探测辅助逻辑。CI 的 `app` job 还直接运行 `node --test scripts/test-avatar.mjs`，检查头像鉴权和资源释放；该命令目前没有对应的 Yarn 脚本。上述检查和 App 资源构建在同一 job 执行。
+
+修改后端 DTO 时运行 `yarn gen:contracts`，一起检查并提交 App/Web 两份 `src/types/api.generated.ts`；不要手改生成契约。契约命令通过 .NET 10 的 `ContractGenerator` 同时生成或校验两个前端，不再调用 Python。
 
 浏览器冒烟测试：
 
@@ -73,6 +76,6 @@ yarn playwright install chromium
 yarn test:e2e
 ```
 
-[playwright.config.ts](playwright.config.ts) 会启动 `127.0.0.1:5173` 的 H5 服务，覆盖 Chromium 手机与桌面配置；非 CI 可复用同端口的已有服务。失败截图和 trace 保存在忽略的测试输出中。Linux CI 安装浏览器时使用 `yarn playwright install --with-deps chromium`。浏览器冒烟通过只确认相应浏览器流程。
+[playwright.config.ts](playwright.config.ts) 会启动 `127.0.0.1:5173` 的 H5 服务，覆盖 Chromium 手机与桌面配置；非 CI 可复用同端口的已有服务。失败截图和 trace 保存在忽略的测试输出中。Linux CI 在独立的 `app-e2e` job 安装浏览器（`yarn playwright install --with-deps chromium`）并执行 `yarn test:e2e`，失败时上传已有报告；该 job 与 App 资源构建分别运行。浏览器冒烟通过只确认相应浏览器流程。
 
 本 README 的命令以 `package.json` 为准，地址行为以 `vite.config.ts` 和 [HTTP 基础设施](src/services/http.ts) 为准；全仓 CI 检查见[根 README](../README.md)。

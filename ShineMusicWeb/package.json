@@ -17,8 +17,8 @@
     "test:player": "node --test scripts/test-player.mjs scripts/test-lyrics.mjs",
     "preview": "vite preview",
     "import:from-app": "node scripts/import-from-app.mjs",
-    "gen:contracts": "python ../ShineMusicApi/tools/generate-ts-contracts.py",
-    "check:contracts": "python ../ShineMusicApi/tools/generate-ts-contracts.py --check"
+    "gen:contracts": "dotnet run --project ../ShineMusicApi/tools/ContractGenerator",
+    "check:contracts": "dotnet run --project ../ShineMusicApi/tools/ContractGenerator -- --check"
   },
   "dependencies": {
     "@element-plus/icons-vue": "2.3.1",

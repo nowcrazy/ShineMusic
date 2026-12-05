@@ -141,6 +141,72 @@ public sealed class PlaylistImportCandidateDiagnosticsAcceptanceTests
         }
     }
 
+    [Theory]
+    [InlineData("Luxurious")]
+    [InlineData("Babygirl")]
+    [InlineData("We Belong Together")]
+    [InlineData("Press Play")]
+    public async Task Matched_migu_candidate_is_persisted_when_verified_netease_original_is_primary(string title)
+    {
+        using var f = new SourceDownloadAcceptanceFixture();
+        f.Db.CodeFirst.InitTables<UserPlaylist, UserPlaylistPendingTrack, UserPlaylistTrack, Track>();
+        f.Legacy.Clear();
+        f.SearchProviders.Clear();
+        // Historical titles identify the regression cases; identities and availability are synthetic,
+        // not a reconstruction of the legacy exclusion reasons or a claim of upstream availability.
+        var original = FrameworkFixtures.Result("netease") with
+        {
+            ProviderTrackId = "original-netease", Title = title,
+            Artists = ["regression artist"], AlbumTitle = "regression album"
+        };
+        var fallback = original with { Provider = "migu", ProviderTrackId = "fallback-migu" };
+        f.Legacy.Add(new LadderProvider("netease") { OnGetTrack = _ => Task.FromResult<SourceSearchResult?>(original) });
+        f.Legacy.Add(new LadderProvider("migu") { OnGetTrack = _ => Task.FromResult<SourceSearchResult?>(fallback) });
+        f.SearchProviders.Add(new FakeV2Provider("netease")
+        {
+            OnSearch = _ => Task.FromResult<IReadOnlyList<MusicTrack>>([])
+        });
+        f.SearchProviders.Add(new FakeV2Provider("migu")
+        {
+            OnSearch = _ => Task.FromResult<IReadOnlyList<MusicTrack>>([
+                FrameworkFixtures.Track("migu") with
+                {
+                    ProviderTrackId = fallback.ProviderTrackId,
+                    Identity = new(title, fallback.Artists, fallback.DurationMs, fallback.AlbumTitle)
+                }])
+        });
+        var parsed = new ParsedPlaylist("candidate persistence", null, null,
+            [new(title, original.Artists, original.AlbumTitle, checked((int?)original.DurationMs), original.ProviderTrackId, null)]);
+        var cache = new PlaylistParseCache();
+        cache.Set(Guid.Empty, "https://example.test/playlist", "netease", parsed);
+        var service = new PlaylistImportService(f.Db, [new Parser(parsed)], f.Legacy, f.Aggregator(),
+            new SourceDownloadService(f.Db, f.Legacy, f.Bus, f.Access()), cache, Options.Create(f.Options),
+            NullLogger<PlaylistImportService>.Instance);
+
+        var imported = await service.ImportAsync("https://example.test/playlist", null, Guid.Empty, true, default);
+        await service.BackfillPendingAsync(1, TimeSpan.FromSeconds(10), default);
+
+        var pending = Assert.Single(f.Db.Queryable<UserPlaylistPendingTrack>().ToList());
+        var task = Assert.Single(f.Db.Queryable<ExternalDownloadTask>().ToList());
+        Assert.Equal(imported.PlaylistId, pending.PlaylistId);
+        Assert.Equal(task.Id, pending.DownloadTaskId);
+        Assert.Equal(PlaylistImportService.PendingStatuses.Downloading, pending.Status);
+        Assert.Equal("netease", task.SourceProvider);
+        Assert.Equal(original.ProviderTrackId, task.ProviderTrackId);
+        Assert.Equal(title, task.ExpectedTitle);
+        Assert.Equal(original.Artists, JsonSerializer.Deserialize<string[]>(task.ExpectedArtistsJson!));
+        Assert.Equal(original.AlbumTitle, task.ExpectedAlbumTitle);
+        Assert.Equal(original.DurationMs, task.ExpectedDurationMs);
+        using var candidates = JsonDocument.Parse(task.CandidateProvidersJson!);
+        Assert.Equal(new[] { "netease", "migu" }, candidates.RootElement.EnumerateArray()
+            .Select(candidate => candidate.GetProperty("Provider").GetString()).ToArray());
+        Assert.Equal(fallback.ProviderTrackId, candidates.RootElement[1].GetProperty("ProviderTrackId").GetString());
+        using var diagnostics = JsonDocument.Parse(pending.SearchDiagnosticsJson!);
+        var migu = Assert.Single(diagnostics.RootElement.EnumerateArray(), item => item.GetProperty("provider").GetString() == "migu");
+        Assert.Equal("matched", migu.GetProperty("outcome").GetString());
+        Assert.Equal(1, migu.GetProperty("resultCount").GetInt32());
+    }
+
     private sealed class Parser(ParsedPlaylist parsed) : IPlaylistParser
     {
         public string Platform => "test";

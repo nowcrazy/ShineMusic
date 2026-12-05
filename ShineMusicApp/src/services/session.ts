@@ -100,7 +100,7 @@ setRefreshHandler(() => {
     try {
       const tokens = await http.post<ApiAuthTokens>(
         '/api/v1/auth/refresh',
-        { refreshToken },
+        { refreshToken, clientType: 'app' },
         false,
       )
       assertApiContextCurrent(context)
@@ -182,7 +182,7 @@ export async function login(email: string, password: string) {
   const context = captureApiContext()
   const tokens = await http.post<ApiAuthTokens>(
     '/api/v1/auth/login',
-    { email: email.trim(), password },
+    { email: email.trim(), password, clientType: 'app' },
     false,
   )
   assertApiContextCurrent(context)

@@ -41,6 +41,8 @@ export const SourceProviderLabel: Record<string, string> = {
 
 export type SourceSearchItem = ApiSourceSearchItem
 export type ExternalDownloadTask = ApiExternalDownloadTask
+/** 逐源诊断沿用生成契约，避免维护另一份字段定义。 */
+export type TaskAttemptError = NonNullable<ExternalDownloadTask['attemptErrors']>[number]
 
 /** 任务状态常量（与后端 ExternalDownloadTaskStatuses 对齐） */
 export const SourceTaskStatus = {

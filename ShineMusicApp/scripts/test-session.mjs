@@ -180,6 +180,26 @@ test('offline startup retains credentials and blocks authenticated actions', asy
   assert.equal(h.requests.length, before, 'the guard must block protected requests before dispatch')
 })
 
+test('App login requests the App-specific persistent-session policy', async () => {
+  const h = harness()
+  await h.authenticate('A')
+  const loginRequest = h.requests.find(request => request.pathname === '/api/v1/auth/login')
+  assert.equal(loginRequest?.data?.clientType, 'app')
+
+  h.setRespond(request => {
+    if (request.pathname === '/api/v1/me/favorites') {
+      return request.header.Authorization === 'Bearer access-A'
+        ? rejected(401)
+        : ok({ favoriteIds: [] })
+    }
+    if (request.pathname === '/api/v1/auth/refresh') return ok(tokenPair('B'))
+    throw new Error(`Unexpected request ${request.pathname}`)
+  })
+  await h.http.http.get('/api/v1/me/favorites')
+  const refreshRequest = h.requests.find(request => request.pathname === '/api/v1/auth/refresh')
+  assert.equal(refreshRequest?.data?.clientType, 'app')
+})
+
 test('startup 503 retains the recoverable session', async () => {
   const h = harness()
   h.seed()

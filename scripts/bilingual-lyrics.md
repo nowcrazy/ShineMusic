@@ -32,4 +32,4 @@ Web 管理端对所有非中文歌曲统一优先展示已关联的“原文＋�
 
 后端启动时以可空列增量补齐歌词角色、原文关联及导入项译文字段，保留存量数据。部署时需更新 API / Worker 与 App；Web 后台需要重新构建。已发布曲目不会因升级自动批量联网补译。
 
-回归入口：后端 `Metadata` 测试与 `BilingualLyricsManagementTests`，App `yarn test:lyrics` / `yarn test:import-lyrics`，Web `yarn test:player`（包含播放与歌词脚本），以及两端类型检查和契约漂移检查。当前 CI 已运行上述 App 歌词脚本，尚未调用 Web 的 `test:player`；本机运行结果与 CI 覆盖应分别记录。完整后端隔离验证见 [Test-Backend.README.md](Test-Backend.README.md)。
+回归入口：后端 `Metadata` 测试与 `BilingualLyricsManagementTests`，App `yarn test:lyrics` / `yarn test:import-lyrics`，Web `yarn test:player`（包含播放与歌词脚本），以及两端类型检查和契约漂移检查。当前 CI 已运行上述 App 歌词脚本及 Web 的 `test:player`；本机运行结果与对应提交的云端 CI 结果仍须分别记录。完整后端隔离验证见 [Test-Backend.README.md](Test-Backend.README.md)。

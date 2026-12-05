@@ -7,4 +7,9 @@
   <Project Path="ShineMusic.Tasks/ShineMusic.Tasks.csproj" />
   <Project Path="ShineMusic.Tests/ShineMusic.Tests.csproj" />
   <Project Path="ShineMusic.Worker/ShineMusic.Worker.csproj" />
+  <Folder Name="/Tools/">
+    <Project Path="tools/ContractGenerator/ContractGenerator.csproj" />
+    <Project Path="tools/ApiProbe/ApiProbe.csproj" />
+    <Project Path="tools/ToolTests/ToolTests.csproj" />
+  </Folder>
 </Solution>

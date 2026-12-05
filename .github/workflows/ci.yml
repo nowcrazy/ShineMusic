@@ -81,11 +81,11 @@ jobs:
           cache: yarn
           cache-dependency-path: ShineMusicApp/yarn.lock
 
-      # 契约生成器是 Python 脚本：显式固定解释器，不依赖 runner 镜像自带的 python。
-      - name: 安装 Python 3.12
-        uses: actions/setup-python@v5
+      # C# 契约生成器与后端统一使用 .NET 10 SDK。
+      - name: 安装 .NET 10
+        uses: actions/setup-dotnet@v4
         with:
-          python-version: '3.12'
+          dotnet-version: '10.0.x'
 
       # --frozen-lockfile：yarn.lock 与 package.json 不一致时直接失败，
       # 防止依赖漂移悄悄溜进构建。
@@ -200,11 +200,11 @@ jobs:
           cache: yarn
           cache-dependency-path: ShineMusicWeb/yarn.lock
 
-      # 与 App 共用同一个 Python 契约生成器，显式固定解释器版本。
-      - name: 安装 Python 3.12
-        uses: actions/setup-python@v5
+      # 与 App 共用同一个 C# 契约生成器。
+      - name: 安装 .NET 10
+        uses: actions/setup-dotnet@v4
         with:
-          python-version: '3.12'
+          dotnet-version: '10.0.x'
 
       - name: 安装依赖
         run: yarn install --frozen-lockfile

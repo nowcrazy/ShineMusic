@@ -105,8 +105,16 @@ public sealed class TokenService(IOptions<AuthOptions> authOptions)
     /// <summary>
     /// 计算刷新令牌的过期时刻（UTC）；可注入 nowUtc 以便测试。
     /// </summary>
-    public DateTime GetRefreshTokenExpiry(DateTime? nowUtc = null) =>
-        (nowUtc ?? DateTime.UtcNow).AddDays(_options.RefreshTokenDays);
+    public DateTime GetRefreshTokenExpiry(DateTime? nowUtc = null, string? clientType = null)
+    {
+        var days = clientType switch
+        {
+            AuthClientTypes.App => _options.AppRefreshTokenDays,
+            AuthClientTypes.Web => _options.WebRefreshTokenDays,
+            _ => _options.RefreshTokenDays
+        };
+        return (nowUtc ?? DateTime.UtcNow).AddDays(days);
+    }
 
     /// <summary>
     /// 对明文令牌做 SHA256 并转十六进制大写字符串；数据库存储与比对均使用该哈希值。

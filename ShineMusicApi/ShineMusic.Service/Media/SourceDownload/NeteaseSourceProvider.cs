@@ -41,6 +41,36 @@ public sealed class NeteaseSourceProvider(
         finally { DiagnosticSink.Value = previous; }
     }
 
+    /// <summary>Observe only requests reached by the lazy consumer, restoring the caller's sink on disposal.</summary>
+    internal async IAsyncEnumerable<SourceDownloadInfo> ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(
+        string id, IReadOnlyList<AudioQualityLevel> qualityChain, Action<DownloadDiagnostic> diagnostic,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var iterator = ResolveDownloadCandidatesLazilyAsync(id, qualityChain, cancellationToken)
+            .GetAsyncEnumerator(cancellationToken);
+        try
+        {
+            while (await MoveNextObservedAsync())
+                yield return iterator.Current;
+        }
+        finally
+        {
+            var previous = DiagnosticSink.Value;
+            DiagnosticSink.Value = diagnostic;
+            try { await iterator.DisposeAsync(); }
+            finally { DiagnosticSink.Value = previous; }
+        }
+
+        async ValueTask<bool> MoveNextObservedAsync()
+        {
+            // A yield returns to the consumer's execution context. Bind the sink again for each operation.
+            var previous = DiagnosticSink.Value;
+            DiagnosticSink.Value = diagnostic;
+            try { return await iterator.MoveNextAsync(); }
+            finally { DiagnosticSink.Value = previous; }
+        }
+    }
+
     /// <inheritdoc />
     public string Provider => "netease";
 
@@ -514,7 +544,14 @@ public sealed class NeteaseSourceProvider(
         }
         catch (Exception exception)
         {
-            Report("official_http", exception is OperationCanceledException ? "timeout" : exception.GetType().Name);
+            Report("official_http", exception switch
+            {
+                OperationCanceledException => "timeout",
+                JsonException => "invalid_json",
+                HttpRequestException => "request_failed",
+                IOException => "response_read_failed",
+                _ => "request_failed"
+            });
             logger.LogWarning("Netease request error: {ErrorType}", exception.GetType().Name);
             return null;
         }

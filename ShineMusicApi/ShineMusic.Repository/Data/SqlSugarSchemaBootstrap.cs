@@ -125,6 +125,7 @@ public static class SqlSugarSchemaBootstrap
         }
         EnsureColumn(db, logger, "users", ToSnakeCase(nameof(ShineMusic.Model.Entities.ApplicationUser.TempAdminUntilUtc)), "timestamptz");
         EnsureColumn(db, logger, "refresh_tokens", ToSnakeCase(nameof(ShineMusic.Model.Entities.RefreshToken.SessionId)), "uuid");
+        EnsureColumn(db, logger, "refresh_tokens", ToSnakeCase(nameof(ShineMusic.Model.Entities.RefreshToken.ClientType)), "varchar", 16);
         EnsureActiveRefreshSessionIndex(db);
         EnsureMediaLeaseColumns(db, logger);
         EnsureMediaLeaseIndexes(db);

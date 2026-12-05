@@ -229,6 +229,12 @@ public static class ModuleRegistrations
         services.AddSingleton<IMusicSourceProvider, QqSourceProvider>();
         services.AddSingleton<IMusicSourceProvider, QianqianSourceProvider>();
         services.AddSingleton<IMusicSourceProvider, BilibiliSourceProvider>();
+        services.AddHttpClient(BodianSourceProvider.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(30);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("ShineMusic/1.0");
+        }).ConfigurePrimaryHttpMessageHandler(() => PublicAudioHttpTransport.CreateHandler());
+        services.AddSingleton<IMusicSourceProvider, BodianSourceProvider>();
         services.AddScoped<SourceDownloadService>();
         services.AddScoped<SourceDownloadFallbackService>();
 
@@ -284,6 +290,9 @@ public static class ModuleRegistrations
             serviceProvider.GetRequiredService<IOptions<SourceDownloadOptions>>()));
         services.AddMusicProvider<YouTubeMusicProvider>(serviceProvider => new YouTubeMusicProvider(
             ResolveLegacySource(serviceProvider, "ytmusic"),
+            serviceProvider.GetRequiredService<IOptions<SourceDownloadOptions>>()));
+        services.AddMusicProvider<BodianProvider>(serviceProvider => new BodianProvider(
+            ResolveLegacySource(serviceProvider, "bodian"),
             serviceProvider.GetRequiredService<IOptions<SourceDownloadOptions>>()));
         return services;
     }
