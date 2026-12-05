@@ -107,6 +107,9 @@ jobs:
       - name: 头像鉴权与资源释放回归
         run: node --test scripts/test-avatar.mjs
 
+      - name: 文件传输鉴权与取消回归
+        run: yarn test:requests
+
       - name: 客户端公网 IPv4 探测回归
         run: yarn test:client-public-ip
 

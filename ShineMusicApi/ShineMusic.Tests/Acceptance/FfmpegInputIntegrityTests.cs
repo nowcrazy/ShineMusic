@@ -76,11 +76,6 @@ public sealed class FfmpegInputIntegrityTests
             badSampleCount[25] ^= 1;
             await AssertCorruptAsync(media, damaged, badSampleCount, root);
 
-            // No checksum means there is no proof that the audio is intact: retain strict decode.
-            var uncheckedTrailer = bytes.Concat(new byte[128]).ToArray();
-            uncheckedTrailer.AsSpan(26, 16).Clear();
-            "TAG"u8.CopyTo(uncheckedTrailer.AsSpan(bytes.Length));
-            await AssertCorruptAsync(media, damaged, uncheckedTrailer, root);
             var offset = 4; // fLaC magic
             bool last;
             do
@@ -89,6 +84,22 @@ public sealed class FfmpegInputIntegrityTests
                 var length = (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
                 offset += 4 + length;
             } while (!last);
+
+            // FLAC permits an unspecified (all-zero) MD5. Intact audio must still pass
+            // strict decoding without relying on the checksum-based trailer fallback.
+            var uncheckedAudio = bytes.ToArray();
+            uncheckedAudio.AsSpan(26, 16).Clear();
+            await File.WriteAllBytesAsync(damaged, uncheckedAudio);
+            await media.ValidateCompleteAsync(damaged, default);
+
+            // An ID3v1 trailer alone is not corruption: some FFmpeg versions skip it,
+            // while others report a decode error. Damage actual frame data so strict
+            // validation must reject this checksum-free input on either version.
+            var uncheckedTrailer = uncheckedAudio.Concat(new byte[128]).ToArray();
+            "TAG"u8.CopyTo(uncheckedTrailer.AsSpan(bytes.Length));
+            uncheckedTrailer.AsSpan(offset, 32).Clear();
+            await AssertCorruptAsync(media, damaged, uncheckedTrailer, root);
+
             bytes.AsSpan(offset, 32).Clear();
             await File.WriteAllBytesAsync(damaged, bytes);
             Assert.Equal("flac", (await media.ProbeAsync(damaged, default)).Codec);

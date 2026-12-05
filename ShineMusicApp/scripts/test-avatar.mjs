@@ -26,6 +26,9 @@ function harness(platform = 'H5') {
   const listeners = new Set()
   const activeRequests = new Set()
   class ContextChangedError extends Error {}
+  class ApiError extends Error {
+    constructor(status, code, message) { super(message); this.status = status; this.code = code }
+  }
   const contextIsCurrent = context => context.revision === revision
   const assertCurrent = context => { if (!contextIsCurrent(context)) throw new ContextChangedError() }
   const http = {
@@ -38,6 +41,7 @@ function harness(platform = 'H5') {
     assertApiContextCurrent: assertCurrent,
     isApiContextCurrent: contextIsCurrent,
     ApiContextChangedError: ContextChangedError,
+    ApiError,
     trackApiRequest: (context, abort) => {
       assertCurrent(context)
       activeRequests.add(abort)
@@ -47,33 +51,38 @@ function harness(platform = 'H5') {
     refreshAccessToken: async () => { refreshes++; token = 'access-new'; return true },
   }
   const modules = {
+    '@/locale': { t: key => key },
     vue: { computed, ref, watch },
     './session-state': { currentUser, isAuthenticated },
     './tokens': { getAccessToken: () => token },
     './client-info': { clientInfoHeaders: () => ({ 'X-Client-Platform': 'test' }) },
     './http': http,
   }
-  const source = fs.readFileSync(new URL('../src/services/avatar.ts', import.meta.url), 'utf8')
-  const included = []
-  let enabled = true
-  const conditions = []
-  for (const line of source.split('\n')) {
-    const match = line.match(/\/\/\s*#(ifdef|ifndef|endif)(?:\s+(\S+))?/)
-    if (match?.[1] === 'endif') { enabled = conditions.pop(); continue }
-    if (match) {
-      conditions.push(enabled)
-      enabled = enabled && (match[1] === 'ifdef' ? match[2] === platform : match[2] !== platform)
-      continue
+  function preprocess(source) {
+    const included = []
+    let enabled = true
+    const conditions = []
+    for (const line of source.split('\n')) {
+      const match = line.match(/\/\/\s*#(ifdef|ifndef|endif)(?:\s+(\S+))?/)
+      if (match?.[1] === 'endif') { enabled = conditions.pop(); continue }
+      if (match) {
+        conditions.push(enabled)
+        enabled = enabled && (match[1] === 'ifdef' ? match[2] === platform : match[2] !== platform)
+        continue
+      }
+      if (enabled) included.push(line)
     }
-    if (enabled) included.push(line)
+    return included.join('\n')
   }
   let blobId = 0
-  const module = { exports: {} }
   const context = vm.createContext({
-    AbortController, console,
+    AbortController, Headers, setTimeout, clearTimeout, console,
     URL: { createObjectURL: blob => `blob:${blob.name}-${++blobId}`, revokeObjectURL: url => released.push(url) },
     fetch: async (url, options) => {
-      const request = { url, ...options }
+      // Present browser and native headers in the same shape to the responders.
+      const headers = Object.fromEntries(new Headers(options.headers))
+      headers.Authorization = new Headers(options.headers).get('Authorization')
+      const request = { url, ...options, headers }
       requests.push(request)
       return respond(request)
     },
@@ -89,12 +98,21 @@ function harness(platform = 'H5') {
     },
     plus: { io: { resolveLocalFileSystemURL: (path, success) => success({ remove: success => { released.push(path); success() } }) } },
   })
-  const compiled = ts.transpileModule(included.join('\n'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  })
-  vm.runInContext(`(function(require,module,exports){${compiled.outputText}\n})`, context)(name => modules[name], module, module.exports)
+  function load(name) {
+    if (Object.hasOwn(modules, name)) return modules[name]
+    assert.ok(['./avatar', './file-requests'].includes(name), `Unexpected dependency ${name}`)
+    const loaded = { exports: {} }
+    modules[name] = loaded.exports
+    const source = fs.readFileSync(new URL(`../src/services/${name.slice(2)}.ts`, import.meta.url), 'utf8')
+    const compiled = ts.transpileModule(preprocess(source), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+    })
+    vm.runInContext(`(function(require,module,exports){${compiled.outputText}\n})`, context)(load, loaded, loaded.exports)
+    return loaded.exports
+  }
+  const api = load('./avatar')
   return {
-    state, api: module.exports, requests, released,
+    state, api, requests, released,
     setRespond: value => { respond = value },
     get refreshes() { return refreshes },
     reset() {
