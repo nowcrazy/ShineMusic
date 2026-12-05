@@ -18,6 +18,7 @@ import { clearTokens, getAccessToken, getRefreshToken } from './tokens'
 import { clientInfoHeaders } from './client-info'
 import { detectPublicIpv4 } from './client-public-ip'
 import { detectLocalIpv4 } from './client-local-ip'
+import { detectDirectIp } from './client-direct-ip'
 
 /** 后端 API 统一版本前缀，所有业务路径均以此开头，与后端路由 /api/v1 对齐 */
 export const API_PREFIX = '/api/v1'
@@ -412,7 +413,7 @@ export async function request<T>(
         throw new ApiError(0, 'invalid_url', t('services.invalidRequestUrl'))
       }
       if (target.origin !== context.origin) throw new ApiError(0, 'untrusted_origin', t('services.untrustedOrigin'))
-      await Promise.all([detectPublicIpv4(), detectLocalIpv4()])
+      await Promise.all([detectPublicIpv4(), detectLocalIpv4(), detectDirectIp()])
       assertApiContextCurrent(context)
       if (withAuth && path !== `${API_PREFIX}/me`) assertSessionAvailable()
     }

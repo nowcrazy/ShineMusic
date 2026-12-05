@@ -110,6 +110,18 @@ public static class SqlSugarSchemaBootstrap
         EnsureColumn(db, logger, "login_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.LoginAuditEntry.PublicIpv4)), "varchar", 15);
         EnsureColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.LocalIpv4)), "varchar", 15);
         EnsureColumn(db, logger, "login_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.LoginAuditEntry.LocalIpv4)), "varchar", 15);
+        // 网络探测独立可空列；历史记录不回填 IP、状态或检测时间。
+        foreach (var table in new[] { "admin_audit_entries", "login_audit_entries" })
+        {
+            EnsureColumn(db, logger, table, "direct_ip", "varchar", 45);
+            EnsureColumn(db, logger, table, "direct_ip_status", "varchar", 32);
+            EnsureColumn(db, logger, table, "direct_ip_checked_at_utc", "timestamptz");
+            EnsureColumn(db, logger, table, "direct_ip_reason", "varchar", 64);
+            EnsureColumn(db, logger, table, "local_ipv4_status", "varchar", 32);
+            EnsureColumn(db, logger, table, "local_ipv4_checked_at_utc", "timestamptz");
+            EnsureColumn(db, logger, table, "local_ipv4_reason", "varchar", 64);
+            EnsureColumn(db, logger, table, "local_ipv4_source", "varchar", 32);
+        }
         EnsureColumn(db, logger, "users", ToSnakeCase(nameof(ShineMusic.Model.Entities.ApplicationUser.TempAdminUntilUtc)), "timestamptz");
         EnsureColumn(db, logger, "refresh_tokens", ToSnakeCase(nameof(ShineMusic.Model.Entities.RefreshToken.SessionId)), "uuid");
         EnsureActiveRefreshSessionIndex(db);

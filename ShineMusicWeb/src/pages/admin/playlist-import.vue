@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 /**
  * 歌单解析导入：粘贴外部平台（网易云/QQ 音乐/酷我/酷狗/汽水/YouTube Music）分享链接，
  * 解析预览（标记已匹配曲库的曲目）→ 独立加入下载队列，或单独导入歌单。
@@ -9,7 +10,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Link, Download, MagicStick, Refresh, Search } from '@element-plus/icons-vue'
+import { Link, Download, MagicStick, Refresh } from '@element-plus/icons-vue'
 import {
   importPlaylist,
   parsePlaylistImport,
@@ -434,14 +435,12 @@ function handlePlaylistChange() {
             </div>
           </div>
           <div class="import-bar">
-            <el-input
+            <AdminSearchInput
               v-model="previewKeyword"
               placeholder="搜索曲名 / 艺人 / 专辑"
               clearable
               class="preview-search"
-            >
-              <template #prefix><el-icon><Search /></el-icon></template>
-            </el-input>
+            />
             <el-input v-model="form.name" placeholder="导入歌单名称" class="name-input" maxlength="100" />
             <el-button
               type="primary"

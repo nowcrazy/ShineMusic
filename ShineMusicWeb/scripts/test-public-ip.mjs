@@ -132,6 +132,8 @@ test('login waits for IPv4 detection, includes it, and does not send login crede
   h.respond()
   await work
   assert.equal(h.requests[0].header['X-Client-Public-IPv4'], '117.185.162.50')
+  assert.equal(h.requests[0].header['X-Client-Direct-IP'], '117.185.162.50')
+  assert.equal(h.requests[0].header['X-Client-Direct-IP-Status'], 'success')
   assert.equal(h.requests[0].header.Authorization, undefined)
   assert.equal(h.probes[0].options.body, undefined)
 })

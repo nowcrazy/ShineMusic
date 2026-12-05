@@ -992,6 +992,7 @@ public sealed class LibraryImportController : ControllerBase
         IOptions<SourceDownloadOptions>? sourceOptions,
         CancellationToken cancellationToken)
     {
+        ImportPublicationRetryPolicy.Reset(item);
         if (!string.Equals(item.TranscodeStatus, "succeeded", StringComparison.OrdinalIgnoreCase)) return;
 
         ExternalDownloadTask? sourceTask = null;
@@ -1000,10 +1001,9 @@ public sealed class LibraryImportController : ControllerBase
                 .FirstAsync(task => task.ImportItemId == item.Id, cancellationToken);
 
         var identity = ShineMusic.Service.SourceDownload.SourceScoreCalculator.EvaluateTaskIdentity(item, sourceTask);
-        var score = ShineMusic.Service.SourceDownload.SourceScoreCalculator.Calculate(
+        var score = ImportScoringPolicy.Evaluate(
             item, sourceOptions?.Value.ScoreWeights, identity);
-        item.AutoScore = score.Total;
-        item.AutoScoreBreakdownJson = score.ToBreakdownJson();
+        ImportScoringPolicy.Apply(item, score);
     }
 
     private static async Task<bool> TrySaveUnownedAsync(ISqlSugarClient db, LibraryImportItem item,

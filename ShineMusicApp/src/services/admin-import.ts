@@ -12,6 +12,7 @@
  * - DELETE /import-items/{id}             （拒绝，删除隔离区文件）
  */
 import type { ApiPageResult } from '@/types/music'
+import type { ApiImportPublicationRetry, ApiImportScoreBreakdown, ApiVerifyImportScore } from '@/types/api.generated'
 import { t } from '@/locale'
 import { getAccessToken } from './tokens'
 import { clientInfoHeaders } from './client-info'
@@ -88,18 +89,12 @@ export interface LibraryImportItem {
   songRequestId: string | null
   /** 与关联需求的匹配结果；未关联或元数据未解析时为 null */
   songRequestMatch: SongRequestMatch | null
-  /** 自动评分总分与六项分项；旧版本数据可能没有明细。 */
+  /** 资料与匹配评分；旧版本数据可能没有分项明细。 */
   autoScore?: number | null
   autoPublished?: boolean
-  scoreBreakdown?: {
-    total: number
-    title: { score: number; maxScore: number; reason: string }
-    lyrics: { score: number; maxScore: number; reason: string }
-    artists: { score: number; maxScore: number; reason: string }
-    album: { score: number; maxScore: number; reason: string }
-    duration: { score: number; maxScore: number; reason: string }
-    region: { score: number; maxScore: number; reason: string }
-  } | null
+  /** 自动发布诊断，与下载/转码完成分别展示。 */
+  publicationRetry?: ApiImportPublicationRetry | null
+  scoreBreakdown?: ApiImportScoreBreakdown | null
 }
 
 /** 导入批次 */
@@ -343,6 +338,11 @@ export async function unlinkImportItemSongRequest(itemId: string): Promise<Libra
  */
 export async function dismissImportItem(itemId: string): Promise<void> {
   return http.post<void>(`${API_PREFIX}/admin/library/import-items/${itemId}/dismiss`)
+}
+
+/** Record only the fields the administrator explicitly checked. */
+export function verifyImportScore(itemId: string, request: ApiVerifyImportScore): Promise<LibraryImportItem> {
+  return http.post<LibraryImportItem>(`${API_PREFIX}/admin/import-items/${itemId}/verify-score`, request)
 }
 
 /** 批量审核动作：approve=通过 / reject=拒绝 */

@@ -40,6 +40,7 @@ import {
   rejectImportItem,
   unlinkImportItemSongRequest,
   updateImportItem,
+  verifyImportScore,
   uploadImportFiles,
   uploadImportFilesBatch,
   uploadLyricsFile,
@@ -58,6 +59,11 @@ const saving = ref(false)
 const publishing = ref(false)
 const enriching = ref(false)
 const loadError = ref('')
+const verifiedFields = ref<string[]>([])
+const verificationReason = ref('')
+const verifyingScore = ref(false)
+const savedReviewSnapshot = ref('')
+const selectedReviewUpdatedAt = ref('')
 
 // 从需求池「上传并满足」跳转而来时携带的目标需求；发布后自动满足该需求
 const targetRequest = ref<{ id: string; title: string; artistName: string } | null>(null)
@@ -111,6 +117,11 @@ const translatedLyrics = ref('')
 const translationFileInput = ref<HTMLInputElement | null>(null)
 const translationConfirmed = ref(false)
 const originalLyricsChanged = computed(() => lyrics.value.trim() !== (selectedItem.value?.metadata.lyrics ?? ''))
+function reviewSnapshot() {
+  return JSON.stringify([title.value, artists.value, albumTitle.value, regionCategory.value, trackNumber.value,
+    discNumber.value, releaseYear.value, genres.value, lyrics.value, translatedLyrics.value, extensionMetadataText.value])
+}
+const reviewHasUnsavedChanges = computed(() => reviewSnapshot() !== savedReviewSnapshot.value)
 watch(lyrics, () => { translationConfirmed.value = false })
 
 // 当前选中的条目（在过滤后的批次 items 中查找）
@@ -126,13 +137,78 @@ function scoreSegments(item: LibraryImportItem) {
   const breakdown = item.scoreBreakdown
   if (!breakdown) return []
   return [
-    { label: t('importReview.scoreTitle'), ...breakdown.title },
-    { label: t('importReview.scoreArtist'), ...breakdown.artists },
-    { label: t('importReview.scoreAlbum'), ...breakdown.album },
-    { label: t('importReview.scoreDuration'), ...breakdown.duration },
-    { label: t('importReview.scoreRegion'), ...breakdown.region },
-    { label: t('importReview.scoreLyrics'), ...breakdown.lyrics },
-  ]
+    { field: 'title', label: t('importReview.scoreTitle'), value: breakdown.title },
+    { field: 'artists', label: t('importReview.scoreArtist'), value: breakdown.artists },
+    { field: 'album', label: t('importReview.scoreAlbum'), value: breakdown.album },
+    { field: 'duration', label: t('importReview.scoreDuration'), value: breakdown.duration },
+    { field: 'releaseYear', label: t('importReview.scoreReleaseYear'), value: breakdown.releaseYear },
+    { field: 'artwork', label: t('importReview.scoreArtwork'), value: breakdown.artwork },
+    { field: 'region', label: t('importReview.scoreRegion'), value: breakdown.region },
+    { field: 'lyrics', label: t('importReview.scoreLyrics'), value: breakdown.lyrics },
+  ].flatMap(({ field, label, value }) => value ? [{ field, label, ...value }] : [])
+}
+
+function scoreStatus(item: LibraryImportItem) {
+  const breakdown = item.scoreBreakdown
+  if (!breakdown || (breakdown.policyVersion ?? 1) < 2) return t('importReview.scoreLegacy')
+  if (!breakdown.isCurrent) return t('importReview.scoreExpired')
+  return t(`importReview.scoreVerification${breakdown.verificationStatus === 'matched' ? 'Matched' : breakdown.verificationStatus === 'conflict' ? 'Conflict' : 'Unverified'}`)
+}
+
+function segmentStatus(status: string | null | undefined) {
+  const suffix = ({ missing: 'Missing', invalid: 'Invalid', unverified: 'Unverified', matched: 'Matched', conflict: 'Conflict', not_applicable: 'NotApplicable' } as Record<string, string>)[status ?? '']
+  return suffix ? t(`importReview.scoreField${suffix}`) : t('importReview.scoreLegacyEvidence')
+}
+
+function audioStatus(item: LibraryImportItem) {
+  const status = item.scoreBreakdown?.audioCheck?.status
+  if (status === 'passed' || status === 'accepted') return t('importReview.audioPassed')
+  if (status === 'failed' || status === 'rejected') return t('importReview.audioFailed')
+  return t('importReview.audioUnverified')
+}
+
+function canVerify(item: LibraryImportItem) {
+  return (item.status === ImportItemStatus.PendingReview || item.status === ImportItemStatus.ReadyToPublish)
+    && (item.scoreBreakdown?.policyVersion ?? 1) >= 2
+}
+
+function toggleVerifiedField(field: string, status: string | null | undefined) {
+  if (reviewHasUnsavedChanges.value || verifyingScore.value || ['missing', 'invalid', 'conflict'].includes(status ?? '')) return
+  verifiedFields.value = verifiedFields.value.includes(field) ? verifiedFields.value.filter(value => value !== field) : [...verifiedFields.value, field]
+}
+
+async function confirmVerifiedFields() {
+  const item = selectedItem.value
+  if (!item || !verifiedFields.value.length || verifyingScore.value || reviewHasUnsavedChanges.value) return
+  verifyingScore.value = true
+  try {
+    const updated = await verifyImportScore(item.id, { fields: [...verifiedFields.value], reason: verificationReason.value.trim() || null, expectedUpdatedAt: selectedReviewUpdatedAt.value })
+    for (const batch of batches.value) {
+      const index = batch.items.findIndex(row => row.id === updated.id)
+      if (index >= 0) { batch.items.splice(index, 1, updated); break }
+    }
+    if (selectedItemId.value === updated.id) selectItem(updated)
+    uni.showToast({ title: t('importReview.verifySuccess'), icon: 'success' })
+  } catch (error) {
+    uni.showToast({ title: describeError(error, t('importReview.verifyFailed')), icon: 'none' })
+    if (error instanceof ApiError && error.status === 409) {
+      await loadBatches()
+      if (selectedItem.value) selectItem(selectedItem.value)
+    }
+  } finally {
+    verifyingScore.value = false
+  }
+}
+
+function publicationRetryStatus(disposition: string): string {
+  if (disposition === 'scheduled') return t('importReview.publicationRetryScheduled')
+  if (disposition === 'exhausted') return t('importReview.publicationRetryExhausted')
+  return t('importReview.publicationRetryReview')
+}
+
+function publicationRetryTime(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
 // 发布前完整性校验：管理员导入要求歌名、艺人、时长齐全；
@@ -160,7 +236,7 @@ const lyricsSourceLabel = computed(() => {
     manual: t('importReview.lyricsSourceManual'),
   }
   const confidence = selectedItem.value?.metadata.lyricsConfidence
-  const suffix = confidence != null && confidence < 1 ? ` · ${Math.round(confidence * 100)}%` : ''
+  const suffix = confidence != null && confidence < 1 ? ` · ${t('importReview.lyricsRankingScore', { score: confidence.toFixed(2) })}` : ''
   return `${labels[source] ?? source}${suffix}`
 })
 // 外部源自动匹配的歌词可信度低于内嵌/人工，界面上单独标色提醒核对
@@ -365,6 +441,9 @@ async function doUpload(files: PickedFile[]) {
 
 /** 选中条目并填充编辑表单 */
 function selectItem(item: LibraryImportItem) {
+  selectedReviewUpdatedAt.value = item.updatedAt
+  verifiedFields.value = []
+  verificationReason.value = ''
   translationConfirmed.value = false
   selectedItemId.value = item.id
   title.value = item.metadata.title ?? ''
@@ -378,6 +457,7 @@ function selectItem(item: LibraryImportItem) {
   extensionMetadataText.value = JSON.stringify(item.metadata.extensionMetadata ?? {}, null, 2)
   lyrics.value = item.metadata.lyrics ?? ''
   translatedLyrics.value = item.metadata.translatedLyrics ?? ''
+  savedReviewSnapshot.value = reviewSnapshot()
 }
 
 /** 拆分多值文本（顿号/中英文逗号） */
@@ -911,6 +991,13 @@ function statusClass(status: string): string {
         <text>{{ selectedItem.warnings.join($t('importReview.valueSeparator')) }}</text>
       </view>
 
+      <view v-if="selectedItem.publicationRetry" class="score-card-app" role="alert">
+        <text class="score-card-app-title">{{ publicationRetryStatus(selectedItem.publicationRetry.disposition) }}</text>
+        <text class="score-card-app-reason">{{ selectedItem.publicationRetry.message }} ({{ selectedItem.publicationRetry.reason }})</text>
+        <text class="score-card-app-reason">{{ $t('importReview.publicationRetryAttempts', { attempts: selectedItem.publicationRetry.attempts, max: selectedItem.publicationRetry.maxAttempts }) }}</text>
+        <text class="score-card-app-reason">{{ selectedItem.publicationRetry.nextRetryAtUtc ? $t('importReview.publicationRetryNext', { time: publicationRetryTime(selectedItem.publicationRetry.nextRetryAtUtc) }) : $t('importReview.publicationRetryStopped') }}</text>
+      </view>
+
       <!-- 试听播放器 -->
       <view v-if="selectedItem.status === ImportItemStatus.PendingReview || selectedItem.status === ImportItemStatus.ReadyToPublish || selectedItem.status === ImportItemStatus.PendingPublication" class="player-box">
         <text class="player-label">{{ $t('importReview.previewLabel') }}</text>
@@ -921,20 +1008,39 @@ function statusClass(status: string): string {
         />
       </view>
 
-      <view v-if="selectedItem.autoScore != null" class="score-card-app">
+      <view v-if="selectedItem.autoScore != null || selectedItem.scoreBreakdown" class="score-card-app">
         <view class="score-card-app-head">
           <text class="score-card-app-title">{{ $t('importReview.scoreHeading') }}</text>
-          <text class="score-card-app-total">{{ selectedItem.autoScore }}/100</text>
+          <text v-if="selectedItem.autoScore != null" class="score-card-app-total">{{ selectedItem.autoScore }}/100</text>
           <text v-if="selectedItem.autoPublished" class="score-card-app-badge">{{ $t('importReview.autoPublishedBadge') }}</text>
         </view>
+        <view class="score-card-app-meta">
+          <text>{{ scoreStatus(selectedItem) }}</text>
+          <text v-if="selectedItem.scoreBreakdown?.scoredAt">{{ $t('importReview.scoreTime', { time: publicationRetryTime(selectedItem.scoreBreakdown.scoredAt) }) }}</text>
+        </view>
+        <text class="score-card-app-reason">{{ $t('importReview.scoreExplanation') }}</text>
         <view v-if="selectedItem.scoreBreakdown" class="score-card-app-rows">
           <view v-for="segment in scoreSegments(selectedItem)" :key="segment.label" class="score-card-app-row">
-            <text class="score-card-app-label">{{ segment.label }}</text>
+            <text class="score-card-app-label">{{ segment.label }}<text class="score-card-app-status">{{ segmentStatus(segment.status) }}</text></text>
             <text class="score-card-app-value">{{ segment.score }}/{{ segment.maxScore }}</text>
             <text class="score-card-app-reason">{{ segment.reason }}</text>
+            <view v-if="canVerify(selectedItem)" class="verify-field" :class="{ disabled: reviewHasUnsavedChanges || verifyingScore || ['missing', 'invalid', 'conflict'].includes(segment.status ?? '') }" role="checkbox" :aria-checked="verifiedFields.includes(segment.field)" @tap="toggleVerifiedField(segment.field, segment.status)">
+              <view class="verify-check" :class="{ checked: verifiedFields.includes(segment.field) }"><Check v-if="verifiedFields.includes(segment.field)" :size="13" /></view>
+              <text>{{ $t('importReview.verifyField') }}</text>
+            </view>
           </view>
         </view>
         <text v-else class="score-card-app-reason">{{ $t('importReview.scoreBreakdownUnavailable') }}</text>
+        <view v-if="canVerify(selectedItem)" class="manual-verification-app">
+          <text class="score-card-app-reason">{{ $t('importReview.verifyHint') }}</text>
+          <input v-model="verificationReason" maxlength="500" :placeholder="$t('importReview.verifyReasonPlaceholder')" :disabled="verifyingScore" />
+          <button :loading="verifyingScore" :disabled="!verifiedFields.length || reviewHasUnsavedChanges || saving || enriching" @tap="confirmVerifiedFields">{{ $t('importReview.verifySelected') }}</button>
+        </view>
+        <view class="audio-check-app">
+          <text class="score-card-app-title">{{ $t('importReview.audioHeading') }}：{{ audioStatus(selectedItem) }}</text>
+          <text v-for="message in selectedItem.scoreBreakdown?.audioCheck?.messages ?? []" :key="message" class="score-card-app-reason">{{ message }}</text>
+          <text v-if="!selectedItem.scoreBreakdown?.audioCheck?.messages?.length" class="score-card-app-reason">{{ $t('importReview.audioExplanation') }}</text>
+        </view>
       </view>
 
       <!-- 元数据编辑表单 -->
@@ -1055,12 +1161,22 @@ function statusClass(status: string): string {
   border-radius: 18rpx;
   background: var(--surface-secondary, rgba(127, 127, 127, .08));
 }
-.score-card-app-head { display: flex; align-items: center; gap: 14rpx; margin-bottom: 14rpx; }
+.score-card-app-head { display: flex; align-items: center; flex-wrap: wrap; gap: 14rpx; margin-bottom: 14rpx; }
+.score-card-app-meta { display: flex; flex-wrap: wrap; gap: 12rpx; margin-bottom: 12rpx; color: #b86a14; font-size: 22rpx; }
+.score-card-app-status { display: block; color: var(--sm-text-3); font-size: 18rpx; font-weight: 400; }
+.audio-check-app { display: grid; gap: 10rpx; margin-top: 20rpx; padding-top: 18rpx; border-top: 1rpx solid var(--sm-border); }
+.manual-verification-app { display: grid; gap: 14rpx; margin-top: 20rpx; }
+.manual-verification-app input { border: 1rpx solid var(--sm-border); border-radius: 10rpx; padding: 12rpx; font-size: 22rpx; }
+.manual-verification-app button { margin: 0; justify-self: start; font-size: 22rpx; }
+.verify-field { grid-column: 1 / -1; display: flex; align-items: center; gap: 10rpx; color: var(--sm-text-2); font-size: 20rpx; }
+.verify-field.disabled { opacity: .45; }
+.verify-check { display: grid; place-items: center; width: 26rpx; height: 26rpx; border: 1rpx solid var(--sm-border); border-radius: 6rpx; }
+.verify-check.checked { background: var(--sm-accent); color: var(--sm-accent-ink); border-color: var(--sm-accent); }
 .score-card-app-title { font-weight: 700; }
 .score-card-app-total { font-size: 34rpx; font-weight: 800; }
 .score-card-app-badge { color: #16a34a; font-size: 22rpx; }
-.score-card-app-rows { display: grid; gap: 8rpx; }
-.score-card-app-row { display: grid; grid-template-columns: 80rpx 110rpx 1fr; align-items: baseline; gap: 8rpx; }
+.score-card-app-rows { display: grid; gap: 16rpx; margin-top: 18rpx; }
+.score-card-app-row { display: grid; grid-template-columns: 115rpx 95rpx 1fr; align-items: baseline; gap: 8rpx; }
 .score-card-app-label, .score-card-app-value { font-weight: 600; }
 .score-card-app-reason { color: var(--text-secondary, #888); font-size: 22rpx; }
 

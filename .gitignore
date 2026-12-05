@@ -7,6 +7,16 @@
 **/publish/
 **/TestResults/
 **/coverage/
+**/.artifacts/
+**/test-results/
+**/playwright-report/
+**/playwright/.cache/
+*.trx
+*.tsbuildinfo
+
+# ---------- Python 解释器缓存 ----------
+**/__pycache__/
+*.py[cod]
 
 # ---------- IDE / 编辑器个人配置 ----------
 **/.vs/
@@ -61,6 +71,11 @@ ShineMusicApp/package-lock.json
 # ---------- AI 助手的本地工作记录 ----------
 /.workbuddy-ai/
 /.trae
+**/.codex-cache/
+
+# ---------- 本机一次性脚本与验证页面 ----------
+/.tmp-*
+/ShineMusicWeb/ip-verification-local-*.html
 
 # ---------- 文档归置：根目录只保留 README.md，其余 md 统一放 docs/ ----------
 /*.md

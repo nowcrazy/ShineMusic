@@ -20,11 +20,12 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
 {
     [Theory]
     [InlineData("100.110.31.122", "192.168.1.20", "192.168.1.20", "共享地址 100.110.31.122")]
-    [InlineData("192.168.1.21", "192.168.1.20", "192.168.1.21", "内网 192.168.1.21")]
-    [InlineData("::ffff:192.168.1.21", "192.168.1.20", "192.168.1.21", "内网 192.168.1.21")]
+    [InlineData("192.168.1.21", "192.168.1.20", "192.168.1.20", "内网 192.168.1.21")]
+    [InlineData("::ffff:192.168.1.21", "192.168.1.20", "192.168.1.20", "内网 192.168.1.21")]
     [InlineData("100.110.31.122", "100.110.31.123", null, "共享地址 100.110.31.122")]
     [InlineData("100.110.31.122", "192.168.1.020", null, "共享地址 100.110.31.122")]
     [InlineData("100.110.31.122", null, null, "共享地址 100.110.31.122")]
+    [InlineData("192.168.1.21", null, null, "内网 192.168.1.21")]
     public async Task Login_audit_can_store_public_local_and_source_addresses_together(
         string source, string? localReport, string? expectedLocal, string expectedSource)
     {
@@ -141,6 +142,15 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         var legacyPage = await legacyResponse.Content.ReadFromJsonAsync<PageResult<LoginAuditItem>>();
         Assert.Null(Assert.Single(Assert.IsType<PageResult<LoginAuditItem>>(legacyPage).Items).PublicIpv4);
         Assert.Null(Assert.Single(legacyPage.Items).LocalIpv4);
+        var legacyItem = Assert.Single(legacyPage.Items);
+        Assert.Null(legacyItem.DirectIp);
+        Assert.Null(legacyItem.DirectIpStatus);
+        Assert.Null(legacyItem.DirectIpCheckedAtUtc);
+        Assert.Null(legacyItem.DirectIpReason);
+        Assert.Null(legacyItem.LocalIpv4Status);
+        Assert.Null(legacyItem.LocalIpv4CheckedAtUtc);
+        Assert.Null(legacyItem.LocalIpv4Reason);
+        Assert.Null(legacyItem.LocalIpv4Source);
     }
 
     [Fact]
@@ -161,6 +171,11 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         db.Ado.ExecuteCommand("ALTER TABLE admin_audit_entries DROP COLUMN public_ipv4");
         db.Ado.ExecuteCommand("ALTER TABLE login_audit_entries DROP COLUMN local_ipv4");
         db.Ado.ExecuteCommand("ALTER TABLE admin_audit_entries DROP COLUMN local_ipv4");
+        var networkColumns = new[] { "direct_ip", "direct_ip_status", "direct_ip_checked_at_utc", "direct_ip_reason",
+            "local_ipv4_status", "local_ipv4_checked_at_utc", "local_ipv4_reason", "local_ipv4_source" };
+        foreach (var table in new[] { "login_audit_entries", "admin_audit_entries" })
+            foreach (var column in networkColumns)
+                db.Ado.ExecuteCommand($"ALTER TABLE {table} DROP COLUMN {column}");
 
         SqlSugarSchemaBootstrap.Initialize(db, NullLogger.Instance);
         SqlSugarSchemaBootstrap.Initialize(db, NullLogger.Instance);
@@ -173,8 +188,20 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         Assert.Equal(operation.ClientIp, savedOperation.ClientIp);
         Assert.Null(savedOperation.PublicIpv4);
         Assert.Null(savedOperation.LocalIpv4);
+        Assert.Null(saved.DirectIpStatus);
+        Assert.Null(saved.DirectIp);
+        Assert.Null(saved.DirectIpCheckedAtUtc);
+        Assert.Null(saved.LocalIpv4Status);
+        Assert.Null(savedOperation.DirectIpStatus);
+        Assert.Null(savedOperation.DirectIp);
+        Assert.Null(savedOperation.LocalIpv4Status);
         foreach (var table in new[] { "login_audit_entries", "admin_audit_entries" })
         {
+            foreach (var name in networkColumns)
+            {
+                var column = Assert.Single(db.DbMaintenance.GetColumnInfosByTableName(table, false), info => info.DbColumnName == name);
+                Assert.True(column.IsNullable);
+            }
             foreach (var name in new[] { "public_ipv4", "local_ipv4" })
             {
                 var column = Assert.Single(db.DbMaintenance.GetColumnInfosByTableName(table, false), info => info.DbColumnName == name);

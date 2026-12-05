@@ -5,13 +5,14 @@
  * 对应后端接口：services/profile（PATCH /me、POST/DELETE /me/avatar、POST /me/password）。
  * 邮箱为邀请绑定账号标识，仅展示不可修改。
  */
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
 import { Camera, ChevronDown, ChevronUp, ChevronLeft, KeyRound, Trash2, UserRound } from 'lucide-vue-next'
-import { currentUser, isAuthenticated, loadCurrentUser } from '@/services/session'
+import { currentUser, isAuthenticated, loadCurrentUser, setCurrentUserAvatar } from '@/services/session'
+import { currentAvatarSource, loadCurrentAvatar } from '@/services/avatar'
 import { changePassword, deleteAvatar, updateDisplayName, uploadAvatar } from '@/services/profile'
-import { ApiError, resolveUrl } from '@/services/http'
+import { ApiError, assertApiContextCurrent, captureApiContext } from '@/services/http'
 import { describeError } from '@/services/errors'
 import { estimatePasswordStrength, passwordStrengthFill } from '@/utils/password-strength'
 import { compressForUpload } from '@/utils/image-compress'
@@ -26,7 +27,20 @@ const nameMessage = ref('')
 
 // —— 头像 ——
 const uploadingAvatar = ref(false)
+const deletingAvatar = ref(false)
 const avatarMessage = ref('')
+const avatarPreview = ref('')
+const avatarSource = computed(() => avatarPreview.value || currentAvatarSource.value)
+
+function releasePreview() {
+  const previous = avatarPreview.value
+  avatarPreview.value = ''
+  // #ifdef H5
+  if (previous.startsWith('blob:')) URL.revokeObjectURL(previous)
+  // #endif
+}
+watch(() => currentUser.value?.id, releasePreview, { flush: 'sync' })
+onBeforeUnmount(releasePreview)
 
 // —— 密码修改 ——
 const securityExpanded = ref(false)
@@ -89,7 +103,8 @@ async function handleSaveName() {
 
 /** 选择并上传头像（相册/拍照，压缩图） */
 function handleChangeAvatar() {
-  if (uploadingAvatar.value) return
+  if (uploadingAvatar.value || deletingAvatar.value) return
+  const context = captureApiContext()
   uni.chooseImage({
     count: 1,
     sizeType: ['compressed'],
@@ -99,14 +114,26 @@ function handleChangeAvatar() {
       if (!filePath) return
       uploadingAvatar.value = true
       avatarMessage.value = ''
+      let compressedPath = ''
       try {
+        assertApiContextCurrent(context)
+        avatarPreview.value = filePath
         // 头像展示区很小：先缩到 512px 再传，避免原图几 MB 在慢速上行链路上传几分钟甚至被中断
-        await uploadAvatar(await compressForUpload(filePath, { maxEdge: 512 }))
-        await loadCurrentUser()
+        compressedPath = await compressForUpload(filePath, { maxEdge: 512 })
+        assertApiContextCurrent(context)
+        const { avatarUrl } = await uploadAvatar(compressedPath)
+        assertApiContextCurrent(context)
+        setCurrentUserAvatar(avatarUrl)
+        await loadCurrentAvatar()
+        assertApiContextCurrent(context)
         uni.showToast({ title: t('profilePage.avatarUpdated'), icon: 'none' })
       } catch (error) {
         avatarMessage.value = friendlyError(error)
       } finally {
+        releasePreview()
+        // #ifdef H5
+        if (compressedPath !== filePath && compressedPath.startsWith('blob:')) URL.revokeObjectURL(compressedPath)
+        // #endif
         uploadingAvatar.value = false
       }
     },
@@ -115,19 +142,26 @@ function handleChangeAvatar() {
 
 /** 删除头像（二次确认） */
 function handleDeleteAvatar() {
+  if (uploadingAvatar.value || deletingAvatar.value) return
+  const context = captureApiContext()
   uni.showModal({
     title: t('profilePage.deleteAvatarTitle'),
     content: t('profilePage.deleteAvatarConfirm'),
     confirmText: t('profilePage.deleteBtn'),
     success: async ({ confirm }) => {
-      if (!confirm) return
+      if (!confirm || uploadingAvatar.value || deletingAvatar.value) return
+      deletingAvatar.value = true
       avatarMessage.value = ''
       try {
+        assertApiContextCurrent(context)
         await deleteAvatar()
-        await loadCurrentUser()
+        assertApiContextCurrent(context)
+        setCurrentUserAvatar(null)
         uni.showToast({ title: t('profilePage.avatarDeleted'), icon: 'none' })
       } catch (error) {
         avatarMessage.value = friendlyError(error)
+      } finally {
+        deletingAvatar.value = false
       }
     },
   })
@@ -204,7 +238,7 @@ function goBack() {
       <view class="section">
         <view class="avatar-block">
           <view class="avatar-large">
-            <image v-if="hasAvatar" class="avatar-img" :src="resolveUrl(currentUser!.avatarUrl!)" mode="aspectFill" />
+            <image v-if="avatarSource" class="avatar-img" :src="avatarSource" mode="aspectFill" />
             <text v-else>{{ avatarLetter }}</text>
           </view>
           <view class="avatar-actions">

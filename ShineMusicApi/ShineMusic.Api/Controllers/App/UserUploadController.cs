@@ -273,7 +273,7 @@ public sealed class UserUploadController : ControllerBase
             : await db.Queryable<Track>()
                 // 仅匹配“公开曲目”与“本人私有曲目”。
                 .Where(track => track.PublishedAt != null || track.OwnerUserId == userId)
-                .Where(track => normalizedTitles.Contains(track.Title.ToLower()))
+                .Where(track => normalizedTitles.Contains(SqlFunc.ToLower(track.Title)))
                 .ToListAsync(cancellationToken);
 
         // 候选人导航水合：艺人关联与专辑各取一次批量查询（替代 Include）。

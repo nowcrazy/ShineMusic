@@ -50,7 +50,15 @@ public sealed record LoginAuditItem(
     DateTime CreatedAtUtc,
     string? ClientPlatform = null,
     string? PublicIpv4 = null,
-    string? LocalIpv4 = null);
+    string? LocalIpv4 = null,
+    string? DirectIp = null,
+    string? DirectIpStatus = null,
+    DateTime? DirectIpCheckedAtUtc = null,
+    string? DirectIpReason = null,
+    string? LocalIpv4Status = null,
+    DateTime? LocalIpv4CheckedAtUtc = null,
+    string? LocalIpv4Reason = null,
+    string? LocalIpv4Source = null);
 
 /// <summary>操作审计条目（管理端日志页展示）。</summary>
 public sealed record OperationAuditItem(
@@ -68,4 +76,12 @@ public sealed record OperationAuditItem(
     DateTime CreatedAtUtc,
     string? ClientPlatform = null,
     string? PublicIpv4 = null,
-    string? LocalIpv4 = null);
+    string? LocalIpv4 = null,
+    string? DirectIp = null,
+    string? DirectIpStatus = null,
+    DateTime? DirectIpCheckedAtUtc = null,
+    string? DirectIpReason = null,
+    string? LocalIpv4Status = null,
+    DateTime? LocalIpv4CheckedAtUtc = null,
+    string? LocalIpv4Reason = null,
+    string? LocalIpv4Source = null);

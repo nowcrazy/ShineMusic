@@ -496,21 +496,21 @@ public sealed class UserLibraryWorkflowService(
         foreach (var name in Deserialize(item.ArtistsJson).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var normalized = name.ToUpperInvariant();
-            var artist = await db.Queryable<Artist>().FirstAsync(a => a.Name.ToUpper() == normalized, ct);
+            var artist = await db.Queryable<Artist>().FirstAsync(a => SqlFunc.ToUpper(a.Name) == normalized, ct);
             if (artist is null) { artist = new Artist { Name = name }; await db.Insertable(artist).ExecuteCommandAsync(ct); }
             await db.Insertable(new TrackArtist { TrackId = track.Id, ArtistId = artist.Id }).ExecuteCommandAsync(ct);
         }
         if (!string.IsNullOrWhiteSpace(item.AlbumTitle))
         {
             var normalized = item.AlbumTitle.Trim().ToUpperInvariant();
-            var album = await db.Queryable<Album>().FirstAsync(a => a.Title.ToUpper() == normalized, ct);
+            var album = await db.Queryable<Album>().FirstAsync(a => SqlFunc.ToUpper(a.Title) == normalized, ct);
             if (album is null) { album = new Album { Title = item.AlbumTitle.Trim(), ReleaseYear = item.ReleaseYear }; await db.Insertable(album).ExecuteCommandAsync(ct); }
             track.AlbumId = album.Id; await db.Updateable(track).ExecuteCommandAsync(ct);
         }
         foreach (var name in Deserialize(item.GenresJson).Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var normalized = name.ToUpperInvariant();
-            var genre = await db.Queryable<Genre>().FirstAsync(g => g.Name.ToUpper() == normalized, ct);
+            var genre = await db.Queryable<Genre>().FirstAsync(g => SqlFunc.ToUpper(g.Name) == normalized, ct);
             if (genre is null) { genre = new Genre { Name = name }; await db.Insertable(genre).ExecuteCommandAsync(ct); }
             await db.Insertable(new TrackGenre { TrackId = track.Id, GenreId = genre.Id }).ExecuteCommandAsync(ct);
         }

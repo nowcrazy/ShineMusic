@@ -9,6 +9,7 @@
 // 现在导入只做纯 DB 落库并立即返回，由本任务分轮次异步补齐：
 // 每轮先结算已下载完成的行（转正/终态），再按最老优先补齐一小批，单轮有时间预算。
 
+using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -33,20 +34,29 @@ public sealed class PlaylistPendingBackfillJob(
     /// <summary>执行一轮：结算 + 补齐。</summary>
     public async Task RunAsync(CancellationToken cancellationToken)
     {
+        var started = Stopwatch.GetTimestamp();
         var outcome = await importService.BackfillPendingAsync(BatchSize, TimeBudget, cancellationToken);
+        var playlistElapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        var standaloneStarted = Stopwatch.GetTimestamp();
         var downloadQueue = await importService.ProcessDownloadQueueAsync(BatchSize, TimeBudget, cancellationToken);
-        if (outcome.Settled > 0 || outcome.Processed > 0 || downloadQueue.Processed > 0)
+        var standaloneElapsedMs = Stopwatch.GetElapsedTime(standaloneStarted).TotalMilliseconds;
+        if (outcome.Processed > 0 || downloadQueue.Processed > 0)
         {
             logger.LogInformation(
-                "Playlist backfill round: settledPlaylists={Settled}, playlistProcessed={Processed}, playlistQueued={Queued}, playlistNoSource={NoSource}, standaloneProcessed={StandaloneProcessed}, standaloneQueued={StandaloneQueued}, standaloneNoSource={StandaloneNoSource}.",
+                "Playlist backfill round: settledPlaylists={Settled}, playlistProcessed={Processed}, playlistQueued={Queued}, playlistNoSource={NoSource}, standaloneProcessed={StandaloneProcessed}, standaloneQueued={StandaloneQueued}, standaloneNoSource={StandaloneNoSource}, playlistElapsedMs={PlaylistElapsedMs}, standaloneElapsedMs={StandaloneElapsedMs}.",
                 outcome.Settled,
                 outcome.Processed,
                 outcome.Queued,
                 outcome.NoSource,
                 downloadQueue.Processed,
                 downloadQueue.Queued,
-                downloadQueue.NoSource);
+                downloadQueue.NoSource,
+                playlistElapsedMs,
+                standaloneElapsedMs);
         }
+        else if (outcome.Settled > 0)
+            logger.LogDebug("Playlist settlement scan: playlists={Settled}, elapsedMs={ElapsedMs}.",
+                outcome.Settled, playlistElapsedMs);
     }
 }
 

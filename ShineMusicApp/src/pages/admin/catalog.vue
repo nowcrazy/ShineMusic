@@ -41,6 +41,22 @@ const lyricFileInput = ref<HTMLInputElement | null>(null)
 
 const { t } = useI18n()
 
+function missingCoreMetadata(track: ApiTrack) {
+  const fields = track.missingCoreMetadata == null ? [
+    ...(!track.title.trim() ? ['title'] : []),
+    ...(!track.artists.some(artist => artist.name.trim()) ? ['artists'] : []),
+    ...(!track.album?.title.trim() ? ['album'] : []),
+    ...(track.releaseYear == null || track.releaseYear < 1800 || track.releaseYear > 2200 ? ['releaseYear'] : []),
+    ...(!track.artworkUrl?.trim() ? ['artwork'] : []),
+  ] : track.missingCoreMetadata
+  const labelKeys: Record<string, string> = {
+    title: 'catalogAdmin.fieldTitle', artists: 'importReview.scoreArtist', album: 'importReview.fieldAlbum',
+    releaseYear: 'catalogAdmin.yearLabel', artwork: 'catalogAdmin.coverLabel',
+  }
+  return fields.map(field => labelKeys[field] ? t(labelKeys[field]) : field).join(t('catalogAdmin.valueSeparator'))
+}
+const filterMismatch = computed(() => missingMetadata.value && tracks.value.some(track => !missingCoreMetadata(track)))
+
 const regionCategoryOptions = computed(() => [
   { value: '', label: t('importReview.regionUnspecified') },
   { value: REGION_CATEGORY_VALUES.chinese, label: t('importReview.regionChinese') },
@@ -71,7 +87,7 @@ onShow(() => {
  * 按关键词与“缺少元数据”过滤条件加载曲目；加载后保持/修正当前选中项
  * 关键副作用：失败写入 loadError 供页面展示
  */
-async function loadTracks() {
+async function loadTracks(preserveEditor = false) {
   loading.value = true
   loadError.value = ''
   try {
@@ -83,7 +99,7 @@ async function loadTracks() {
     tracks.value = [...result.items]
     if (!tracks.value.some((track) => track.id === selectedId.value)) {
       selectTrack(tracks.value[0] ?? null)
-    } else if (selectedTrack.value) {
+    } else if (!preserveEditor && selectedTrack.value) {
       selectTrack(selectedTrack.value)
     }
   } catch (error) {
@@ -153,6 +169,7 @@ async function saveTrack() {
     const index = tracks.value.findIndex((item) => item.id === updated.id)
     if (index >= 0) tracks.value.splice(index, 1, updated)
     selectTrack(updated)
+    if (missingMetadata.value) await loadTracks()
     uni.showToast({ title: t('catalogAdmin.trackSaved'), icon: 'success' })
   } catch {
     uni.showToast({ title: t('catalogAdmin.saveFailed'), icon: 'none' })
@@ -180,6 +197,8 @@ async function changeCover() {
         const updated = await updateAdminTrack(track.id, { artworkId: result.id })
         const index = tracks.value.findIndex((item) => item.id === updated.id)
         if (index >= 0) tracks.value.splice(index, 1, updated)
+        // 上传封面不提交其他编辑框；同一曲目仍在结果中时保留尚未保存的输入。
+        if (missingMetadata.value) await loadTracks(true)
         uni.showToast({ title: t('catalogAdmin.coverUpdated'), icon: 'success' })
       } catch (error) {
         uni.showToast({ title: error instanceof Error ? error.message : t('catalogAdmin.coverUploadFailed'), icon: 'none' })
@@ -391,15 +410,17 @@ async function removeLyric(lyric: ApiLyric) {
     <view class="search-row">
       <view class="search-field">
         <Search :size="18" />
-        <input v-model="query" confirm-type="search" :placeholder="$t('catalogAdmin.searchPlaceholder')" @confirm="loadTracks" />
+        <input v-model="query" confirm-type="search" :placeholder="$t('catalogAdmin.searchPlaceholder')" @confirm="loadTracks()" />
       </view>
-      <view class="search-action" @tap="loadTracks">{{ $t('admin.common.search') }}</view>
+      <view class="search-action" @tap="loadTracks()">{{ $t('admin.common.search') }}</view>
     </view>
     <!-- 过滤开关：切换后立即重新加载“仅缺元数据”结果 -->
     <view class="filter-row" @tap="missingMetadata = !missingMetadata; loadTracks()">
       <view class="filter-check" :class="{ checked: missingMetadata }"><Check v-if="missingMetadata" :size="13" /></view>
       <text>{{ $t('catalogAdmin.missingOnly') }}</text>
     </view>
+    <view v-if="missingMetadata" class="filter-hint">{{ $t('catalogAdmin.missingOnlyHint') }}</view>
+    <view v-if="filterMismatch" class="filter-mismatch" role="alert">{{ $t('catalogAdmin.filterMismatch') }}</view>
 
     <view v-if="loading" class="state-message">{{ $t('catalogAdmin.loading') }}</view>
     <view v-else-if="loadError" class="state-message error"><AlertCircle :size="17" /><text>{{ loadError }}</text></view>
@@ -419,6 +440,7 @@ async function removeLyric(lyric: ApiLyric) {
           <view class="track-copy">
             <text class="track-title">{{ track.title }}</text>
             <text class="track-meta">{{ track.artists.map((artist) => artist.name).join($t('catalogAdmin.valueSeparator')) || $t('catalogAdmin.missingArtist') }}<text v-if="track.album"> · {{ track.album.title }}</text></text>
+            <text v-if="missingMetadata && missingCoreMetadata(track)" class="track-missing">{{ $t('catalogAdmin.missingFields', { fields: missingCoreMetadata(track) }) }}</text>
           </view>
           <text class="track-length">{{ track.durationMs ? $t('catalogAdmin.durationMinutes', { count: Math.round(track.durationMs / 60000) }) : $t('catalogAdmin.durationUnknown') }}</text>
         </view>
@@ -570,6 +592,9 @@ async function removeLyric(lyric: ApiLyric) {
 .search-field input::placeholder { color: var(--sm-text-3); }
 .search-action { display: grid; place-items: center; width: 88rpx; height: 78rpx; border-radius: 16rpx; background: var(--sm-accent); color: var(--sm-accent-ink); font-size: 18rpx; font-weight: 700; }
 .filter-row { display: flex; align-items: center; gap: 10rpx; padding: 18rpx 2rpx 22rpx; color: var(--sm-text-2); font-size: 17rpx; }
+.filter-hint { margin-bottom: 20rpx; color: var(--sm-text-3); font-size: 15rpx; line-height: 1.6; }
+.filter-mismatch { margin-bottom: 20rpx; padding: 16rpx; border-radius: 10rpx; background: var(--sm-surface-2); color: #b86a14; font-size: 16rpx; line-height: 1.6; }
+.track-missing { color: #b86a14; font-size: 14rpx; }
 .filter-check { display: grid; place-items: center; width: 28rpx; height: 28rpx; border: 1rpx solid var(--sm-border-strong); border-radius: 7rpx; background: var(--sm-surface-2); color: var(--sm-accent-ink); }
 .filter-check.checked { border-color: transparent; background: var(--sm-accent); }
 .state-message { display: flex; align-items: center; justify-content: center; gap: 8rpx; min-height: 140rpx; color: var(--sm-text-2); font-size: 18rpx; }

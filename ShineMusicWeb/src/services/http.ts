@@ -18,6 +18,7 @@ import { getAccessToken, getRefreshToken } from './tokens'
 import { clientInfoHeaders } from './client-info'
 import { detectPublicIpv4 } from './client-public-ip'
 import { detectLocalIpv4 } from './client-local-ip'
+import { detectDirectIp } from './client-direct-ip'
 
 // A revision identifies one local authentication attempt, including anonymous
 // attempts. Token rotation intentionally keeps the same revision.
@@ -49,7 +50,7 @@ export async function fetchWithSession(url: string, options: RequestInit = {}, r
   const base = currentApiBase()
   const send = async () => {
     if (options.method && !/^(GET|HEAD)$/i.test(options.method)) {
-      await Promise.all([detectPublicIpv4(), detectLocalIpv4()])
+      await Promise.all([detectPublicIpv4(), detectLocalIpv4(), detectDirectIp()])
       if (currentApiBase() !== base) throw new ApiError(0, 'session_changed', '服务器地址已变化，请重试')
     }
     assertSessionRevisionCurrent(revision)
@@ -283,7 +284,7 @@ export async function request<T>(
   // /me is the verification request used to leave the unavailable state.
   if (withAuth && path !== `${API_PREFIX}/me`) assertAuthenticatedRequestAllowed()
   if (method !== 'GET') {
-    await Promise.all([detectPublicIpv4(), detectLocalIpv4()])
+    await Promise.all([detectPublicIpv4(), detectLocalIpv4(), detectDirectIp()])
     // 探测期间可能已退出或切换账号，旧请求不能带新会话凭据发出。
     assertSessionRevisionCurrent(revision)
     if (currentApiBase() !== base) throw new ApiError(0, 'session_changed', '服务器地址已变化，请重试')

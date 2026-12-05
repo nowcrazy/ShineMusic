@@ -39,6 +39,7 @@ import type {
 import type { ApiPageResult } from '@/types/music'
 import BaseChart from '@/components/BaseChart.vue'
 import UnmatchedTracksDialog from '@/components/UnmatchedTracksDialog.vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import { describeError } from '@/services/errors'
 import { formatDateTime } from '@/utils/format'
 
@@ -727,13 +728,11 @@ function providerLabel(provider: string) {
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>仪表盘</h2>
-        <p>曲库与运营数据总览</p>
-      </div>
-      <el-button :icon="Refresh" :loading="loading" @click="loadStats">刷新数据</el-button>
-    </div>
+    <AdminPageHeader title="仪表盘" description="曲库与运营数据总览">
+      <template #actions>
+        <el-button :icon="Refresh" :loading="loading" @click="loadStats">刷新数据</el-button>
+      </template>
+    </AdminPageHeader>
 
     <div class="overview-strip" v-loading="loading">
       <button

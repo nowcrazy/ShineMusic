@@ -14,7 +14,7 @@ const publicIp = '117.185.162.50'
 const probeUrl = 'https://ipv4.icanhazip.com'
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 
-function harness({ unsupported = false, failAt, brokenClose = false } = {}) {
+function harness({ unsupported = false, failAt, brokenClose = false, directUrl = '' } = {}) {
   let now = 1000
   let timerId = 0
   const peers = []
@@ -91,7 +91,7 @@ function harness({ unsupported = false, failAt, brokenClose = false } = {}) {
     if (modules.has(file)) return modules.get(file).exports
     const module = { exports: {} }
     modules.set(file, module)
-    const code = ts.transpileModule(fs.readFileSync(file, 'utf8').replaceAll('import.meta.env', '({})'), {
+    const code = ts.transpileModule(fs.readFileSync(file, 'utf8').replaceAll('import.meta.env', JSON.stringify({ VITE_DIRECT_IP_PROBE_URL: directUrl })), {
       compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
     }).outputText
     vm.runInContext(`(function(require,module,exports){${code}\n})`, context, { filename: file })(load, module, module.exports)
@@ -319,3 +319,85 @@ for (const change of ['account', 'server']) {
     assert.equal(h.fetches.length, 1, 'only the anonymous public probe was sent')
   })
 }
+
+test('local probe preserves its actual sample time and sends metadata to login', async () => {
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const probe = local.detectLocalIpv4()
+  h.peers[0].candidate()
+  await probe
+  const first = local.cachedLocalIpProbe()
+  assert.equal(first.status, 'success')
+  assert.equal(first.source, 'webrtc')
+  assert.equal(first.reason, null)
+  h.advance(1000)
+  await local.detectLocalIpv4()
+  assert.equal(local.cachedLocalIpProbe().checkedAt, first.checkedAt)
+  const headers = h.load('./client-info').clientInfoHeaders()
+  assert.equal(headers['X-Client-Local-IP-Status'], 'success')
+  assert.equal(headers['X-Client-Local-IP-Checked-At'], first.checkedAt)
+  assert.equal(headers['X-Client-Local-IP-Source'], 'webrtc')
+  assert.equal(headers['X-Client-Direct-IP-Status'], 'not_detected')
+  assert.equal(headers['X-Client-Direct-IP'], undefined)
+})
+
+test('local probe distinguishes unsupported, no candidate, hidden address, error and timeout', async () => {
+  const unsupported = harness({ unsupported: true }).load('./client-local-ip')
+  assert.equal(unsupported.cachedLocalIpProbe().status, 'not_detected')
+  await unsupported.detectLocalIpv4()
+  assert.equal(unsupported.cachedLocalIpProbe().status, 'unsupported')
+  for (const [event, status, reason] of [
+    ['end', 'unavailable', 'no_candidate'], ['hidden', 'unavailable', 'address_not_exposed'],
+    ['timeout', 'timeout', 'timeout'],
+  ]) {
+    const h = harness()
+    const local = h.load('./client-local-ip')
+    const probe = local.detectLocalIpv4()
+    if (event === 'hidden') { h.peers[0].candidate('private.local'); h.peers[0].end() }
+    else if (event === 'timeout') h.advance(500)
+    else h.peers[0].end()
+    await probe
+    assert.equal(local.cachedLocalIpProbe().status, status)
+    assert.equal(local.cachedLocalIpProbe().reason, reason)
+    h.networkChange()
+    assert.equal(local.cachedLocalIpProbe().status, 'not_detected')
+  }
+  const error = harness({ failAt: 'constructor' }).load('./client-local-ip')
+  await error.detectLocalIpv4()
+  assert.equal(error.cachedLocalIpProbe().status, 'failed')
+  assert.equal(error.cachedLocalIpProbe().reason, 'probe_error')
+})
+
+test('login reuses the public IPv4 probe for direct-IP metadata and retains local metadata', async () => {
+  const h = harness()
+  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  assert.equal(h.fetches.length, 1)
+  assert.equal(h.fetches[0].url, probeUrl)
+  assert.equal(h.fetches[0].options.credentials, 'omit')
+  assert.equal(h.peers.length, 1)
+  h.answerPublic()
+  h.peers[0].candidate()
+  const request = await h.waitForRequest(0)
+  assert.equal(request.header['X-Client-Public-IPv4'], publicIp)
+  assert.equal(request.header['X-Client-Direct-IP'], publicIp)
+  assert.equal(request.header['X-Client-Direct-IP-Status'], 'success')
+  assert.equal(request.header['X-Client-Direct-IP-Checked-At'], new Date(1000).toISOString())
+  assert.equal(request.header['X-Client-Direct-IP-Token'], undefined)
+  assert.equal(request.header['X-Client-Local-IP-Status'], 'success')
+  request.success({ statusCode: 200, data: {} })
+  await write
+})
+
+test('a failed public IPv4 probe does not block login or fabricate direct-IP metadata', async () => {
+  const h = harness()
+  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  h.fetches[0].reject(new Error('offline'))
+  h.peers[0].end()
+  const request = await h.waitForRequest(0)
+  assert.equal(request.header['X-Client-Direct-IP'], undefined)
+  assert.equal(request.header['X-Client-Direct-IP-Status'], 'failed')
+  assert.equal(request.header['X-Client-Direct-IP-Reason'], 'network_error')
+  assert.equal(request.header['X-Client-Direct-IP-Token'], undefined)
+  request.success({ statusCode: 200, data: {} })
+  await write
+})

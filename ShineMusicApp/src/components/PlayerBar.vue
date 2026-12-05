@@ -248,6 +248,7 @@ function onLyricLineTap(line: LyricLine, index: number) {
     previewIndex.value = -1
   }, 600)
   seek(line.time)
+  resumeLyricFollow()
 }
 
 // ===== 歌词滚动：让当前行始终垂直居中 =====
@@ -255,38 +256,111 @@ function onLyricLineTap(line: LyricLine, index: number) {
 const lyricScrollTop = ref(0) // 绑定到 scroll-view 的 scroll-top
 const lyricPad = ref(0) // 上下留白高度，保证首/末行也能滚到中间
 let lyricScrollPos = 0 // 记录当前实际滚动位置（由 @scroll 回写）
+const LYRIC_FOLLOW_DELAY = 3000
+let lyricBrowsing = false
+let lyricTouching = false
+let lyricReturnTimer: ReturnType<typeof setTimeout> | undefined
+let lyricCenterRequest = 0
+
+function clearLyricReturnTimer() {
+  if (lyricReturnTimer !== undefined) clearTimeout(lyricReturnTimer)
+  lyricReturnTimer = undefined
+}
+
+function resetLyricFollow() {
+  clearLyricReturnTimer()
+  lyricBrowsing = false
+  lyricTouching = false
+  lyricCenterRequest++
+}
+
+function resumeLyricFollow() {
+  resetLyricFollow()
+  void centerActiveLyric()
+}
+
+function scheduleLyricReturn() {
+  clearLyricReturnTimer()
+  if (!expanded.value || !lyricBrowsing || lyricTouching) return
+  lyricReturnTimer = setTimeout(resumeLyricFollow, LYRIC_FOLLOW_DELAY)
+}
+
+function onLyricTouchStart() {
+  clearLyricReturnTimer()
+  lyricCenterRequest++
+  lyricBrowsing = true
+  lyricTouching = true
+}
+
+function onLyricTouchEnd() {
+  lyricTouching = false
+  scheduleLyricReturn()
+}
+
+function onLyricWheel() {
+  lyricCenterRequest++
+  lyricBrowsing = true
+  scheduleLyricReturn()
+}
 
 /** scroll-view 滚动回调：记录当前位置，供居中计算使用。 */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function onLyricScroll(event: any) {
   lyricScrollPos = event?.detail?.scrollTop ?? 0
+  // 只有手动浏览（包括松手后的惯性滚动）才延长等待，自动滚动不影响计时。
+  if (lyricBrowsing) scheduleLyricReturn()
 }
 
 /**
- * 重新测量歌词区：始终刷新上下留白（= 半个视口高，保证首/末行可居中）；
- * 若已有高亮行，则把该行滚动到视口垂直中央。
+ * 留白、实际滚动位置同步后重新测量，避免用旧布局计算行中心。
+ * 查询跨 App 渲染桥时可能异步返回，手动浏览或新一次定位会使旧请求失效。
  */
-function centerActiveLyric() {
+async function centerActiveLyric() {
+  const request = ++lyricCenterRequest
+  if (!expanded.value || lyricBrowsing) return
   const index = activeLyricIndex.value
+  const isCurrent = () => request === lyricCenterRequest && expanded.value
+    && !lyricBrowsing && activeLyricIndex.value === index
   // 注意：这里不能用 .in(instance) —— App 端（app-plus）会把带组件作用域的查询
   // 派发到“当前活动页面”的 webview，切页瞬间会命中不存在的节点并让视图层抛错
   // （Cannot read properties of undefined (reading '$')），导致新页面白屏/卡在加载态。
   // 页面级查询只在当前页 DOM 内查找；`.lyric-view` 全应用唯一，找不到时会安全返回空。
-  const query = uni.createSelectorQuery().select('.lyric-view').boundingClientRect()
-  if (index >= 0) query.select(`#lyric-line-${index}`).boundingClientRect()
-  query.exec((result) => {
-    const view = Array.isArray(result[0]) ? result[0][0] : result[0]
-    if (!view) return
-    const pad = Math.max(0, Math.ceil(view.height / 2))
-    if (pad !== lyricPad.value) lyricPad.value = pad
-    if (index < 0) return
-    const line = Array.isArray(result[1]) ? result[1][0] : result[1]
-    if (!line) return
-    // 目标滚动量：让行中心落在视口中心
-    const delta = line.top - view.top - (view.height - line.height) / 2
-    const next = Math.max(0, Math.round(lyricScrollPos + delta))
-    if (next !== lyricScrollTop.value) lyricScrollTop.value = next
+  type LyricRect = { top: number; height: number }
+  const measure = () => new Promise<{ view?: LyricRect; line?: LyricRect; start?: LyricRect; scrollTop: number }>((resolve) => {
+    const query = uni.createSelectorQuery().select('.lyric-view').boundingClientRect()
+    if (index >= 0) query.select(`#lyric-line-${index}`).boundingClientRect()
+    query.select('.lyric-view').scrollOffset(() => {})
+    query.select('.lyric-view .lyric-spacer').boundingClientRect()
+    query.exec((result) => resolve({
+      view: Array.isArray(result[0]) ? result[0][0] : result[0],
+      line: index >= 0 ? (Array.isArray(result[1]) ? result[1][0] : result[1]) : undefined,
+      scrollTop: result[index >= 0 ? 2 : 1]?.scrollTop ?? lyricScrollPos,
+      start: result[index >= 0 ? 3 : 2],
+    }))
   })
+
+  await nextTick()
+  let bounds = await measure()
+  if (!isCurrent() || !bounds.view?.height) return
+  const timed = state.currentLyric?.format === 'lrc' && lyricLines.value.some((line) => line.time >= 0)
+  const pad = timed ? Math.ceil(bounds.view.height / 2) : 0
+  if (pad !== lyricPad.value) {
+    lyricPad.value = pad
+    await nextTick()
+    bounds = await measure()
+  }
+  if (!isCurrent() || index < 0) return
+  // 手动滑动后目标可能与上一次绑定值相同，先同步实际位置才能再次下发目标。
+  if (lyricScrollTop.value !== bounds.scrollTop) {
+    lyricScrollTop.value = bounds.scrollTop
+    await nextTick()
+  }
+  if (!isCurrent()) return
+  bounds = await measure()
+  if (!isCurrent() || !bounds.view?.height || !bounds.line || !bounds.start) return
+  // uni 的平滑滚动通过 transform 实现；相对内容起点测量可抵消进行中的动画位移。
+  const target = bounds.line.top - bounds.start.top + bounds.line.height / 2 - bounds.view.height / 2
+  lyricScrollTop.value = Math.max(0, Math.round(target))
 }
 
 // 高亮行变化时重新居中（等 DOM 更新后再测量）
@@ -298,8 +372,10 @@ watch(activeLyricIndex, () => {
 watch(
   () => state.currentLyric,
   () => {
+    resetLyricFollow()
     lyricScrollPos = 0
     lyricScrollTop.value = 0
+    lyricPad.value = 0
     void nextTick(() => centerActiveLyric())
   },
 )
@@ -312,13 +388,17 @@ watch(
   },
 )
 watch(expanded, (open) => {
+  resetLyricFollow()
   if (open) void nextTick(() => centerActiveLyric())
 })
 watch(lyricMode, () => {
-  void nextTick(() => centerActiveLyric())
+  resumeLyricFollow()
 })
 watch(showTranslation, () => {
   void nextTick(() => centerActiveLyric())
+})
+watch([() => state.audioError, moreActionsVisible], () => {
+  void centerActiveLyric()
 })
 
 // 旋转屏幕/窗口尺寸变化后重新测量（横竖屏切换会改变歌词区高度）
@@ -456,8 +536,10 @@ loadSplitRatio()
 onMounted(() => {
   syncLandscape()
   uni.onWindowResize?.(onWindowResize)
+  void centerActiveLyric()
 })
 onUnmounted(() => {
+  resetLyricFollow()
   uni.offWindowResize?.(onWindowResize)
   if (previewTimer) clearTimeout(previewTimer)
   if (resizerTapTimer) clearTimeout(resizerTapTimer)
@@ -733,8 +815,13 @@ function onSeekEnd() {
           class="lyric-view"
           scroll-y
           :scroll-top="lyricScrollTop"
-          :scroll-with-animation="true"
+          :scroll-with-animation="false"
+          :show-scrollbar="false"
           @scroll="onLyricScroll"
+          @touchstart="onLyricTouchStart"
+          @touchend="onLyricTouchEnd"
+          @touchcancel="onLyricTouchEnd"
+          @wheel="onLyricWheel"
         >
           <!-- 顶部留白：保证第一行也能滚到中间 -->
           <view class="lyric-spacer" :style="{ height: `${lyricPad}px` }"></view>
@@ -916,7 +1003,8 @@ function onSeekEnd() {
 .player-like.liked, .control-secondary.liked { color: var(--sm-danger); }
 
 /* 歌词 */
-.lyric-view { flex: 1 1 auto; min-height: 0; margin-top: 20rpx; padding: 6rpx 6rpx; overflow: hidden; }
+.lyric-view { flex: 1 1 auto; min-height: 0; margin-top: 20rpx; padding: 0 6rpx; overflow: hidden; overflow-anchor: none; }
+.lyric-view :deep(.uni-scroll-view) { scroll-behavior: smooth; }
 .player-stage.immersive .lyric-view { margin-top: 0; }
 .lyric-spacer { width: 100%; }
 /* --lyric-sweep：当前行扫光位置，由组件按行内播放进度内联覆盖，其余行保持 0% */
@@ -1073,7 +1161,7 @@ function onSeekEnd() {
   /* —— 右栏：歌词面板常驻（A 诗页：静默毛玻璃 + 上下渐隐遮罩） —— */
   .lyric-view, .lyric-empty { grid-area: lyric; }
   .lyric-view {
-    margin-top: 0; padding: 16px 18px;
+    margin-top: 0; padding: 0 18px;
     border: 1px solid var(--sm-border);
     border-radius: 20px;
     background: var(--sm-surface-2);
@@ -1146,7 +1234,9 @@ function onSeekEnd() {
       'ctrl'
       'extra';
   }
-  .player-overlay.immersive .lyric-view { padding: 6px 0 0; border: 0; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .player-overlay.immersive .lyric-view { padding: 0; border: 0; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .player-overlay.immersive .player-art-block,
+  .player-overlay.immersive .player-info { display: none; }
   .player-overlay.immersive .lyric-line { text-align: center; }
   .player-overlay.immersive .lyric-line.active::before { display: none; } /* 居中态不需要左光条 */
   .player-overlay.immersive .player-controls { max-width: 560px; }
@@ -1253,14 +1343,35 @@ button:focus-visible, [role='slider']:focus-visible { outline: 2px solid var(--s
 .now-progress { top: auto; bottom: 0; left: 10px; right: 10px; height: 2px; }
 .player-overlay { --sm-bg: #262e2b; --sm-bg-soft: #303a35; --sm-text: #f0efe7; --sm-text-2: #b2bcb1; --sm-text-3: #a0ad9f; --sm-accent: #e5b7a2; --sm-accent-ink: #262e2b; --sm-surface: #354039; --sm-surface-3: #465148; --sm-border: #536056; --sm-danger: #ef977f; --sm-art-shadow: #0005; background: #262e2b; color: var(--sm-text); overflow-y: auto; animation: rise-in 260ms cubic-bezier(.2,.85,.25,1.05); }
 .player-disc { border-radius: 8px; animation: none; box-shadow: 0 20px 48px #0004; }
-.player-art-wrap { width: min(72vw, 300px); }
-.player-art-block { margin-top: 24px; }
 .player-song-title { white-space: normal; overflow-wrap: anywhere; font-size: 24px; }
 .control-play { background: #eeeede; color: #27322a; width: 64px; height: 64px; }
 .player-controls { gap: 12px; }
 .art-hint { font-size: 10px; opacity: .7; }
 @media(min-width:800px) { .now-playing { left: max(24px, calc((100vw - 892px) / 2)); right: max(24px, calc((100vw - 892px) / 2)); } }
-@media(orientation:portrait) { .player-overlay { padding: calc(env(safe-area-inset-top) + 24px) 24px calc(env(safe-area-inset-bottom) + 24px); } .player-stage { overflow: visible; flex: 1 0 auto; } .lyric-view { flex: none; height: 88px; margin-top: 16px; } .player-stage.immersive .lyric-view { height: 48vh; } .player-info, .seek-area, .player-controls { width: min(100%, 380px); margin-left: auto; margin-right: auto; box-sizing: border-box; } }
-@media(max-height:740px) and (orientation:portrait) { .player-art-wrap { width: min(56vw, 220px); } .player-art-block { margin-top: 16px; } }
-@media(prefers-reduced-motion:reduce) { .player-overlay, .player-disc, .mini-eq view { animation: none; transition: none; } }
+/* 手机竖屏：封面按屏高收放，歌词占满控制区上方的剩余空间。宽屏双栏沿用上面的网格。 */
+@media (orientation: portrait) and (max-width: 559px),
+       (orientation: portrait) and (max-aspect-ratio: 0.665) {
+  .player-overlay { box-sizing: border-box; padding: calc(env(safe-area-inset-top) + 20px) 24px calc(env(safe-area-inset-bottom) + 20px); overflow: hidden; }
+  .player-stage { flex: 1 1 0; min-height: 0; overflow: hidden; }
+  .player-art-block { margin-top: 16px; }
+  .player-art-wrap { width: min(60vw, 24vh, 240px); }
+  .player-info { margin-top: 16rpx; }
+  .lyric-view, .player-stage.immersive .lyric-view { box-sizing: border-box; flex: 1 1 0; height: 0; min-height: 0; width: 100%; margin-top: 12px; padding: 0 6px; }
+  .player-stage.immersive .lyric-view { margin-top: 8px; }
+  .lyric-line { padding: 6px 0; font-size: 13px; line-height: 1.65; }
+  .lyric-line.active { font-size: 15px; transform: none; }
+  .player-stage.immersive .lyric-line { padding: 10px 0; font-size: 16px; }
+  .player-stage.immersive .lyric-line.active { font-size: 22px; transform: none; }
+  .lyric-original, .lyric-translation { overflow-wrap: anywhere; }
+  .player-info, .seek-area, .player-controls { width: min(100%, 380px); margin-left: auto; margin-right: auto; box-sizing: border-box; }
+}
+@media (max-height: 740px) and (orientation: portrait) {
+  .player-art-wrap { width: min(54vw, 25vh, 200px); }
+  .player-art-block { margin-top: 10px; }
+  .art-hint { display: none; }
+  .player-controls { margin-top: 14rpx; }
+  .control-play { width: 56px; height: 56px; }
+  .player-extra { margin-top: 14rpx; }
+}
+@media(prefers-reduced-motion:reduce) { .player-overlay, .player-disc, .mini-eq view { animation: none; transition: none; } .lyric-view :deep(.uni-scroll-view) { scroll-behavior: auto; } }
 </style>

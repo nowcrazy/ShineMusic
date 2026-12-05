@@ -217,6 +217,11 @@ export async function loadCurrentUser() {
   return me
 }
 
+/** 上传/删除成功后立即同步头像版本，所有头像入口随共享状态更新。 */
+export function setCurrentUserAvatar(avatarUrl: string | null): void {
+  if (state.user) state.user.avatarUrl = avatarUrl
+}
+
 /**
  * 登出：通知服务端注销 refresh token，并不论接口成败都清空本地会话。
  * - 请求：POST /api/v1/auth/logout（匿名传令牌，保证过期令牌也能完成本地清理）

@@ -54,6 +54,7 @@ import {
   removeFromLibrary,
 } from '@/services/user-library'
 import { currentUser, isAuthenticated } from '@/services/session'
+import { currentAvatarSource } from '@/services/avatar'
 import { useCapabilities } from '@/services/capabilities'
 import { refreshUnreadCount, unreadCount } from '@/services/notifications'
 import { formatTime } from '@/utils/format'
@@ -688,7 +689,7 @@ function coverOf(collection: ApiCollectionSummary) {
             <Bell :size="19" />
             <text v-if="unreadCount > 0" class="bell-badge">{{ unreadLabel }}</text>
           </button>
-          <button class="avatar" :aria-label="$t('homePage.settings')" @tap="onAvatarTap">{{ avatarLetter }}</button>
+          <button class="avatar" :aria-label="$t('homePage.settings')" @tap="onAvatarTap"><image v-if="currentAvatarSource" class="avatar-img" :src="currentAvatarSource" mode="aspectFill" /><text v-else>{{ avatarLetter }}</text></button>
         </view>
       </view>
 
@@ -871,7 +872,7 @@ function coverOf(collection: ApiCollectionSummary) {
         <view class="library-wrap">
           <template v-if="isAuthenticated">
 
-            <button class="profile-card" @tap="goPage('/pages/profile/index')"><text class="profile-avatar">{{ avatarLetter }}</text><view class="profile-copy"><text class="profile-name">{{ currentUser?.displayName }}</text><text class="profile-email">{{ $t('homePage.profileCaption') }}</text></view><ChevronRight :size="20" /></button>
+            <button class="profile-card" @tap="goPage('/pages/profile/index')"><view class="profile-avatar"><image v-if="currentAvatarSource" class="avatar-img" :src="currentAvatarSource" mode="aspectFill" /><text v-else>{{ avatarLetter }}</text></view><view class="profile-copy"><text class="profile-name">{{ currentUser?.displayName }}</text><text class="profile-email">{{ $t('homePage.profileCaption') }}</text></view><ChevronRight :size="20" /></button>
             <button class="favorites-banner" @tap="goPage('/pages/library/favorites')"><view class="favorite-icon"><Heart :size="26" fill="currentColor" /></view><view class="favorites-copy"><text class="favorites-name">{{ $t('homePage.favoriteMusic') }}</text><text class="favorites-meta">{{ favoritesLoading ? $t('homePage.loading') : favoritesError ? $t('app.error') : $t('homePage.trackCount', { count: favoritesTotal }) }}</text></view><ChevronRight :size="18" /></button>
             <button v-if="favoritesError" class="state-retry" @tap="refreshFavorites">{{ $t('app.retry') }}</button>
             <view class="quick-circles">
@@ -989,6 +990,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--sm-accent);
 .topbar-actions { display: flex; align-items: center; gap: 12px; }
 .avatar, .bell-wrap { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; }
 .avatar { background: var(--sm-avatar-bg); color: var(--sm-cover-ink); font-size: 13px; font-weight: 700; }
+.avatar-img { width: 100%; height: 100%; border-radius: 50%; }
 .bell-badge { position: absolute; top: -4px; right: -4px; padding: 0 4px; border-radius: 12px; font-size: 10px; background: var(--sm-danger); color: var(--sm-accent-ink); }
 .page-heading { display: flex; flex-direction: column; align-items: flex-start; padding: 28px 24px 24px; gap: 8px; }
 .eyebrow { color: var(--sm-accent); font-size: 11px; letter-spacing: 2px; font-weight: 700; }

@@ -1,0 +1,264 @@
+import { expect, test, type Page, type Route } from '@playwright/test'
+
+const track = {
+  id: 'track-qa-1',
+  title: '测试曲目',
+  artists: [{ id: 'artist-qa-1', name: '测试歌手' }],
+  album: { id: 'album-qa-1', title: '测试专辑' },
+  genres: ['华语'],
+  durationMs: 180_000,
+  artworkUrl: null,
+  audio: { container: 'wav', codec: 'pcm_s16le', bitrateKbps: 128 },
+}
+
+const qaUser = {
+  id: 'user-qa-1',
+  email: 'qa@example.test',
+  displayName: 'QA 测试用户',
+  roles: ['user'],
+}
+
+type MockOptions = {
+  failFirstTrackList?: boolean
+}
+
+type ApiCall = { method: string; path: string; body?: unknown }
+
+function pageResult<T>(items: T[]) {
+  return { items, page: 1, pageSize: 100, total: items.length }
+}
+
+function silentWav(seconds = 8): Buffer {
+  const sampleRate = 8_000
+  const pcmLength = sampleRate * seconds * 2
+  const wav = Buffer.alloc(44 + pcmLength)
+  wav.write('RIFF', 0)
+  wav.writeUInt32LE(36 + pcmLength, 4)
+  wav.write('WAVE', 8)
+  wav.write('fmt ', 12)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20) // PCM
+  wav.writeUInt16LE(1, 22) // mono
+  wav.writeUInt32LE(sampleRate, 24)
+  wav.writeUInt32LE(sampleRate * 2, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(pcmLength, 40)
+  return wav
+}
+
+async function fulfillJson(route: Route, body: unknown, status = 200) {
+  await route.fulfill({
+    status,
+    contentType: 'application/json; charset=utf-8',
+    body: JSON.stringify(body),
+  })
+}
+
+async function mockApi(page: Page, options: MockOptions = {}) {
+  const calls: ApiCall[] = []
+  const favorites = new Map<string, typeof track>()
+  const playlists: Array<{ id: string; name: string; trackCount: number }> = []
+  let failedTrackList = false
+
+  await page.route('https://ipv4.icanhazip.com/**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/plain', body: '8.8.8.8' })
+  })
+
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request()
+    const url = new URL(request.url())
+    const method = request.method()
+    const path = url.pathname
+    const body = request.postDataJSON?.() ?? undefined
+    calls.push({ method, path, body })
+
+    if (method === 'GET' && path.endsWith('/system/capabilities')) {
+      return fulfillJson(route, {
+        anonymousPlayback: true,
+        userCollections: true,
+        songRequests: true,
+        adminLibraryImport: false,
+        manualReview: true,
+        editorialCollections: false,
+        listeningEvents: false,
+        personalizedRecommendations: false,
+        serverTranscoding: true,
+        userUploads: false,
+        allowedFormats: [],
+        maxUploadSizeBytes: null,
+        minimumPasswordStrength: 2,
+      })
+    }
+
+    if (method === 'GET' && path.endsWith('/music/home')) {
+      return fulfillJson(route, {
+        featured: track,
+        collections: [],
+        recentlyAdded: pageResult([track]),
+      })
+    }
+
+    if (method === 'GET' && path.endsWith('/recommendations/daily')) {
+      return fulfillJson(route, { date: '2026-01-01', personalized: false, tracks: [track] })
+    }
+
+    if (method === 'GET' && path.endsWith('/genres')) {
+      return fulfillJson(route, pageResult(['华语']))
+    }
+
+    if (method === 'GET' && path.endsWith('/tracks')) {
+      if (options.failFirstTrackList && !failedTrackList) {
+        failedTrackList = true
+        return fulfillJson(route, { error: { code: 'temporary_failure', message: 'temporary failure' } }, 503)
+      }
+      return fulfillJson(route, pageResult([track]))
+    }
+
+    if (method === 'GET' && path.endsWith('/stream')) {
+      return route.fulfill({ status: 200, contentType: 'audio/wav', body: silentWav() })
+    }
+
+    if (method === 'POST' && path.endsWith('/auth/login')) {
+      const login = body as { email?: string; password?: string } | undefined
+      if (login?.email !== qaUser.email || login.password !== 'qa-password') {
+        return fulfillJson(route, { error: { code: 'invalid_credentials', message: 'invalid credentials' } }, 401)
+      }
+      return fulfillJson(route, {
+        accessToken: 'qa-access-token',
+        refreshToken: 'qa-refresh-token',
+        tokenType: 'Bearer',
+        expiresIn: 3600,
+      })
+    }
+
+    if (method === 'GET' && path.endsWith('/me')) return fulfillJson(route, qaUser)
+
+    if (method === 'POST' && path.endsWith('/auth/refresh')) {
+      return fulfillJson(route, {
+        accessToken: 'qa-refreshed-access-token',
+        refreshToken: 'qa-refreshed-token',
+        tokenType: 'Bearer',
+        expiresIn: 3600,
+      })
+    }
+
+    if (method === 'GET' && path.endsWith('/me/favorites')) {
+      return fulfillJson(route, pageResult([...favorites.values()]))
+    }
+
+    if (method === 'PUT' && /\/me\/favorites\/[^/]+$/.test(path)) {
+      favorites.set(track.id, track)
+      return fulfillJson(route, {})
+    }
+
+    if (method === 'DELETE' && /\/me\/favorites\/[^/]+$/.test(path)) {
+      favorites.delete(track.id)
+      return fulfillJson(route, {})
+    }
+
+    if (method === 'GET' && path.endsWith('/me/playlists')) {
+      return fulfillJson(route, pageResult(playlists))
+    }
+
+    if (method === 'POST' && path.endsWith('/me/playlists')) {
+      const playlist = {
+        id: 'playlist-qa-1',
+        name: String((body as { name?: unknown } | undefined)?.name ?? ''),
+        trackCount: 0,
+      }
+      playlists.push(playlist)
+      return fulfillJson(route, playlist)
+    }
+
+    if (method === 'GET' && path.endsWith('/me/feedback')) return fulfillJson(route, [])
+    if (method === 'GET' && path.endsWith('/me/theme')) {
+      return fulfillJson(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null })
+    }
+    if (method === 'GET' && path.endsWith('/me/notifications/unread-count')) return fulfillJson(route, { count: 0 })
+    if (method === 'GET' && /\/tracks\/[^/]+$/.test(path)) return fulfillJson(route, track)
+    if (method === 'GET' && path.includes('/lyrics')) return fulfillJson(route, { items: [] })
+
+    // Keep unrelated optional page requests deterministic; the tests assert the
+    // target user-visible behavior and the focused calls above.
+    return fulfillJson(route, pageResult([]))
+  })
+
+  return { calls }
+}
+
+async function openHome(page: Page) {
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: '曲库' })).toBeVisible()
+}
+
+test.describe('App H5 functional smoke', () => {
+  test('anonymous users can browse public tracks and start playback', async ({ page }) => {
+    await mockApi(page)
+    await openHome(page)
+
+    await page.getByRole('button', { name: '曲库' }).click()
+    const playTrackButton = page.getByRole('button', { name: '播放 测试曲目' })
+    await expect(playTrackButton).toBeVisible()
+    await playTrackButton.click()
+
+    await expect(page.locator('.now-title')).toHaveText('测试曲目')
+    await expect(page.getByRole('button', { name: '暂停' })).toBeVisible()
+  })
+
+  test('login validates credentials, restores the session, and enables favorites and playlists', async ({ page }) => {
+    const { calls } = await mockApi(page)
+    await openHome(page)
+
+    await page.getByRole('button', { name: '我的' }).click()
+    await page.getByRole('button', { name: '登录 / 邀请注册' }).click()
+    await expect(page.getByText('登录 Shine Music')).toBeVisible()
+
+    const loginButton = page.getByRole('button', { name: '登录', exact: true })
+    await loginButton.click()
+    await expect(page.locator('.error-text')).toBeVisible()
+    expect(calls.filter((call) => call.method === 'POST' && call.path.endsWith('/auth/login'))).toHaveLength(0)
+
+    const fields = page.locator('.field-input')
+    await fields.nth(0).fill('qa@example.test')
+    await fields.nth(1).fill('wrong-password')
+    await loginButton.click()
+    await expect(page.locator('.error-text')).toBeVisible()
+
+    await fields.nth(1).fill('qa-password')
+    await loginButton.click()
+    await expect(page.getByText('QA 测试用户')).toBeVisible()
+
+    await page.getByRole('button', { name: '曲库' }).click()
+    await expect(page.getByRole('button', { name: '播放 测试曲目' })).toBeVisible()
+    const favoriteButton = page.locator('.tr-row .tr-like')
+    await favoriteButton.click()
+    await expect(favoriteButton).toHaveAttribute('aria-pressed', 'true')
+    expect(calls.some((call) => call.method === 'PUT' && call.path.endsWith('/me/favorites/track-qa-1'))).toBe(true)
+
+    await page.getByRole('button', { name: '我的' }).click()
+    await expect(page.locator('.playlist-heading-actions')).toBeVisible()
+    await page.locator('.playlist-heading-actions').getByRole('button', { name: '新建' }).click()
+    await page.locator('.sheet-input').fill('自动化歌单')
+    await page.locator('.sheet-btn.primary').click()
+    await expect(page.getByText('自动化歌单')).toBeVisible()
+    expect(calls.some((call) => call.method === 'POST' && call.path.endsWith('/me/playlists'))).toBe(true)
+
+    await page.reload()
+    await page.getByRole('button', { name: '我的' }).click()
+    await expect(page.getByText('QA 测试用户')).toBeVisible()
+  })
+
+  test('public library shows a retry state after a request failure', async ({ page }) => {
+    await mockApi(page, { failFirstTrackList: true })
+    await openHome(page)
+
+    await page.getByRole('button', { name: '曲库' }).click()
+    const retryButton = page.locator('.state-retry').filter({ hasText: '加载失败，请稍后再试' })
+    await expect(retryButton).toBeVisible()
+    await retryButton.click()
+
+    await expect(page.getByRole('button', { name: '播放 测试曲目' })).toBeVisible()
+  })
+})

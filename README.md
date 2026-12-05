@@ -1,6 +1,10 @@
 # Shine Music
 
-自建曲库音乐应用：**播放只走自有曲库的音频流**，不做第三方流媒体在线播放；导入与搜源环节会访问外部音乐平台抓取音频与歌单元数据（11 个音源 provider、6 个歌单解析器）。单服务器部署，Android 首发（uni-app，为 HarmonyOS NEXT 保留打包位）。产品原则：**匿名可听、登录才互动、邀请制注册**。
+> 文档核对日期：2026-12-05。说明以当前工作区源码、配置和 CI 为依据；核对日期不代表所有功能已完成线上或真机验收。
+
+自建曲库音乐应用：**播放只走自有曲库的音频流**，不做第三方流媒体在线播放；导入与搜源环节会访问外部音乐平台抓取音频与歌单元数据。单服务器部署，Android 首发（uni-app，为 HarmonyOS NEXT 保留打包位）。产品原则：**匿名可听、登录才互动、邀请制注册**。
+
+本 README 提供系统总览与本地运行入口。分项目说明见 [后端与 Worker](ShineMusicApi/README.md)、[App](ShineMusicApp/README.md)、[Web 管理后台](ShineMusicWeb/README.md)。
 
 ## 仓库结构
 
@@ -10,10 +14,11 @@
 - `ShineMusicApi/ShineMusic.Worker/`：可选的独立 Media Worker 宿主，只跑音源下载 / 导入转码及其重试扫描；与 Web 进程用 `Worker:Mode` 分组，避免重复消费队列
 - `ShineMusicApp/`：uni-app + Vue 3 的 **App 前端**，只发 APK（`yarn build:app`）；`yarn dev:h5` 提供同源码的浏览器开发调试形态，**没有 H5 发版构建**
 - `ShineMusicWeb/`：Vue 3 + Vite + Element Plus 的 **Web 管理后台**，独立工程与登录页；生产产物由后端同域托管，不单独部署站点
+  Web 曲库管理支持单曲播放和播放本页，全局播放栏支持切歌、进度拖动与播放模式切换，切换后台页面持续播放。歌词入口可查看纯文本及同步高亮的 LRC 歌词，并切换语言/译文版本；曲库列表与播放栏均可下载已确认的音频原件到本机。退出登录或切换账号会停止并清空播放。鉴权播放通过会话请求加载临时 AAC 音频，完整加载后起播；首次加载可能需要等待转码和传输。
 - `ShineMusicApi/tools/generate-ts-contracts.py`：契约单一来源，一次生成同时写入 App/Web 两份 `src/types/api.generated.ts`；`--check` 用于防漂移
 - `ShineMusicApi/tools/yt-dlp.exe`：YouTube Music / B 站下载桥接，路径见 `appsettings.json` 的 `SourceDownload:YtDlp`；可选本地 Cookie 不入库，空模板为 `ShineMusicApi/tools/youtube-cookies.example.txt`
 - `config/hosts.json`：前后端共用的唯一地址配置（不入库，模板 `config/hosts.example.json` 已入库）
-- `.github/workflows/ci.yml`：CI 三个独立 job —— api（Release 构建且警告即错误 + 单元、架构与真实数据库集成测试）/ app（契约、类型、会话与通知栏回归、i18n、App 构建）/ web（契约、类型、会话回归、构建）；api job 在 `ShineMusicApi/` 下执行
+- `.github/workflows/ci.yml`：CI 分 api、app、web 三个独立 job；覆盖后端 Release 构建和测试、前端契约与类型、会话与网络采集回归、App 歌词/通知栏/原件保存及 H5 浏览器测试，最后分别构建 App 与 Web。具体步骤以工作流及分项目 README 为准
 
 ## 本地运行
 
@@ -27,7 +32,7 @@ PostgreSQL 的 `POSTGRES_PASSWORD`、Redis 的 `REDIS_PASSWORD` 和 RabbitMQ 的
 
 PostgreSQL 连接字符串会自动处理密码中的分号和引号。Redis 当前使用逗号分隔的连接字符串，`REDIS_PASSWORD` 不支持逗号，加载器会明确提示；普通短密码无需特殊处理。
 
-已有 PostgreSQL 用户需运行 `docker exec -it shinemusic-postgres psql -U shinemusic -d shinemusic`，在 `psql` 中输入 `\password shinemusic`，按提示输入新密码，完成后输入 `\q`，再将同一个值写入根 `.env` 的 `POSTGRES_PASSWORD`。Redis 则将新密码写入 `.env` 的 `REDIS_PASSWORD`，执行 `docker compose --project-directory 'C:\Learn\ShineMusic' up -d --no-deps --force-recreate redis`，让 Redis 重建容器后采用新值并继续使用原数据卷。已有 RabbitMQ 用户需先在本机管理台修改密码，再将同一个值写入 `.env`；仅修改 `.env` 不会更改 PostgreSQL 或 RabbitMQ 已有用户的密码。
+已有 PostgreSQL 用户需运行 `docker exec -it shinemusic-postgres psql -U shinemusic -d shinemusic`，在 `psql` 中输入 `\password shinemusic`，按提示输入新密码，完成后输入 `\q`，再将同一个值写入根 `.env` 的 `POSTGRES_PASSWORD`。Redis 则将新密码写入 `.env` 的 `REDIS_PASSWORD`，在仓库根目录执行 `docker compose up -d --no-deps --force-recreate redis`，让 Redis 重建容器后采用新值并继续使用原数据卷。已有 RabbitMQ 用户需先在本机管理台修改密码，再将同一个值写入 `.env`；仅修改 `.env` 不会更改 PostgreSQL 或 RabbitMQ 已有用户的密码。
 
 Compose 自动读取仓库根目录 `.env`。启动前可用 `docker compose config --quiet` 验证配置；不要用普通的 `docker compose config`，它会显示解析后的值。API 和 Worker 在 `Development` 环境且能定位本仓库时，也会从根 `.env` 读取本地基础设施默认配置；`appsettings.Development.json`、User Secrets、环境变量和命令行的显式配置仍优先。API 的开发启动配置已指定 `Development`；其他环境不会自动读取此文件，可显式配置连接信息，或在各自 PowerShell 窗口先 dot-source `scripts/Load-LocalInfrastructureEnv.ps1`。该脚本将四项 .NET 连接配置注入当前进程及子进程，换终端后需重新加载。不要把口令放入命令参数、命令历史、日志或提交的配置文件。
 
@@ -39,36 +44,54 @@ Compose 自动读取仓库根目录 `.env`。启动前可用 `docker compose con
 . .\scripts\Load-LocalInfrastructureEnv.ps1
 ```
 
-```sh
-# 1. 配置地址（新机器首次；PowerShell 用 Copy-Item，bash 用 cp）
-cp config/hosts.example.json config/hosts.json
-# 把 server.origin 改成你的服务器地址；纯本地跑可填 http://127.0.0.1:5180
+下面按 PowerShell 编写，从仓库根目录执行；已存在的 `.env` 和 `config/hosts.json` 应保留，不覆盖为示例。
 
-# 2. 先在 PowerShell 中按上一节生成 .env，然后启动仅限本机访问的基础设施
+```powershell
+# 1. 首次配置地址，再编辑 server.origin；纯本机开发可填 http://127.0.0.1:5180
+if (-not (Test-Path -LiteralPath 'config/hosts.json')) {
+    Copy-Item -LiteralPath 'config/hosts.example.json' -Destination 'config/hosts.json'
+}
+
+# 2. 按上一节生成 .env，然后启动仅限本机访问的基础设施
 docker compose config --quiet
 docker compose up -d
 
-# 3. 启动本机 API；默认开发启动配置自动读取根 .env
+# 3. 首次初始化数据库、表和管理员；已有账号时不必重复创建
+.\scripts\Initialize-LocalApplication.ps1
+
+# 4. 启动本机 API；默认开发启动配置自动读取根 .env
 dotnet run --project ShineMusicApi/ShineMusic.Api
-
-# 4. 首次创建管理员：默认开发环境自动读取根 .env；建表后创建账号即退出（不启动 Web 服务）
-dotnet run --project ShineMusicApi/ShineMusic.Api -- --create-database --create-admin
-
-# 5. Web 管理后台（http://localhost:5174）
-cd ShineMusicWeb && yarn install && yarn dev
-
-# 6. App 构建（产物再经 HBuilderX 云打包出安装包）
-cd ../ShineMusicApp && yarn install && yarn build:app
-
-# 可选：浏览器调试 App 同源码（http://localhost:5173）
-cd ShineMusicApp && yarn dev:h5
-
-# 可选：把媒体后台任务拆成独立进程（默认 all 时不需要这一步）
-# 终端 A：Worker__Mode=web   dotnet run --project ShineMusicApi/ShineMusic.Api
-# 终端 B：                  dotnet run --project ShineMusicApi/ShineMusic.Worker
 ```
 
-拆分 Worker 时，在 API 终端执行 `$env:Worker__Mode = 'web'` 后启动 API；在 Worker 的 PowerShell 终端 dot-source `scripts/Load-LocalInfrastructureEnv.ps1` 后再启动 Worker。这样 API 和 Worker 会使用同一组本机 PostgreSQL、Redis 和 RabbitMQ 凭据，同时只由 Worker 运行媒体任务。
+另开终端，从仓库根目录启动 Web：
+
+```powershell
+Set-Location ShineMusicWeb
+yarn install --frozen-lockfile
+yarn dev
+```
+
+如果需要在后台启动 API 和 Web，并把控制台输出保存为本地日志，可从仓库根目录运行：
+
+```powershell
+.\scripts\Start-LocalServices.ps1
+```
+
+默认启动 API 与 Web；日志统一写入 `logs/local/`。可用 `-Service api`、`-Service web` 单独启动，或用 `-Service web-test` 在 `127.0.0.1:5175` 启动独立的 Web 测试实例。
+
+App 使用另一个终端，从仓库根目录执行：
+
+```powershell
+Set-Location ShineMusicApp
+yarn install --frozen-lockfile
+yarn build:app
+# 构建产物再经 HBuilderX 云打包出安装包
+
+# 可选：同一目录内启动浏览器调试形态，默认 http://localhost:5173
+yarn dev:h5
+```
+
+拆分 Worker 时，在 API 终端执行 `$env:Worker__Mode = 'web'` 后启动 API；在 Worker 的 PowerShell 终端 dot-source `scripts/Load-LocalInfrastructureEnv.ps1` 后再启动 Worker。独立 Worker 不使用 API 的开发启动 profile，还须通过它实际读取的配置来源安全提供 `Auth:SigningKey`（环境变量名 `Auth__SigningKey`，至少 32 字节），并与 API 保持一致；只加载根 `.env` 不会提供这个键。具体启动命令与配置前置见 [后端 README](ShineMusicApi/README.md)。两进程使用同一组本机基础设施凭据及媒体存储，只由 Worker 运行媒体任务。
 
 ### 停止本机 API
 
@@ -146,18 +169,20 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 | 服务 | 地址 | 说明 |
 |---|---|---|
 | API | `http://localhost:5180` | `launchSettings.json` 绑定 `0.0.0.0:5180`；`/health` 返回 `{"status":"ok"}`；开发环境另有 `/swagger` |
-| Web 后台 dev | `http://localhost:5174` | Vite 只监听 localhost；`/api`、`/health` 走代理 |
+| Web 后台 dev | `http://localhost:5174` | Vite 默认监听 localhost，实际地址以启动输出为准；`/api`、`/health` 走代理 |
 | App H5 dev | `http://localhost:5173` | `server.host: true` 绑定 `0.0.0.0`，同 Wi-Fi 可访问；`/api`、`/health` 走代理 |
 | 基础设施 | `127.0.0.1:5432` / `:6379` / `:5672` / `:15672` | PostgreSQL / Redis / RabbitMQ AMQP / 管理台，只从本机访问；管理台不开放给局域网 |
 
-> **dev 代理指向 `server.origin`，不是本机 5180**：只要 `hosts.json` 里配了 origin，Web 与 H5 的 `/api`、`/health` 都转发到该地址；origin 留空才回退 `127.0.0.1:5180`。若本机后端与远程不同步，请求会打到远程实例。
-> **Web dev 只监听 localhost（IPv6）**，用 `localhost` 而非 `127.0.0.1` 访问更稳。H5 的原生能力（后台播放、通知栏、SAF 选文件）不可用，一律以 HBuilderX 真机为准。
+> **dev 代理默认指向 `server.origin`**：只要 `hosts.json` 里配了 origin，Web 与 H5 的 `/api`、`/health` 默认转发到该地址；origin 留空才回退本机 API 端口。Web 可由启动进程的 `SM_DEV_API_TARGET` 显式覆盖代理目标，App H5 不读取该变量。若本机后端与远程不同步，请先核对代理目标。
+> **Web dev 默认监听 localhost**，具体 IPv4/IPv6 地址取决于系统解析和启动参数，以终端输出为准。H5 无法验收 Android 原生后台保活、通知栏及 SAF 选文件能力，这些项目以包含目标原生能力的 HBuilderX APK/自定义基座真机结果为准。
 
 ## 提交前必做
 
-本地预检共十一道闸门（契约漂移 / App 类型与会话、通知栏回归 / i18n 残留 / App 构建 / Web 类型与会话回归 / Web 构建 / 后端 Release 构建且警告即错误 / 后端全量测试，含真实 PostgreSQL 集成），与 CI 三个 job 的检查内容对应。
+检查清单以 [.github/workflows/ci.yml](.github/workflows/ci.yml) 为准，不再按固定的“十一道闸门”计数。各命令都应检查退出码，任何检查失败都不能按通过记录。
 
-常用命令（在对应前端目录执行）：`yarn check:contracts` / `yarn gen:contracts`、`yarn typecheck`、`yarn test:session` 和 `yarn test:original-audio`（App / Web）、`yarn test:music-notification`（App）、`yarn check:i18n`、`yarn build:app`（App）/ `yarn build:only`（Web）。
+- **App**：`yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`yarn test:client-public-ip`、`yarn test:client-local-ip`、`yarn test:music-notification`、`yarn test:lyrics`、`yarn test:import-lyrics`、`yarn test:original-audio`、`yarn test:e2e`、`yarn check:i18n`、`yarn build:app`。首次运行浏览器测试先执行 `yarn playwright install chromium`；Linux CI 使用 `--with-deps`。H5 测试覆盖浏览器行为，Android 原生能力仍须真机验证。
+- **Web**：`yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`yarn test:public-ip`、`yarn test:local-ip`、`yarn test:original-audio`、`yarn build:only`。另外可运行 `yarn test:avatar`、`yarn test:player` 验证头像与播放/歌词逻辑；当前工作流尚未调用这两项，不能将其描述为 CI 已覆盖。
+- **后端**：在 `ShineMusicApi/` 运行 `dotnet restore ShineMusic.slnx`、`dotnet build ShineMusic.slnx --configuration Release --no-restore`，并按下述隔离脚本执行全量测试。CI 使用专用 PostgreSQL 服务及已安装的 FFmpeg 执行 Release 测试。
 
 本地后端验证从仓库根目录执行，支持 Windows PowerShell 5.1 和 PowerShell 7：
 
@@ -165,7 +190,7 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1
 ```
 
-需要 Docker 已启动、本机已有 `postgres:16-alpine` 镜像，以及可用的 `ffmpeg` / `ffprobe`。脚本仅构建隔离的 Release 测试项目及其依赖，再运行全量测试；自动分配空闲本机端口、创建并清理独立 PostgreSQL 测试容器，TRX 报告位于 `ShineMusicApi/.artifacts/test-results/`。仅当第⑩道已成功构建当前源码时，第⑪道才可加 `-SkipBuild`；构建失败时应跳过⑪，避免运行旧产物。参数与环境说明见 [后端隔离测试说明](scripts/Test-Backend.README.md)。
+需要 Docker 已启动、本机已有 `postgres:16-alpine` 镜像，以及可用的 `ffmpeg` / `ffprobe`。脚本仅构建隔离的 Release 测试项目及其依赖，再运行全量测试；自动分配空闲本机端口、创建并清理独立 PostgreSQL 测试容器，TRX 报告位于忽略的 `ShineMusicApi/.artifacts/test-results/`。仅在当前源码、配置及输出目录对应的 Release 测试构建已经成功时使用 `-SkipBuild`；不确定时使用默认完整命令，避免运行旧产物。参数与环境说明见 [后端隔离测试说明](scripts/Test-Backend.README.md)。
 
 API 和 Test 可独立、同时运行：API 使用 VS 的 F5/Ctrl+F5 或原来的 `dotnet run` 启动；测试可直接在 VS 测试资源管理器运行，或执行 `dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj`（也支持 `dotnet test ShineMusicApi/ShineMusic.slnx`）。测试构建使用独立输出目录，不覆盖运行中 API 的 DLL；测试 HTTP 宿主使用内存 TestServer，不占用 API 的 5180 端口。
 
@@ -173,7 +198,7 @@ API 和 Test 可独立、同时运行：API 使用 VS 的 F5/Ctrl+F5 或原来�
 
 ## 地址配置
 
-**所有地址只在 `config/hosts.json` 的 `server.origin` 一处维护**：换成自己的服务器时，把这个值改成域名或 `http://服务器IP:端口`，App（dev 与 APK 内置地址一致）、H5 dev 代理、Web 后台 dev 代理与生产直连、后端 CORS 白名单、邀请邮件链接、Swagger 服务器地址全部自动跟随。配置里**不含任何会随 DHCP / 网卡变化的本机局域网 IP**。
+**主要业务 API 地址在 `config/hosts.json` 的 `server.origin` 维护**：换成自己的服务器时，把这个值改成域名或 `http://服务器IP:端口`，App 默认内置地址、H5 dev 代理、Web 后台 dev 代理与生产 API 基址、后端 CORS 白名单、邀请邮件链接、Swagger 服务器地址由此派生。前端显式环境配置和运行时地址覆盖的优先级见各项目 README；日志直连检测还需单独配置探测地址。配置里不需要填写随 DHCP / 网卡变化的客户端局域网 IP。修改构建时地址后，需要重启开发服务或重新构建发布对应前端。
 
 | 字段 | 作用 |
 |---|---|
@@ -205,11 +230,29 @@ Web 管理后台曲库列表可“下载原件”；App 的本人私有曲目列
 
 HTTP 下载通过不可变前缀快照支持跨 Worker 恢复，强 ETag、资源上下文或前缀校验不满足时从头下载；多 Worker 需要共享数据库和隔离存储。检查点快照总量默认上限 1 GiB、单文件 256 MiB、最长保留 24 小时，不包含硬退出遗留的其他隔离文件。
 
+## 导入评分、发布与恢复
+
+当前导入信息评分采用 V2 八维规则：标题 20、艺人 20、专辑 10、时长 15、地区 5、发行年份 10、封面 10、歌词 10，合计 100。权重来自 `SourceDownload:ScoreWeights`，启动时要求各项非负且总和为 100；匹配证据、资料来源与人工核验共同影响得分，存在文本或文件不等于内容已核实。分数表示信息评分，不是音质分或正确率。
+
+仓库 `appsettings.json` 当前为音源抓歌配置 `SourceDownload:AutoPublishThreshold=90`，为管理员本地导入配置 `LibraryImport:AutoPublishThreshold=75`，两类自动发布开关均开启。`LibraryImportOptions` 类在没有该配置时的回退值为 70，不能把回退值当作仓库当前运行配置。实际部署以环境覆盖后的有效值为准。
+
+达到阈值后仍需通过独立的发布条件：信息来源和目标身份核验、阻断冲突检查、必要资料、转码及音频交付检查、有效执行租约等。人工发布与自动发布共用发布服务；`forceFulfill` 只影响点歌联动，不能跳过发布前置条件。公开曲库的“核心资料缺失”筛选检查标题、艺人、专辑、有效年份和曲目或专辑封面，曲序、碟序及流派属于可选资料。
+
+评分变更支持先预览、再显式应用：管理员接口为 `POST /api/v1/admin/import-items/rescore`，字段核验为 `POST /api/v1/admin/import-items/{itemId}/verify-score`；命令行入口见 [后端 README](ShineMusicApi/README.md)。重评分更新评分与证据，不直接修改公开曲目或触发发布；已发布条目的原发布评分留存供追溯，变更中的并发条目会跳过或返回冲突。
+
+自动发布的临时存储、数据库或处理器故障有独立的持久化重试记录。同一份输入最多记录 3 次失败，前两次按 5 分钟、10 分钟安排重试；业务条件不满足时转人工审核，耗尽后停止自动重试。相关元数据修改会使旧失败决定失效，发布重试不会混用音频处理重试计数。下载诊断按解析、候选筛选、下载和音频校验阶段记录固定错误码与计数；没有候选时不凭空认定版权或权限原因。
+
 ## 日志输出
 
-管理后台的登录与操作日志优先显示公网 IPv4。Web / App 写请求会直接访问 IPv4-only 检测服务 `https://ipv4.icanhazip.com`，结果以 `X-Client-Public-IPv4` 上报，独立保存到审计的 `public_ipv4` 列；若服务端已看到公网 IPv4，则优先采用该请求来源。客户端检测值只供展示，不用于身份校验或限流；原始请求来源 `client_ip` 始终保留，页面悬停可查看。检测最多等待 1.5 秒，成功缓存 60 秒、失败缓存 5 秒，失败不阻止登录；网络或代理分流可能使检测出口与本站请求来源不同。旧记录没有探测值时继续显示原来源地址，不根据当前网络回填历史记录。更新后需重启 API 自动补齐两张审计表的可空列，并刷新 Web；原生 App 需重新构建安装。
+管理后台登录与操作日志将“访问 IP”“直连检测 IP”“局域网 IP”分列展示，并保存、展示两类采集的状态、实际采集时间及可确定的失败原因。“访问 IP”固定使用后端经可信代理处理的请求来源 `client_ip`，可能是代理出口。原有 `public_ipv4` 保留兼容，不再覆盖访问来源，也不会被转存为直连检测地址。客户端辅助信息不用于身份校验或限流。
 
-局域网 IPv4 另存为可空的 `local_ipv4`，日志页以“局域网 IP”单独展示和搜索。Web / H5 尝试收集 WebRTC 的本机 host 候选，最多等待 500 毫秒；仅接受 `192.168/16`、`10/8`、`172.16/12` 的规范 IPv4，不使用 STUN/TURN、媒体权限、网段扫描或 mDNS 解析。浏览器若隐藏地址或仅提供 `.local` 名称，保持空值；多网卡时取浏览器首先提供的合法地址，不能保证是物理 Wi-Fi 网卡。原生 Android 使用 NativeJS 读取启用且非虚拟的 Wi-Fi/以太网接口地址，iOS 或接口不可用时保持空值。可获取的客户端地址通过 `X-Client-Local-IPv4` 上报；后端已看到 RFC1918 来源时优先取来源地址。局域网和公网检测并行，不改变认证及限流依据；旧日志不回填猜测值。重启新版 API 会自动给两张审计表补齐可空列。
+直连检测默认未配置，不向第三方服务猜测直连出口。Web 与 App 构建时在各自目录的 `.env.local` 配置 `VITE_DIRECT_IP_PROBE_URL=https://<专用域名>/api/client-network/probe`，后端启用 `ClientNetworkProbe__Enabled=true`。专用 HTTPS 域名应将该路径反向代理到当前 API，沿用可信代理设置及允许的前端 CORS 来源；跨实例需共享 Data Protection 密钥及应用标识。代理软件还须为专用域名配置优先匹配的 DIRECT 规则，并在实际代理环境验证；网页请求本身不能强制绕过系统代理或 VPN。检测结果只表示该次探测连接的公网出口，不代表已经验证所有代理规则。
+
+检测服务返回两分钟有效的受保护凭据；客户端不携带业务认证头或 Cookie，最多等待 1.5 秒，并在登录/写请求中上报凭据及状态。业务后端验证凭据后独立保存 `direct_ip`（支持 IPv4/IPv6）和观测时间；无效或过期凭据不保存地址。缓存成功结果 30 秒、失败结果 5 秒，复用缓存保留实际采集时间。探测凭据只证明服务观测结果，不证明设备或账号身份。服务默认关闭、禁缓存并应用限流；未配置、检测失败不会阻止登录。
+
+局域网 IPv4 复用 `local_ipv4`。Web / H5 收集 WebRTC 的本机 host 候选，最多等待 500 毫秒；仅接受 `192.168/16`、`10/8`、`172.16/12` 的规范 IPv4，不使用 STUN/TURN、媒体权限、网段扫描或 mDNS 解析。浏览器隐藏地址或仅提供 `.local` 名称时记录未取得地址及可确定原因，不伪造设备地址。原生 Android 尝试读取启用且非虚拟的 Wi-Fi/以太网接口；iOS 原生未提供该采集能力。多网卡时不能保证首先取得的地址就是登录连接所用网卡。后端只保存客户端提供的合法地址，不再从 RFC1918 请求来源推断设备局域网 IP，并另记来源、状态和时间。
+
+历史日志保持原值，新加元数据为空时显示“历史未记录”，不回填或推断旧记录。更新并重启 API 后会幂等补齐两张审计表的可空列；重新构建发布 Web 后刷新页面，原生 App 需重新构建安装。只有更新后的新登录/操作才会保存新采集状态。
 
 操作日志和 `Debug.Request` 仅记录请求路径及有效的正整数 `page` / `pageSize`，其余查询参数（包括媒体 `access_token`、搜索词等）不写入这两类日志；原始请求仍正常传递给业务和鉴权。SQL 执行日志保留参数化语句及参数名，不记录参数值；原始 SQL 中自行拼接的字面量不在此处解析，数据访问仍应使用参数化查询。方法、用户标识、状态码、耗时及操作日志的 traceId 保留，既有历史日志不会因修改自动清理。
 
@@ -223,16 +266,32 @@ HTTP 下载通过不可变前缀快照支持跨 Worker 恢复，强 ETag、资�
 - API 历史前缀 `/api/v1`；双栈兼容入口 `/admin/v1/<rest>` → `/api/v1/admin/<rest>`、`/app/v1/<rest>` → `/api/v1/<rest>`，仅在路由前重写路径，鉴权、限流、错误体与 DTO 完全共用；`GET /health` 匿名存活探针；`GET /api/v1/system/capabilities` 返回非敏感能力开关快照。Swagger 仅开发环境在 `/swagger` 暴露。
 - 鉴权三级：未标 `[Authorize]` 匿名、`[Authorize]` 需登录、`[Authorize(Roles="admin")]` 仅管理员。`capabilities` 只控制前端入口显隐，**授权始终由 API 执行**。
 - **用户上传与曲库审核**：登录用户的上传可保留为私人曲目；疑似重复或质量冲突进入私人审核，用户可查看、确认或提交公开曲库候选。曲目移出个人曲库会进入可恢复回收站，默认保留 7 天；管理员在 `/api/v1/admin/library-candidates` 审核公开候选。候选试听使用受限的临时兼容音频缓存，不改写原始音频资产。
+- **Web 歌单管理**：后台「内容管理 → 歌单管理」（`/playlists`）集中管理用户歌单和精选歌单。管理员可检索所属用户、查看及维护私人歌单，详情访问和修改均记录审计；普通用户仍只能通过 `/me/playlists` 访问自己的歌单。精选标签支持公开/草稿筛选，包括空歌单；历史 `/collections` 地址自动跳转到精选标签。
 - **媒体消息可靠性**：下载和导入状态更新会在数据库事务中写入 outbox，再由后台派发到 RabbitMQ；死信及派发失败记录可在管理端查看并审计重放，恢复扫描通过租约接管超时任务。管理接口位于 `/api/v1/admin/mq/dead-letters` 及其 `outbox/failed` 子路径。
 
 ### 随仓库发布的文档
 
 | 文件 | 内容 |
 |---|---|
+| [后端 README](ShineMusicApi/README.md) | API / Worker 启动、任务分组、租约恢复、评分及发布策略 |
+| [App README](ShineMusicApp/README.md) | App 构建、H5 调试、配置优先级、浏览器测试和原生能力边界 |
+| [Web README](ShineMusicWeb/README.md) | 管理后台功能、开发代理、同域托管、播放和回归命令 |
 | [Test-Backend.README.md](scripts/Test-Backend.README.md) | 后端隔离测试入口、环境要求、参数与 TRX 报告 |
+| [后端验收测试说明](ShineMusicApi/ShineMusic.Tests/Acceptance/README.md) | 媒体验证、音源降级、故障隔离及测试边界 |
 | [bilingual-lyrics.md](scripts/bilingual-lyrics.md) | 中文译文来源、后台补充、双语播放与升级说明 |
+| [MetadataProbe](tools/MetadataProbe/README.md) | 独立元数据工具及测试、NuGet 还原目录隔离 |
 
-部署、功能与 CI 说明以本 README 和上表中的可跟踪文档为准。
+部署、功能与 CI 公共说明以本 README、分项目 README 及上述可跟踪文档为准。本机 `docs/` 中的连接说明、系统流程图和提交操作手册可辅助维护，整个目录继续由 Git 忽略，新克隆不包含这些本机文档。第三方 `tools/bgutil-pot/` 的 README 属于上游项目文档，不作为 ShineMusic 当前功能说明。
+
+改变启动参数、配置优先级、接口流程、评分/重试策略或测试命令时，应在同一组变更中同步对应 README；本机操作流程变化时再同步 `docs/`。命令以 `package.json`、维护脚本和 CI 为依据，行为以源码及有效配置为依据。测试数量、端点数量和历史实测结果不作为长期不变的系统能力承诺。
+
+### 仓库文件边界
+
+业务源码、正式测试、项目和 CI 配置、两份 `src/types/api.generated.ts`、前端锁文件以及不含真实凭据的示例配置需要提交。更新后端 DTO 后，应重新生成并提交两份契约。
+
+`.codex-cache/`、`.artifacts/`、`bin/`、`obj/`、Python 缓存、测试与 Playwright 报告、根目录 `.tmp-*` 脚本和本机验证页均由 [.gitignore](.gitignore) 隔离。测试报告可作为 CI artifact 保存；本机缓存及编译输出不作为源文件提交。根 `.env`、`config/hosts.json`、下载器 Cookie、运行数据和 APK 也保持本机或独立分发。
+
+修改忽略规则不会自动移除已跟踪文件；清理历史误入库产物需使用仅取消跟踪的方式，保留本机依赖。提交前分别审查暂存区和工作区，按目标文件选择性暂存。取消跟踪不抹除 Git 历史；曾公开的有效口令需要更换。
 
 ## 构建与发布
 

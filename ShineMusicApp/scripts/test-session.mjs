@@ -53,8 +53,17 @@ function harness({ libraryHttp, realVueAndCollections = false } = {}) {
       watch: () => () => {},
     },
     '@/locale': { t: key => key },
-    './client-public-ip': { detectPublicIpv4: async () => null, cachedPublicIpv4: () => null },
-    './client-local-ip': { detectLocalIpv4: async () => null, cachedLocalIpv4: () => null },
+    './client-public-ip': {
+      detectPublicIpv4: async () => null,
+      cachedPublicIpv4: () => null,
+      cachedPublicIpv4Probe: () => ({ address: null, status: 'not_detected', checkedAt: null, reason: null }),
+      invalidatePublicIpv4: () => {},
+    },
+    './client-local-ip': {
+      detectLocalIpv4: async () => null,
+      cachedLocalIpv4: () => null,
+      cachedLocalIpProbe: () => ({ status: 'not_detected', checkedAt: null, reason: null, source: null }),
+    },
     './catalog': { mapTrack: value => value, resetCatalogCaches: reset('catalog') },
     './capabilities': {
       resetCapabilities: reset('capabilities'),

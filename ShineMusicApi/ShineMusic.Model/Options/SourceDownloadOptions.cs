@@ -86,7 +86,7 @@ public sealed class SourceDownloadOptions
     public int AutoPublishThreshold { get; set; } = 90;
 
     /// <summary>
-    /// 自动评分权重：六个元数据/身份维度逐项配置，
+    /// 自动评分权重：八个元数据/身份维度逐项配置，
     /// 合计必须为 100，由 <c>ValidateOnStart</c> 拦截。
     /// 文件质量和目标身份确认由独立发布规则校验，不折入此信息评分。
     /// </summary>
@@ -94,19 +94,20 @@ public sealed class SourceDownloadOptions
 }
 
 /// <summary>
-/// 自动评分的六维权重。每一项都是独立的配置键（<c>SourceDownload:ScoreWeights:Title</c> 等），
+/// 自动评分的八维权重。旧六维配置须显式迁移，避免在旧 100 分上叠加新维度。
+/// 每一项都是独立的配置键（<c>SourceDownload:ScoreWeights:Title</c> 等），
 /// 便于在不改代码的前提下单独调分值；<see cref="Total"/> 必须恒为 100。
 /// </summary>
 public sealed class ScoreWeightsOptions
 {
     /// <summary>歌曲名维度满分；目标歌曲已知时按与目标标题的匹配结果计分。</summary>
-    public int Title { get; set; } = 25;
+    public int Title { get; set; } = 20;
 
     /// <summary>歌手维度满分；目标歌曲已知时按艺人匹配结果计分。</summary>
     public int Artists { get; set; } = 20;
 
     /// <summary>专辑维度满分；目标歌曲已知时按专辑匹配结果计分。</summary>
-    public int Album { get; set; } = 15;
+    public int Album { get; set; } = 10;
 
     /// <summary>时长维度满分；目标歌曲已知时按时长偏差计分。</summary>
     public int Duration { get; set; } = 15;
@@ -114,14 +115,20 @@ public sealed class ScoreWeightsOptions
     /// <summary>地区/市场维度满分（可识别地区分类得满分）。</summary>
     public int Region { get; set; } = 5;
 
-    /// <summary>歌词维度满分；按歌词匹配置信度线性折算，明确伴奏/纯音乐按不适用处理。</summary>
-    public int Lyrics { get; set; } = 20;
+    /// <summary>发行年份维度满分；合法且有可追溯证据才获得满分。</summary>
+    public int ReleaseYear { get; set; } = 10;
 
-    /// <summary>六项合计；启动校验要求恒等于 100。</summary>
-    public int Total => Title + Artists + Album + Duration + Region + Lyrics;
+    /// <summary>封面维度满分；具有可追溯来源或明确核验才获得满分。</summary>
+    public int Artwork { get; set; } = 10;
+
+    /// <summary>歌词维度满分；文本存在与匹配核验区分，旧排序分不解释为正确率。</summary>
+    public int Lyrics { get; set; } = 10;
+
+    /// <summary>八项合计；启动校验要求恒等于 100。</summary>
+    public int Total => Title + Artists + Album + Duration + ReleaseYear + Artwork + Region + Lyrics;
 
     /// <summary>每项都必须非负。</summary>
-    public bool AllNonNegative => Title >= 0 && Lyrics >= 0 && Artists >= 0 && Album >= 0 && Duration >= 0 && Region >= 0;
+    public bool AllNonNegative => Title >= 0 && Lyrics >= 0 && Artists >= 0 && Album >= 0 && Duration >= 0 && Region >= 0 && ReleaseYear >= 0 && Artwork >= 0;
 }
 
 /// <summary>Audius 音源配置。</summary>

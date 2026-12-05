@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
+import AdminStatusTag from '@/components/common/AdminStatusTag.vue'
+import type { TagProps } from 'element-plus'
 /**
  * 点歌需求管理：按状态/排序查看需求，推进状态、填写备注、关联曲目或重新开启。
  */
@@ -29,7 +35,7 @@ const statusText: Record<string, string> = {
   withdrawn: '已撤回',
 }
 
-const statusTone: Record<string, string> = {
+const statusTone: Record<string, TagProps['type']> = {
   open: 'warning',
   planned: 'info',
   in_progress: 'primary',
@@ -167,26 +173,22 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>点歌需求</h2>
-        <p>处理用户提交的求歌需求，推进状态并通知提交人</p>
-      </div>
-      <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
-    </div>
+    <AdminPageHeader title="点歌需求" description="处理用户提交的求歌需求，推进状态并通知提交人">
+      <template #actions>
+        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+      </template>
+    </AdminPageHeader>
 
     <div class="panel">
       <div class="filter-bar">
-        <el-input
+        <AdminSearchInput
           v-model="filter.q"
           placeholder="搜索曲名 / 艺人 / 专辑"
           clearable
           style="width: 260px"
           @keyup.enter="search"
           @clear="search"
-        >
-          <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
+        />
         <el-select v-model="filter.status" style="width: 150px" placeholder="全部状态" @change="search">
           <el-option v-for="option in statusOptions" :key="option.value" :label="option.label" :value="option.value" />
         </el-select>
@@ -221,9 +223,7 @@ onMounted(load)
         <el-table-column label="票数" width="80" prop="voteCount" sortable="custom" />
         <el-table-column label="状态" prop="status" width="100" sortable>
           <template #default="{ row }">
-            <el-tag size="small" :type="(statusTone[row.status] as any) || 'info'">
-              {{ statusText[row.status] || row.status }}
-            </el-tag>
+            <AdminStatusTag :status="row.status" :labels="statusText" :tones="statusTone" size="small" />
           </template>
         </el-table-column>
         <el-table-column label="提交时间" prop="createdAt" width="120" sortable="custom">
@@ -244,17 +244,13 @@ onMounted(load)
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :total="total"
-          :page-sizes="[100, 150, 200, 500, 1000]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="load"
-          @size-change="search"
-        />
-      </div>
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        @current-change="load"
+        @size-change="search"
+      />
     </div>
 
     <el-dialog v-model="dialogOpen" title="更新需求状态" width="520px">
@@ -288,8 +284,7 @@ onMounted(load)
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitUpdate">保存</el-button>
+        <AdminDialogActions :loading="saving" @cancel="dialogOpen = false" @confirm="submitUpdate" />
       </template>
     </el-dialog>
   </div>

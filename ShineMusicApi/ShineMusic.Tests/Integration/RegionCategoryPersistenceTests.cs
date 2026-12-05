@@ -38,7 +38,7 @@ public sealed class RegionCategoryPersistenceTests : IDisposable
         Assert.Equal(200, Status(response));
         var dto = Value<LibraryImportItemDto>(response);
         Assert.Equal("日韩", dto.Metadata.RegionCategory);
-        Assert.Equal(50d, dto.AutoScore);
+        Assert.Equal(25d, dto.AutoScore);
         Assert.Equal(5d, dto.ScoreBreakdown?.Region.Score);
         Assert.Equal("日韩", db.Queryable<LibraryImportItem>().Single(row => row.Id == item.Id).RegionCategory);
 
@@ -48,19 +48,19 @@ public sealed class RegionCategoryPersistenceTests : IDisposable
         Assert.Equal(200, Status(response));
         dto = Value<LibraryImportItemDto>(response);
         Assert.Null(dto.Metadata.RegionCategory);
-        Assert.Equal(45d, dto.AutoScore);
+        Assert.Equal(20d, dto.AutoScore);
         Assert.Equal(0d, dto.ScoreBreakdown?.Region.Score);
         var saved = db.Queryable<LibraryImportItem>().Single(row => row.Id == item.Id);
         Assert.Null(saved.RegionCategory);
-        Assert.Equal(45, saved.AutoScore);
+        Assert.Equal(20, saved.AutoScore);
 
         response = await ImportController().UpdateItem(item.Id,
             new(null, null, null, null, null, null, null, "Manual lyrics", null),
             db, Options.Create(new SongRequestFulfillmentOptions()), default);
         Assert.Equal(200, Status(response));
         dto = Value<LibraryImportItemDto>(response);
-        Assert.Equal(65d, dto.AutoScore);
-        Assert.Equal(20d, dto.ScoreBreakdown?.Lyrics.Score);
+        Assert.Equal(25d, dto.AutoScore);
+        Assert.Equal(5d, dto.ScoreBreakdown?.Lyrics.Score);
     }
 
     [Fact]

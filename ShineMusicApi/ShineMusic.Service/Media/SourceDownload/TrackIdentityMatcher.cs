@@ -162,7 +162,7 @@ public static class TrackIdentityMatcher
             ? Field(IdentityFieldMatchStatus.NotCompared, "expected album is unavailable")
             : string.IsNullOrWhiteSpace(candidate.AlbumTitle)
                 ? Field(IdentityFieldMatchStatus.Missing, "candidate album is unavailable")
-                : MetadataTextMatches(expected.AlbumTitle, candidate.AlbumTitle)
+                : IdentityMetadataText.AreEquivalent(expected.AlbumTitle, candidate.AlbumTitle)
                     ? Field(IdentityFieldMatchStatus.Matched, "album matches")
                     : Field(IdentityFieldMatchStatus.Mismatched,
                         $"expected album '{expected.AlbumTitle}' does not match candidate album '{candidate.AlbumTitle}'");
@@ -218,14 +218,6 @@ public static class TrackIdentityMatcher
         if (left.Length == 0 || right.Length == 0)
             return false;
         return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>专辑名称按 Unicode 宽度、大小写和空白差异归一化后比较。</summary>
-    private static bool MetadataTextMatches(string expected, string candidate)
-    {
-        static string Normalize(string value) => string.Concat(value.Normalize(System.Text.NormalizationForm.FormKC)
-            .Where(character => !char.IsWhiteSpace(character))).ToUpperInvariant();
-        return string.Equals(Normalize(expected), Normalize(candidate), StringComparison.Ordinal);
     }
 
     /// <summary>

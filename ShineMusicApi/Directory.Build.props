@@ -17,7 +17,8 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <!-- 公开 API（Controllers 的入参出参）缺失 XML 注释视为契约缺漏 -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Identity comparisons require Unicode FormKC; invariant mode skips normalization. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <!-- Tests build their own copy of the complete application graph. Never copy over

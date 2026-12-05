@@ -104,25 +104,34 @@ public sealed class UserCollectionController : ControllerBase
         var playlists = await query.OrderByDescending(playlist => playlist.UpdatedAtUtc)
             .ToOffsetPageAsync(pageNumber, size);
 
-        // 曲目计数：按本页歌单 Id 批量查「已发布曲目」关联后内存分组（SqlSugar 无导航 Count 子查询等价物）。
+        // 批量读取本页歌单的已发布曲目，同时计算数量与首曲封面，避免逐歌单查询。
         var playlistIds = playlists.Select(playlist => playlist.Id).ToList();
-        var countMap = playlistIds.Count == 0
-            ? new Dictionary<Guid, int>()
-            : (await db.Queryable<UserPlaylistTrack>()
-                    .Where(link => playlistIds.Contains(link.PlaylistId))
-                    .Where(link => SqlFunc.Subqueryable<Track>()
-                        .Where(track => track.Id == link.TrackId && track.PublishedAt.HasValue).Any())
-                    .ToListAsync(cancellationToken))
-                .GroupBy(link => link.PlaylistId)
-                .ToDictionary(group => group.Key, group => group.Count());
+        var playlistTracks = playlistIds.Count == 0
+            ? []
+            : await db.Queryable<UserPlaylistTrack, Track, Album>((link, track, album) => new JoinQueryInfos(
+                    JoinType.Inner, link.TrackId == track.Id,
+                    JoinType.Left, track.AlbumId == album.Id))
+                .Where((link, track, album) => playlistIds.Contains(link.PlaylistId) && track.PublishedAt.HasValue)
+                .OrderBy((link, track, album) => link.SortOrder)
+                .OrderBy((link, track, album) => link.AddedAtUtc)
+                .OrderBy((link, track, album) => link.TrackId)
+                .Select((link, track, album) => new { link.PlaylistId, ArtworkId = track.ArtworkId ?? album.ArtworkId })
+                .ToListAsync(cancellationToken);
+        var trackMap = playlistTracks.GroupBy(track => track.PlaylistId)
+            .ToDictionary(group => group.Key, group => (Count: group.Count(), ArtworkId: group.First().ArtworkId));
 
-        var items = playlists.Select(playlist => new PlaylistSummaryDto(
+        var items = playlists.Select(playlist =>
+        {
+            var firstTrack = trackMap.GetValueOrDefault(playlist.Id);
+            var artworkId = playlist.ArtworkId ?? firstTrack.ArtworkId;
+            return new PlaylistSummaryDto(
                 playlist.Id,
                 playlist.Name,
                 playlist.Description,
-                countMap.GetValueOrDefault(playlist.Id),
+                firstTrack.Count,
                 AsUtc(playlist.UpdatedAtUtc),
-                playlist.ArtworkId.HasValue ? $"/api/v1/artwork/{playlist.ArtworkId.Value}" : null))
+                artworkId.HasValue ? $"/api/v1/artwork/{artworkId.Value}" : null);
+        })
             .ToList();
         return Results.Ok(new PageResult<PlaylistSummaryDto>(items, pageNumber, size, total));
     }
@@ -180,6 +189,7 @@ public sealed class UserCollectionController : ControllerBase
             .Where(link => link.PlaylistId == playlistId)
             .OrderBy(link => link.SortOrder)
             .OrderBy(link => link.AddedAtUtc)
+            .OrderBy(link => link.TrackId)
             .ToListAsync(cancellationToken);
         var trackIds = links.Select(link => link.TrackId).ToList();
         var tracks = trackIds.Count == 0
@@ -198,13 +208,14 @@ public sealed class UserCollectionController : ControllerBase
             .Where(item => item.PlaylistId == playlistId)
             .OrderBy(item => item.SortOrder)
             .ToListAsync(cancellationToken);
+        var trackDtos = orderedTracks.Select(CatalogController.ToDto).ToArray();
         return Results.Ok(new PlaylistDetailDto(
             playlist.Id,
             playlist.Name,
             playlist.Description,
-            orderedTracks.Select(CatalogController.ToDto).ToArray(),
+            trackDtos,
             AsUtc(playlist.UpdatedAtUtc),
-            playlist.ArtworkId.HasValue ? $"/api/v1/artwork/{playlist.ArtworkId.Value}" : null,
+            playlist.ArtworkId.HasValue ? $"/api/v1/artwork/{playlist.ArtworkId.Value}" : trackDtos.FirstOrDefault()?.ArtworkUrl,
             pendings.Count == 0
                 ? null
                 : pendings.Select(item => new PlaylistPendingTrackDto(

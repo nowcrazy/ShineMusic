@@ -41,7 +41,7 @@ const routes: RouteRecordRaw[] = [
         path: 'library-candidates',
         name: 'library-candidates',
         component: () => import('@/pages/admin/library-candidates.vue'),
-        meta: { title: '公共曲库待选' },
+        meta: { title: '公共收录审核' },
       },
       {
         path: 'requests',
@@ -52,8 +52,13 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'collections',
         name: 'collections',
-        component: () => import('@/pages/admin/collections.vue'),
-        meta: { title: '精选歌单' },
+        redirect: { path: '/playlists', query: { tab: 'editorial' } },
+      },
+      {
+        path: 'playlists',
+        name: 'playlists',
+        component: () => import('@/pages/admin/playlists.vue'),
+        meta: { title: '歌单管理' },
       },
       {
         path: 'recommendation-settings',

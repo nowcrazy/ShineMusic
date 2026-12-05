@@ -110,12 +110,13 @@ public sealed class SourceDownloadService(
         Guid adminUserId,
         CancellationToken cancellationToken)
     {
+        // Retain the optional registry constructor argument for existing callers. Discovery is deferred
+        // until the selected source has actually exhausted its download candidates.
+        _ = searchAggregator;
         var groups = ResolveCandidateGroups(request);
         if (groups.Count == 0)
             throw new ArgumentException("At least one candidate group is required.");
 
-        // 验证所有候选用到的 provider 都存在且已启用（多候选场景下 Provider 字段各自不同）。
-        var providerLookup = providers.ToDictionary(p => p.Provider, StringComparer.OrdinalIgnoreCase);
         var created = new List<ExternalDownloadTask>();
         var skipped = new List<string>();
         var newTasks = new List<ExternalDownloadTask>();
@@ -140,49 +141,13 @@ public sealed class SourceDownloadService(
             var expectedIdentity = request.ExpectedTrack is { } requested
                 ? new TrackIdentity(requested.Title, requested.Artists, requested.DurationMs, requested.AlbumTitle)
                 : new TrackIdentity(selected.Title, selected.Artists, selected.DurationMs, selected.AlbumTitle);
-            bool Available(SourceSearchItemDto item) =>
-                providerLookup.TryGetValue(item.Provider, out var provider) && provider.IsEnabled
-                && providerAccess.IsDownloadConfigured(item.Provider);
+            bool Available(SourceSearchItemDto item) => IsDownloadAvailable(item.Provider);
             // Never replace the selected identity with a higher-quality or newly discovered result.
             if (!Available(selected))
                 throw new SourceUnavailableException("The selected provider does not have download enabled.");
             var candidates = new[] { selected }.Concat(originalGroup.Candidates.Skip(1)).Take(20)
                 .Where((item, index) => Available(item) && (index == 0 || MatchesFallback(expectedIdentity, item)))
                 .DistinctBy(item => (item.Provider.ToLowerInvariant(), item.ProviderTrackId)).ToList();
-            if (originalGroup.Candidates.Count == 1 && searchAggregator is not null
-                && !string.IsNullOrWhiteSpace(expectedIdentity.Title) && expectedIdentity.Artists.Count > 0
-                && expectedIdentity.DurationMs is > 0)
-            {
-                var names = searchAggregator.Providers
-                    .Where(p => p.ConfigEnabled && p.SearchEnabled && p.DownloadEnabled
-                        && p.Declares(ProviderCapability.Search) && providerAccess.IsDownloadConfigured(p.ProviderName)
-                        && providerLookup.TryGetValue(p.ProviderName, out var legacy) && legacy.IsEnabled
-                        && !string.Equals(p.ProviderName, selected.Provider, StringComparison.OrdinalIgnoreCase))
-                    .OrderBy(p => p.Priority).Take(5).Select(p => p.ProviderName).ToArray();
-                if (names.Length > 0)
-                {
-                    using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    budget.CancelAfter(TimeSpan.FromSeconds(10));
-                    try
-                    {
-                        var found = await searchAggregator.SearchAsync(
-                            $"{expectedIdentity.Title} {expectedIdentity.Artists[0]}", names, 10, budget.Token);
-                        candidates.AddRange(found.Outcomes.Where(o => o.ErrorCode is null).SelectMany(o => o.Results)
-                            .Where(item => names.Contains(item.Provider, StringComparer.OrdinalIgnoreCase))
-                            .Select(item => new SourceSearchItemDto(item.Provider, item.ProviderTrackId, item.Title,
-                                item.Artists, item.AlbumTitle, item.DurationMs, item.Genres, item.CoverUrl,
-                                item.SourcePageUrl, item.License, item.Quality, item.IsLosslessAvailable, item.ReleaseYear))
-                            .Where(item => Available(item) && item.DurationMs is > 0 && MatchesFallback(expectedIdentity, item))
-                            .OrderBy(item => SourceQualities.Rank(item.Quality)).Take(19));
-                    }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
-                    catch (Exception exception) when (exception is not OperationCanceledException)
-                    {
-                        // Discovery is optional; never expose provider exceptions, URLs or credentials.
-                    }
-                    cancellationToken.ThrowIfCancellationRequested();
-                }
-            }
             var group = originalGroup with { Candidates = candidates
                 .DistinctBy(item => (item.Provider.ToLowerInvariant(), item.ProviderTrackId)).Take(20).ToList() };
             var primary = selected;
@@ -314,13 +279,21 @@ public sealed class SourceDownloadService(
         return new CreateSourceDownloadTasksResult(created, skipped);
     }
 
+    internal bool IsDownloadAvailable(string providerName) =>
+        providers.Any(provider => provider.IsEnabled
+            && string.Equals(provider.Provider, providerName, StringComparison.OrdinalIgnoreCase))
+        && providerAccess.IsDownloadConfigured(providerName);
+
     internal static bool MatchesFallback(TrackIdentity expected, SourceSearchItemDto candidate)
+        => EvaluateFallback(expected, candidate).Verdict == IdentityVerdict.Matched;
+
+    internal static IdentityDecision EvaluateFallback(TrackIdentity expected, SourceSearchItemDto candidate)
+        => EvaluateFallback(expected, new TrackIdentity(candidate.Title, candidate.Artists, candidate.DurationMs, candidate.AlbumTitle));
+
+    internal static IdentityDecision EvaluateFallback(TrackIdentity expected, TrackIdentity actual)
     {
-        var actual = new TrackIdentity(candidate.Title, candidate.Artists, candidate.DurationMs, candidate.AlbumTitle);
-        return TrackIdentityMatcher.Evaluate(expected, actual).Verdict == IdentityVerdict.Matched
-            && TrackIdentityMatcher.Evaluate(actual, expected).Verdict == IdentityVerdict.Matched
-            && (string.IsNullOrWhiteSpace(expected.AlbumTitle)
-                || string.Equals(expected.AlbumTitle.Trim(), candidate.AlbumTitle?.Trim(), StringComparison.OrdinalIgnoreCase));
+        var forward = TrackIdentityMatcher.Evaluate(expected, actual);
+        return forward.Verdict != IdentityVerdict.Matched ? forward : TrackIdentityMatcher.Evaluate(actual, expected);
     }
 
     /// <summary>
@@ -416,6 +389,8 @@ public sealed class SourceDownloadJob(
         var downloadVerified = false;
         var handoffCommitted = false;
         var downloadWatch = System.Diagnostics.Stopwatch.StartNew();
+        var attemptDiagnostics = new DownloadAttemptDiagnostics();
+        var failureStage = "provider_access";
         var heartbeat = leaseService.StartExternalDownloadHeartbeat(taskId, attemptId, cancellationToken);
         var executionToken = heartbeat.Token;
         try
@@ -425,6 +400,7 @@ public sealed class SourceDownloadJob(
         {
             var provider = providerAccess.RequireDownloadProvider(task.SourceProvider);
             downloadStarted = true;
+            failureStage = "resolve";
 
             // 阶段 1：解析下载地址（优先无损原文件，兜底平台高码率流）。
             // 自带下载能力的 provider（yt-dlp 系）跳过直链解析，下载分支直接调 DownloadToFileAsync。
@@ -468,6 +444,8 @@ public sealed class SourceDownloadJob(
             long sizeBytes = 0;
             if (provider is ISourceFileDownloader selfDownloader)
             {
+                failureStage = "download";
+                attemptDiagnostics = attemptDiagnostics with { DownloadAttempts = 1 };
                 // 子进程下载含「下载 + wav 提取」两段耗时，超时上限按下载配置双倍放宽（下限 300s）。
                 downloadTimeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(300, options.Value.Download.TimeoutSeconds * 2)));
                 var file = await selfDownloader.DownloadToFileAsync(task.ProviderTrackId, downloadDir,
@@ -486,7 +464,9 @@ public sealed class SourceDownloadJob(
                 var client = httpClientFactory.CreateClient(task.SourceProvider);
                 SourceDownloadInfo? accepted = null;
                 Exception? lastCandidateDownloadException = null;
+                string? lastCandidateExceptionStage = null;
                 string? lastRejectReason = null;
+                string? lastRejectCode = null;
                 var qualityChain = _qualityGate.GetAllowedQualityChain().ToArray();
                 // 延迟源按其声明的优先级逐个解析，成功后立即停止；旧音质梯度源保留原排序。
                 await using var candidateEnumerator = EnumerateDownloadCandidatesAsync(provider,
@@ -495,6 +475,7 @@ public sealed class SourceDownloadJob(
                 {
                     try
                     {
+                        failureStage = "resolve";
                         if (!await candidateEnumerator.MoveNextAsync())
                             break;
                     }
@@ -506,16 +487,24 @@ public sealed class SourceDownloadJob(
                         or IOException or OperationCanceledException or SourceUnavailableException)
                     {
                         lastCandidateDownloadException = exception;
+                        lastCandidateExceptionStage = "resolve";
+                        attemptDiagnostics = attemptDiagnostics with { ResolutionErrors = attemptDiagnostics.ResolutionErrors + 1 };
                         logger.LogWarning(
                             "Source download task {TaskId}: remaining candidate resolution failed ({ErrorType}).",
                             task.Id, exception.GetType().Name);
                         break;
                     }
                     var candidate = candidateEnumerator.Current;
+                    attemptDiagnostics = attemptDiagnostics with { ResolvedCandidates = attemptDiagnostics.ResolvedCandidates + 1 };
                     if (!_qualityGate.IsCandidateAllowed(candidate.IsLossless, candidate.BitrateKbps))
+                    {
+                        attemptDiagnostics = attemptDiagnostics with { QualityFilteredCandidates = attemptDiagnostics.QualityFilteredCandidates + 1 };
                         continue;
+                    }
                     try
                     {
+                        failureStage = "download";
+                        attemptDiagnostics = attemptDiagnostics with { DownloadAttempts = attemptDiagnostics.DownloadAttempts + 1 };
                         // 每档独立超时：单文件下载覆盖「连接 + 整段流读取」全程，无损原文件体积大，默认 120s。
                         using var attemptTimeout = CancellationTokenSource.CreateLinkedTokenSource(executionToken);
                         attemptTimeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, options.Value.Download.TimeoutSeconds)));
@@ -534,7 +523,8 @@ public sealed class SourceDownloadJob(
                             audioPath, maxBytes, attemptTimeout.Token, checkpoint);
                         (contentHash, sizeBytes) = (transferred.ContentHash, transferred.SizeBytes);
 
-                        var (valid, rejectReason) = await EvaluateDownloadedAudioAsync(task, expectedDurationMs, audioKey, executionToken, contentHash);
+                        failureStage = "audio_validation";
+                        var (valid, rejectReason, rejectCode) = await EvaluateDownloadedAudioAsync(task, expectedDurationMs, audioKey, executionToken, contentHash);
                         if (valid)
                         {
                             await checkpoint.ClearAsync(executionToken);
@@ -543,6 +533,8 @@ public sealed class SourceDownloadJob(
                         }
 
                         lastRejectReason = rejectReason;
+                        lastRejectCode = rejectCode;
+                        attemptDiagnostics = attemptDiagnostics with { AudioRejectedCandidates = attemptDiagnostics.AudioRejectedCandidates + 1 };
                         await checkpoint.ClearAsync(executionToken);
                         logger.LogWarning(
                             "Source download task {TaskId}: quality {Quality} rejected ({Reason}), falling back to next candidate.",
@@ -560,6 +552,8 @@ public sealed class SourceDownloadJob(
                         or SourceDownloadTooLargeException)
                     {
                         lastCandidateDownloadException = exception;
+                        lastCandidateExceptionStage = failureStage;
+                        attemptDiagnostics = attemptDiagnostics with { DownloadErrors = attemptDiagnostics.DownloadErrors + 1 };
                         if (exception is SourceUnavailableException or SourceDownloadTooLargeException)
                             await checkpoint.ClearAsync(executionToken);
                         logger.LogWarning(
@@ -572,10 +566,13 @@ public sealed class SourceDownloadJob(
                 if (accepted is null)
                 {
                     if (lastCandidateDownloadException is not null)
+                    {
+                        failureStage = lastCandidateExceptionStage!;
                         System.Runtime.ExceptionServices.ExceptionDispatchInfo
                             .Capture(lastCandidateDownloadException)
                             .Throw();
-                    throw new SourceUnavailableException(lastRejectReason ?? "所有候选音质均未通过有效性校验（音源返回了占位/试听资源）。");
+                    }
+                    throw SourceDownloadDiagnostics.Exhausted(attemptDiagnostics, lastRejectReason, lastRejectCode);
                 }
 
                 // 以实际采用的档位回写音质快照（最终定级仍由入库流水线 ffprobe 探测）。
@@ -586,10 +583,14 @@ public sealed class SourceDownloadJob(
             // 阶段 2.5：有效性校验 —— 直链 provider 已在候选循环内逐档校验；
             // 自下载 provider（yt-dlp 系）只有一个产物，这里单独校验。
             if (provider is ISourceFileDownloader)
+            {
+                failureStage = "audio_validation";
                 await EnsureDownloadedAudioMatchesTaskAsync(task, expectedDurationMs, audioKey!, executionToken, contentHash);
+            }
 
             downloadVerified = true;
             providerAccess.RecordDownloadSuccess(task.SourceProvider, downloadWatch.Elapsed);
+            failureStage = "import_handoff";
 
             // 阶段 3：内容哈希查重 —— 已发布曲库命中，或导入流水线中存在「有效」同哈希条目，都视为重复。
             // 关键：ImportItem 必须处于终态（published / pending_review / ready_to_publish）才视为真·重复；
@@ -752,9 +753,13 @@ public sealed class SourceDownloadJob(
             var (code, message) = exception switch
             {
                 SourceDuplicateException => (ErrorCodes.SourceDuplicate, "This track already exists in the library or import queue."),
+                SourceCandidateUnavailableException unavailable => (ErrorCodes.SourceUnavailable, unavailable.Message),
                 SourceUnavailableException unavailable => (ErrorCodes.SourceUnavailable, unavailable.Message),
                 SourceDownloadTooLargeException => (ErrorCodes.UploadTooLarge, "The downloaded file exceeded the configured size limit."),
-                HttpRequestException or TimeoutException or TaskCanceledException => (ErrorCodes.SourceDownloadFailed, "The audio file could not be downloaded from the source platform."),
+                HttpRequestException or IOException or TimeoutException or OperationCanceledException =>
+                    (ErrorCodes.SourceDownloadFailed, failureStage == "resolve"
+                        ? "The source platform could not resolve download candidates."
+                        : "The audio file could not be downloaded from the source platform."),
                 MediaProcessingException media => (media.Code, media.Message),
                 _ => (ErrorCodes.InternalError, "The download task could not be processed.")
             };
@@ -763,8 +768,16 @@ public sealed class SourceDownloadJob(
 
             // 多候选换源模型：尝试记录本次 provider 的错误，并决定是继续重试同 provider 还是换源。
             var candidates = LoadCandidateList(task);
-            var currentCandidateIndex = task.AttemptIndex ?? (candidates.Count > 1 ? 0 : -1);
-            RecordAttemptError(task, currentCandidateIndex, task.SourceProvider!, code, message);
+            var currentCandidateIndex = task.AttemptIndex ?? 0;
+            var failure = exception as SourceCandidateUnavailableException;
+            if (failure is null && failureStage == "resolve" && attemptDiagnostics.ResolutionErrors == 0)
+                attemptDiagnostics = attemptDiagnostics with { ResolutionErrors = 1 };
+            if (failure?.Stage == "audio_validation" && attemptDiagnostics.AudioRejectedCandidates == 0)
+                attemptDiagnostics = attemptDiagnostics with { AudioRejectedCandidates = 1 };
+            RecordAttemptError(task, currentCandidateIndex, task.SourceProvider!, code, message,
+                failure?.ReasonCode ?? (failureStage == "resolve" ? "resolution_exception"
+                    : failureStage == "download" ? "download_exception" : code),
+                failure?.Stage ?? failureStage, attemptDiagnostics);
 
             // 自动重试策略：
             //   - 瞬时故障（网络抖动、频控）→ 同 candidate 内指数退避重试（30s/2min/10min，频控用 15s/30s/60s）；
@@ -794,6 +807,35 @@ public sealed class SourceDownloadJob(
 
             // 当前 candidate 彻底失败（瞬时重试耗尽 或 永久/不可恢复错误）→ 检查是否有下一个候选换源。
             var nextCandidateIndex = currentCandidateIndex + 1;
+            // One bounded, durable discovery pass after all saved candidates are exhausted. This also
+            // repairs legacy/single-source tasks without creating a second task or re-searching forever.
+            if (retryable && !downloadVerified && nextCandidateIndex >= candidates.Count
+                && !ReadAttemptErrors(task).Any(error => error.FallbackDiscoveryAttempted))
+            {
+                var errors = ReadAttemptErrors(task);
+                var errorIndex = errors.FindIndex(error => error.AttemptIndex == currentCandidateIndex);
+                if (errorIndex >= 0)
+                    errors[errorIndex] = errors[errorIndex] with { FallbackDiscoveryAttempted = true, FallbackDiscoveryOutcome = "started" };
+                task.AttemptErrorsJson = JsonSerializer.Serialize(errors);
+                task.UpdatedAtUtc = DateTime.UtcNow;
+                // Fence and persist the once-only marker before any network call. Lease recovery must
+                // not turn an interrupted discovery into an unbounded repeated external search.
+                await SaveTaskAsync(task, attemptId, executionToken);
+                var discovery = await DiscoverFallbackCandidatesAsync(task, candidates, executionToken);
+                if (errorIndex >= 0)
+                    errors[errorIndex] = errors[errorIndex] with { FallbackDiscoveryOutcome = discovery.Outcome,
+                        FallbackCandidatesFound = discovery.Candidates.Count };
+                task.AttemptErrorsJson = JsonSerializer.Serialize(errors);
+                if (discovery.Candidates.Count > 0)
+                {
+                    candidates = candidates.Concat(discovery.Candidates).Take(20).ToList();
+                    task.CandidateProvidersJson = JsonSerializer.Serialize(candidates);
+                }
+                // Persist returned candidates before optional metadata work or enqueueing; recovery
+                // can use them even if this attempt stops between discovery and the source switch.
+                task.UpdatedAtUtc = DateTime.UtcNow;
+                await SaveTaskAsync(task, attemptId, executionToken);
+            }
             if (candidates.Count > 1 && nextCandidateIndex < candidates.Count)
             {
                 var next = candidates[nextCandidateIndex];
@@ -803,6 +845,14 @@ public sealed class SourceDownloadJob(
 
                 // 换源：更新当前尝试的 provider 信息，重置换源内的重试计数，清除单次错误。
                 await checkpoint.ClearAsync(executionToken);
+                // Legacy tasks may predate Expected*. Freeze their original identity before replacing
+                // the active source snapshot, including when fallback metadata later disagrees.
+                task.ExpectedTitle ??= task.Title;
+                task.ExpectedArtistsJson ??= task.ArtistsJson;
+                task.ExpectedDurationMs ??= task.DurationMs;
+                task.ExpectedAlbumTitle ??= task.AlbumTitle;
+                var fallbackIdentity = new TrackIdentity(task.ExpectedTitle ?? string.Empty,
+                    DeserializeList(task.ExpectedArtistsJson), task.ExpectedDurationMs, task.ExpectedAlbumTitle);
                 task.SourceProvider = next.Provider;
                 task.ProviderTrackId = next.ProviderTrackId;
                 task.AttemptIndex = nextCandidateIndex;
@@ -827,7 +877,9 @@ public sealed class SourceDownloadJob(
                 try
                 {
                     var snapshot = await providerAccess.GetMetadataAsync(next.Provider, next.ProviderTrackId, executionToken);
-                    if (snapshot is not null)
+                    if (snapshot is not null && SourceDownloadService.EvaluateFallback(fallbackIdentity,
+                        new TrackIdentity(snapshot.Title, snapshot.Artists, snapshot.DurationMs, snapshot.AlbumTitle))
+                        .Verdict == IdentityVerdict.Matched)
                     {
                         task.Title = snapshot.Title;
                         task.ArtistsJson = JsonSerializer.Serialize(snapshot.Artists);
@@ -934,7 +986,8 @@ public sealed class SourceDownloadJob(
     /// 向任务的 AttemptErrorsJson 追加一条 provider 尝试错误记录。
     /// </summary>
     private static void RecordAttemptError(
-        ExternalDownloadTask task, int attemptIndex, string provider, string code, string message)
+        ExternalDownloadTask task, int attemptIndex, string provider, string code, string message,
+        string reasonCode, string stage, DownloadAttemptDiagnostics diagnostics)
     {
         var errors = new List<AttemptErrorEntry>();
         if (!string.IsNullOrWhiteSpace(task.AttemptErrorsJson))
@@ -943,8 +996,10 @@ public sealed class SourceDownloadJob(
             catch (JsonException) { errors = []; }
         }
         // 同一 index 可能重试多次，只保留最近一次。
+        var previous = errors.FirstOrDefault(error => error.AttemptIndex == attemptIndex);
         errors.RemoveAll(e => e.AttemptIndex == attemptIndex);
-        errors.Add(new AttemptErrorEntry(provider, attemptIndex, code, message));
+        errors.Add(new AttemptErrorEntry(provider, attemptIndex, code, message, reasonCode, stage, diagnostics,
+            previous?.FallbackDiscoveryAttempted ?? false, previous?.FallbackDiscoveryOutcome, previous?.FallbackCandidatesFound ?? 0));
         task.AttemptErrorsJson = JsonSerializer.Serialize(errors);
     }
 
@@ -991,7 +1046,49 @@ public sealed class SourceDownloadJob(
     }
 
     /// <summary>单候选尝试的错误记录（AttemptErrorsJson 的条目类型）。</summary>
-    private sealed record AttemptErrorEntry(string Provider, int AttemptIndex, string ErrorCode, string Message);
+    private sealed record AttemptErrorEntry(string Provider, int AttemptIndex, string ErrorCode, string Message,
+        string? ReasonCode = null, string? Stage = null, DownloadAttemptDiagnostics? Diagnostics = null,
+        bool FallbackDiscoveryAttempted = false, string? FallbackDiscoveryOutcome = null, int FallbackCandidatesFound = 0);
+
+    private static List<AttemptErrorEntry> ReadAttemptErrors(ExternalDownloadTask task)
+    {
+        try { return JsonSerializer.Deserialize<List<AttemptErrorEntry>>(task.AttemptErrorsJson ?? "[]") ?? []; }
+        catch (JsonException) { return []; }
+    }
+
+    private async Task<(IReadOnlyList<SourceSearchItemDto> Candidates, string Outcome)> DiscoverFallbackCandidatesAsync(
+        ExternalDownloadTask task, IReadOnlyList<SourceSearchItemDto> existing, CancellationToken cancellationToken)
+    {
+        var expected = new TrackIdentity(task.ExpectedTitle ?? task.Title ?? string.Empty,
+            DeserializeList(task.ExpectedArtistsJson ?? task.ArtistsJson), task.ExpectedDurationMs ?? task.DurationMs,
+            task.ExpectedAlbumTitle ?? task.AlbumTitle);
+        if (string.IsNullOrWhiteSpace(expected.Title) || expected.Artists.Count == 0 || expected.DurationMs is not > 0)
+            return ([], "insufficient_identity");
+        var names = searchAggregator.Providers.Where(provider => provider.ConfigEnabled && provider.SearchEnabled
+                && provider.DownloadEnabled && provider.Declares(ProviderCapability.Search)
+                && provider.Declares(ProviderCapability.Resolve) && providerAccess.IsDownloadConfigured(provider.ProviderName)
+                && !existing.Any(candidate => string.Equals(candidate.Provider, provider.ProviderName, StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(provider => provider.Priority).Take(5).Select(provider => provider.ProviderName).ToArray();
+        if (names.Length == 0 || existing.Count >= 20) return ([], "no_untried_download_providers");
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(10));
+        try
+        {
+            var found = await searchAggregator.SearchAsync($"{expected.Title} {expected.Artists[0]}", names, 10, budget.Token).WaitAsync(budget.Token);
+            var candidates = found.Outcomes.Where(outcome => outcome.ErrorCode is null)
+                .SelectMany(outcome => outcome.Results).Where(item => names.Contains(item.Provider, StringComparer.OrdinalIgnoreCase))
+                .Select(item => new SourceSearchItemDto(item.Provider, item.ProviderTrackId, item.Title, item.Artists,
+                    item.AlbumTitle, item.DurationMs, item.Genres, item.CoverUrl, item.SourcePageUrl, item.License,
+                    item.Quality, item.IsLosslessAvailable, item.ReleaseYear))
+                .Where(item => SourceDownloadService.MatchesFallback(expected, item))
+                .DistinctBy(item => (item.Provider.ToLowerInvariant(), item.ProviderTrackId))
+                .OrderBy(item => SourceQualities.Rank(item.Quality)).Take(20 - existing.Count).ToArray();
+            return (candidates, candidates.Length > 0 ? "matched" : found.Outcomes.Any(outcome => outcome.ErrorCode is not null)
+                ? "search_incomplete" : "identity_no_match");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return ([], "search_budget_exhausted"); }
+        catch (Exception exception) when (exception is not OperationCanceledException) { return ([], "search_failed"); }
+    }
 
     /// <summary>校验下载文件的有效性（Phase 3 增强版，由 AudioValidator 统一执行）：
     ///   1. 绝对下限：正常歌曲不会短于 30s，更短只可能是平台返回的试听片段/占位音频；
@@ -1002,7 +1099,7 @@ public sealed class SourceDownloadJob(
     ///      实测时长不足跨源参照的一半即判试听/占位。
     /// 探测失败或无法验证质量时拒绝；跨源取不到参照不覆盖原文件验证结论。
     /// </summary>
-    private async Task<(bool Valid, string? Reason)> EvaluateDownloadedAudioAsync(
+    private async Task<(bool Valid, string? Reason, string? ReasonCode)> EvaluateDownloadedAudioAsync(
         ExternalDownloadTask task,
         long? expectedDurationMs,
         string audioKey,
@@ -1010,7 +1107,7 @@ public sealed class SourceDownloadJob(
         string? expectedSha256 = null)
     {
         if (!storagePaths.TryResolve(audioKey, out var audioPath) || !File.Exists(audioPath))
-            return (false, "下载文件不存在或隔离路径无效。");
+            return (false, "下载文件不存在或隔离路径无效。", "download_file_missing");
 
         // Phase 3：使用 AudioValidator 做编码级验证（有损转无损 + 试听片段 + 时长偏差）。
         var result = await _audioValidator.ValidateAsync(
@@ -1020,13 +1117,13 @@ public sealed class SourceDownloadJob(
         {
             logger.LogWarning("Source download task {TaskId}: rejected {ErrorCode} ({Reason}).",
                 task.Id, result.ErrorCode, result.Reason);
-            return (false, result.Reason);
+            return (false, result.Reason, result.ErrorCode);
         }
 
         if (result.Quality is not { } measured)
-            return (false, "缺少实测音频质量。");
+            return (false, "缺少实测音频质量。", "audio_quality_unknown");
         if (!_qualityGate.IsAcceptableForLibrary(measured.Codec, measured.Format.ToString(), measured.BitrateKbps))
-            return (false, $"实测编码 {measured.Codec} / {measured.BitrateKbps}kbps 未达到配置入库门槛。");
+            return (false, $"实测编码 {measured.Codec} / {measured.BitrateKbps}kbps 未达到配置入库门槛。", "measured_quality_below_policy");
 
         // 跨源佐证：AudioValidator 的时长校验通过后，仍需对短音频做跨源交叉验证。
         // 这部分逻辑依赖 searchAggregator，不适合放进 AudioValidator，保留在 SourceDownloadJob 中。
@@ -1037,11 +1134,11 @@ public sealed class SourceDownloadJob(
             if (referenceMs is > 0 && actual * 2 < referenceMs.Value)
             {
                 return (false,
-                    $"下载文件仅 {actual / 1000.0:0.#}s，其他音源同名曲目时长约 {referenceMs.Value / 1000.0:0.#}s，判定为试听/占位资源。");
+                    $"下载文件仅 {actual / 1000.0:0.#}s，其他音源同名曲目时长约 {referenceMs.Value / 1000.0:0.#}s，判定为试听/占位资源。", "cross_source_preview_fragment");
             }
         }
 
-        return (true, null);
+        return (true, null, null);
     }
 
     /// <summary>自下载 provider 的单产物校验：不合格直接抛异常终止任务。</summary>
@@ -1052,9 +1149,9 @@ public sealed class SourceDownloadJob(
         CancellationToken cancellationToken,
         string? expectedSha256 = null)
     {
-        var (valid, reason) = await EvaluateDownloadedAudioAsync(task, expectedDurationMs, audioKey, cancellationToken, expectedSha256);
+        var (valid, reason, reasonCode) = await EvaluateDownloadedAudioAsync(task, expectedDurationMs, audioKey, cancellationToken, expectedSha256);
         if (!valid)
-            throw new SourceUnavailableException(reason!);
+            throw new SourceCandidateUnavailableException(reasonCode ?? "audio_validation_rejected", "audio_validation", reason!);
     }
 
     /// <summary>

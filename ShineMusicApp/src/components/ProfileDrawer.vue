@@ -13,8 +13,9 @@ import { computed, ref } from 'vue'
 import { AudioLines, Check, ChevronRight, DownloadCloud, Inbox, Languages, LogOut, Mail, Palette, Server, ShieldCheck, Upload, UserCog, X } from 'lucide-vue-next'
 import LanguageSwitcher from './LanguageSwitcher.vue'
 import { currentUser, isAdmin, logout } from '@/services/session'
+import { currentAvatarSource } from '@/services/avatar'
 import { applyTheme, currentTheme, THEMES, type ThemeId } from '@/services/theme'
-import { currentApiBase, resolveUrl } from '@/services/http'
+import { currentApiBase } from '@/services/http'
 import { promptServerBase } from '@/utils/server-base-dialog'
 import { useI18n } from 'vue-i18n'
 
@@ -164,7 +165,7 @@ function goTheme() {
       <!-- 资料摘要 -->
       <view class="drawer-profile">
         <view class="drawer-avatar">
-          <image v-if="currentUser?.avatarUrl" class="drawer-avatar-img" :src="resolveUrl(currentUser.avatarUrl)" mode="aspectFill" />
+          <image v-if="currentAvatarSource" class="drawer-avatar-img" :src="currentAvatarSource" mode="aspectFill" />
           <text v-else>{{ avatarLetter }}</text>
         </view>
         <view class="drawer-info">

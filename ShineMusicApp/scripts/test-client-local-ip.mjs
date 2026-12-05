@@ -28,7 +28,7 @@ function network(name, addresses, { up = true, loopback = false, virtual = false
   }
 }
 
-function harness({ h5 = true, available = true, constructionThrows = false, offerFails = false, interfaces = [], os = 'Android' } = {}) {
+function harness({ h5 = true, available = true, constructionThrows = false, offerFails = false, interfaces = [], os = 'Android', endpoint } = {}) {
   let now = 1000
   const requests = []
   const peers = []
@@ -44,7 +44,7 @@ function harness({ h5 = true, available = true, constructionThrows = false, offe
       this.iceGatheringState = 'new'
       peers.push(this)
     }
-    createDataChannel(name) { this.channelName = name }
+    createDataChannel(name) { this.channelName = name; this.channel = { closed: 0, close() { this.closed++ } }; return this.channel }
     createOffer() { return offerFails ? Promise.reject(new Error('not supported')) : Promise.resolve({ type: 'offer', sdp: '' }) }
     setLocalDescription() { this.descriptionSet = true; return Promise.resolve() }
     close() { this.closed++ }
@@ -82,7 +82,7 @@ function harness({ h5 = true, available = true, constructionThrows = false, offe
       if (/^\s*\/\/ #ifndef H5\s*$/.test(line)) { active.push(!h5); return false }
       if (/^\s*\/\/ #endif\s*$/.test(line) && active.length) { active.pop(); return false }
       return active.every(Boolean)
-    }).join('\n').replaceAll('import.meta.env', '({})')
+    }).join('\n').replaceAll('import.meta.env', `(${JSON.stringify({ VITE_DIRECT_IP_PROBE_URL: endpoint })})`)
     const code = ts.transpileModule(source, {
       compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
     }).outputText
@@ -242,4 +242,140 @@ test('a server change while LAN gathering is pending prevents the original write
   await rejected
   assert.equal(h.requests.length, 1)
   assert.equal(h.peers[0].closed, 1)
+})
+
+test('LAN metadata reports exact browser failure states and only attributes observed mDNS hiding', async () => {
+  for (const [options, status, reason] of [
+    [{ available: false }, 'unsupported', 'api_unavailable'],
+    [{ constructionThrows: true }, 'failed', 'probe_error'],
+    [{ offerFails: true }, 'failed', 'probe_error'],
+  ]) {
+    const h = harness(options)
+    const local = h.load('./client-local-ip')
+    await local.detectLocalIpv4()
+    const value = local.cachedLocalIpProbe()
+    assert.equal(value.status, status)
+    assert.equal(value.reason, reason)
+    assert.equal(value.source, 'webrtc')
+    assert.equal(value.checkedAt, new Date(1000).toISOString())
+  }
+  for (const mdns of [false, true]) {
+    const h = harness()
+    const local = h.load('./client-local-ip')
+    const pending = local.detectLocalIpv4()
+    if (mdns) h.peers[0].onicecandidate({ candidate: candidate('observed.local') })
+    h.peers[0].onicecandidate({ candidate: null })
+    await pending
+    assert.equal(local.cachedLocalIpProbe().status, 'unavailable')
+    assert.equal(local.cachedLocalIpProbe().reason, mdns ? 'address_not_exposed' : 'no_candidate')
+    assert.equal(h.peers[0].channel.closed, 1)
+    assert.equal(h.timers.size, 0)
+  }
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const pending = local.detectLocalIpv4()
+  h.peers[0].onicecandidate({ candidate: candidate('observed.local') })
+  h.advance(500)
+  await pending
+  assert.equal(local.cachedLocalIpProbe().status, 'timeout')
+  assert.equal(local.cachedLocalIpProbe().reason, 'timeout')
+  assert.equal(h.peers[0].channel.closed, 1)
+})
+
+test('LAN sample timestamps survive cache reuse and stale metadata never crosses a network change', async () => {
+  const h = harness()
+  const local = h.load('./client-local-ip')
+  const pending = local.detectLocalIpv4()
+  h.advance(20)
+  h.peers[0].onicecandidate({ candidate: candidate(lan) })
+  await pending
+  const sampled = local.cachedLocalIpProbe()
+  assert.equal(sampled.status, 'success')
+  assert.equal(sampled.reason, null)
+  assert.equal(sampled.checkedAt, new Date(1020).toISOString())
+  h.advance(29_999)
+  await local.detectLocalIpv4()
+  assert.equal(local.cachedLocalIpProbe().checkedAt, sampled.checkedAt)
+  h.advance(1)
+  assert.equal(local.cachedLocalIpProbe().status, 'not_detected')
+  assert.equal(local.cachedLocalIpProbe().checkedAt, null)
+  const stale = local.detectLocalIpv4()
+  h.peers[1].onicecandidate({ candidate: candidate(lan) })
+  h.networkChange()
+  assert.equal(await stale, null)
+  assert.equal(local.cachedLocalIpv4(), null)
+  assert.equal(local.cachedLocalIpProbe().checkedAt, null)
+})
+
+test('native metadata distinguishes unsupported platforms, missing candidates, and bridge errors', async () => {
+  for (const [options, status, reason, source] of [
+    [{ h5: false, os: 'iOS' }, 'unsupported', 'api_unavailable', 'unsupported'],
+    [{ h5: false }, 'unavailable', 'no_candidate', 'android_interface'],
+    [{ h5: false, interfaces: [network('wlan0', [lan])] }, 'success', null, 'android_interface'],
+  ]) {
+    const h = harness(options)
+    const local = h.load('./client-local-ip')
+    await local.detectLocalIpv4()
+    assert.equal(local.cachedLocalIpProbe().status, status)
+    assert.equal(local.cachedLocalIpProbe().reason, reason)
+    assert.equal(local.cachedLocalIpProbe().source, source)
+  }
+  const h = harness({ h5: false })
+  h.android.importClass = () => { throw new Error('restricted') }
+  const local = h.load('./client-local-ip')
+  await local.detectLocalIpv4()
+  assert.equal(local.cachedLocalIpProbe().status, 'failed')
+  assert.equal(local.cachedLocalIpProbe().reason, 'probe_error')
+})
+
+test('H5 and native writes reuse one public IPv4 sample and keep independent LAN metadata', async () => {
+  for (const h5 of [true, false]) {
+    const h = harness({ h5, interfaces: [network('wlan0', [lan])] })
+    const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+    assert.equal(h.requests.length, 1)
+    if (h5) h.peers[0].onicecandidate({ candidate: candidate(lan) })
+    h.requests[0].success({ statusCode: 200, data: ipv4 })
+    await flush()
+    const apiRequest = h.requests[1]
+    assert.equal(apiRequest.header['X-Client-Public-IPv4'], ipv4)
+    assert.equal(apiRequest.header['X-Client-Direct-IP'], ipv4)
+    assert.equal(apiRequest.header['X-Client-Direct-IP-Token'], undefined)
+    assert.equal(apiRequest.header['X-Client-Direct-IP-Status'], 'success')
+    assert.equal(apiRequest.header['X-Client-Direct-IP-Checked-At'], new Date(1000).toISOString())
+    assert.equal(apiRequest.header['X-Client-Direct-IP-Reason'], undefined)
+    assert.equal(apiRequest.header['X-Client-Local-IPv4'], lan)
+    assert.equal(apiRequest.header['X-Client-Local-IP-Status'], 'success')
+    assert.equal(apiRequest.header['X-Client-Local-IP-Source'], h5 ? 'webrtc' : 'android_interface')
+    assert.equal(apiRequest.header['X-Client-Local-IP-Checked-At'], new Date(1000).toISOString())
+    assert.equal(apiRequest.header['X-Client-Local-IP-Reason'], undefined)
+    apiRequest.success({ statusCode: 200, data: { ok: true } })
+    assert.equal((await write).ok, true)
+  }
+})
+
+test('headers expose bounded failure metadata without a fabricated address', async () => {
+  const h = harness({ available: false })
+  const headers = h.load('./client-info').clientInfoHeaders
+  const initial = headers()
+  assert.equal(initial['X-Client-Direct-IP-Status'], 'not_detected')
+  assert.equal(initial['X-Client-Direct-IP'], undefined)
+  assert.equal(initial['X-Client-Direct-IP-Checked-At'], undefined)
+  assert.equal(initial['X-Client-Direct-IP-Reason'], undefined)
+  assert.equal(initial['X-Client-Local-IP-Status'], 'not_detected')
+  assert.equal(initial['X-Client-Local-IP-Checked-At'], undefined)
+  assert.equal(initial['X-Client-Local-IP-Source'], undefined)
+  await h.load('./client-local-ip').detectLocalIpv4()
+  assert.equal(headers()['X-Client-Local-IP-Status'], 'unsupported')
+  assert.equal(headers()['X-Client-Local-IP-Reason'], 'api_unavailable')
+  assert.equal(headers()['X-Client-Local-IPv4'], undefined)
+
+  const failedProbe = harness()
+  const direct = failedProbe.load('./client-direct-ip')
+  const pending = direct.detectDirectIp()
+  failedProbe.requests[0].fail({ errMsg: 'offline' })
+  await pending
+  const failed = failedProbe.load('./client-info').clientInfoHeaders()
+  assert.equal(failed['X-Client-Direct-IP-Status'], 'failed')
+  assert.equal(failed['X-Client-Direct-IP-Reason'], 'network_error')
+  assert.equal(failed['X-Client-Direct-IP'], undefined)
 })

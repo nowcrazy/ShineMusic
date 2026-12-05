@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 /**
  * 用户管理：检索用户、修改角色（用户/临时管理员/管理员）、重置密码、禁用/启用账号。
  *
@@ -8,8 +12,9 @@
  * - 三角色互斥，修改后该用户所有端被强制下线重新登录。
  */
 import { onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Key, Lock, Plus, Refresh, RefreshLeft, Search, Unlock, UserFilled } from '@element-plus/icons-vue'
+import { Key, Lock, Plus, Refresh, RefreshLeft, Unlock, UserFilled } from '@element-plus/icons-vue'
 import {
   createUser,
   getAdminUsers,
@@ -26,6 +31,7 @@ import { currentUser } from '@/services/session'
 import { formatDateTime } from '@/utils/format'
 
 const loading = ref(false)
+const router = useRouter()
 const rows = ref<AdminUserItem[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -225,31 +231,27 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>用户管理</h2>
-        <p>检索用户、添加用户（可选管理员角色）、修改角色（临时管理员 3 日后自动降级）、重置密码、禁用/启用账号</p>
-      </div>
-      <div class="heading-actions">
-        <el-button type="primary" :icon="Plus" @click="openCreate">添加用户</el-button>
-        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
-      </div>
-    </div>
+    <AdminPageHeader title="用户管理" description="检索用户、添加用户（可选管理员角色）、修改角色（临时管理员 3 日后自动降级）、重置密码、禁用/启用账号">
+      <template #actions>
+        <div class="heading-actions">
+          <el-button type="primary" :icon="Plus" @click="openCreate">添加用户</el-button>
+          <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+        </div>
+      </template>
+    </AdminPageHeader>
 
     <div class="panel">
       <div class="panel-title">
         用户列表
         <div class="filters">
-          <el-input
+          <AdminSearchInput
             v-model="keyword"
             placeholder="邮箱 / 用户名 / 昵称"
             size="small"
             clearable
             style="width: 240px"
             @keyup.enter="search"
-          >
-            <template #prefix><el-icon><Search /></el-icon></template>
-          </el-input>
+          />
           <el-button size="small" type="primary" plain @click="search">搜索</el-button>
         </div>
       </div>
@@ -292,8 +294,11 @@ onMounted(load)
         <el-table-column label="注册时间" prop="createdAtUtc" sortable width="160">
           <template #default="{ row }">{{ formatDateTime(row.createdAtUtc) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="300" fixed="right">
+        <el-table-column label="操作" width="365" fixed="right">
           <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="router.push({ path: '/playlists', query: { userId: row.id } })">
+              歌单
+            </el-button>
             <el-button
               size="small"
               text
@@ -329,17 +334,13 @@ onMounted(load)
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :total="total"
-          :page-sizes="[100, 150, 200, 500, 1000]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="load"
-          @size-change="search"
-        />
-      </div>
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        @current-change="load"
+        @size-change="search"
+      />
     </div>
 
     <el-dialog v-model="roleDialog.visible" title="修改角色" width="440px">
@@ -368,10 +369,13 @@ onMounted(load)
         />
       </el-form>
       <template #footer>
-        <el-button :icon="RefreshLeft" @click="roleDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="roleDialog.submitting" @click="submitRole">
-          确认修改
-        </el-button>
+        <AdminDialogActions
+          :cancel-icon="RefreshLeft"
+          confirm-text="确认修改"
+          :loading="roleDialog.submitting"
+          @cancel="roleDialog.visible = false"
+          @confirm="submitRole"
+        />
       </template>
     </el-dialog>
 
@@ -396,10 +400,13 @@ onMounted(load)
         />
       </el-form>
       <template #footer>
-        <el-button :icon="RefreshLeft" @click="resetDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="resetDialog.submitting" @click="submitReset">
-          确认重置
-        </el-button>
+        <AdminDialogActions
+          :cancel-icon="RefreshLeft"
+          confirm-text="确认重置"
+          :loading="resetDialog.submitting"
+          @cancel="resetDialog.visible = false"
+          @confirm="submitReset"
+        />
       </template>
     </el-dialog>
 
@@ -451,10 +458,13 @@ onMounted(load)
         />
       </el-form>
       <template #footer>
-        <el-button :icon="RefreshLeft" @click="createDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="createDialog.submitting" @click="submitCreate">
-          创建用户
-        </el-button>
+        <AdminDialogActions
+          :cancel-icon="RefreshLeft"
+          confirm-text="创建用户"
+          :loading="createDialog.submitting"
+          @cancel="createDialog.visible = false"
+          @confirm="submitCreate"
+        />
       </template>
     </el-dialog>
   </div>

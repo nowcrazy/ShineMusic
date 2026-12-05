@@ -40,6 +40,17 @@ public static class ImportFormatting
     /// <summary>把内部错误码映射为面向用户的友好消息，避免泄露内部实现细节。</summary>
     public static string SafeErrorMessage(string code) => code switch
     {
+        "identity_metadata_conflict" => "Identity metadata conflicts require manual review.",
+        "identity_unverified" => "歌曲身份尚未核验，请核对资料后再发布。",
+        "core_metadata_missing" => "核心资料不完整，请补齐专辑、发行年或封面后再尝试自动发布。",
+        "score_below_threshold" => "新版评分未达到自动发布门槛，请进行人工审核。",
+        "identity_not_matched" or "existing_identity_not_matched" => "The track identity does not match the expected recording.",
+        "audio_validation_failed" => "The audio failed completeness or integrity validation.",
+        "preview_fragment" => "The audio is shorter than the expected complete recording.",
+        "original_unavailable" => "The original audio file is no longer available.",
+        "replacement_failed" => "The published audio could not be replaced. A retry may be attempted.",
+        "publication_requires_review" => "Publication requires manual review.",
+        "publication_transient_failure" => "Publication failed because of a temporary server error.",
         ErrorCodes.UnsupportedMediaFormat => "The file format is not supported.",
         ErrorCodes.UploadTooLarge => "The file exceeded the configured upload limit.",
         ErrorCodes.PrivateStorageQuotaExceeded => "Your retained original audio would exceed the storage quota. Remove retained files or ask an administrator to increase the quota, then retry.",

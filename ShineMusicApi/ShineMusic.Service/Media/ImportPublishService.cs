@@ -7,6 +7,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Domain;
@@ -74,10 +75,36 @@ public sealed class ImportPublishService(
         string? overrideReason,
         CancellationToken cancellationToken)
     {
+        MetadataMerge.ReconcileEquivalentConflicts(item);
         // 闸门与必填字段判定统一交给领域层，人工发布与后台自动发布共用同一份规则。
         var expected = await ResolveExpectedIdentityAsync(item, cancellationToken);
         var candidate = new TrackIdentity(item.Title ?? "", PublishGate.DeserializeList(item.ArtistsJson), item.DurationMs, item.AlbumTitle);
         var decision = expected is null ? null : TrackIdentityMatcher.Evaluate(expected, candidate);
+        var scoreOptions = configuration.GetSection(SourceDownloadOptions.SectionName).Get<SourceDownloadOptions>() ?? new();
+        var score = ImportScoringPolicy.Evaluate(item, scoreOptions.ScoreWeights, decision);
+        ImportScoringPolicy.Apply(item, score);
+        var importOptions = configuration.GetSection(LibraryImportOptions.SectionName).Get<LibraryImportOptions>() ?? new();
+        var thresholds = new AutoPublishThresholds(scoreOptions.AutoPublishEnabled, scoreOptions.AutoPublishThreshold,
+            importOptions.AutoPublishEnabled, importOptions.AutoPublishThreshold);
+        string? AutomaticMetadataRejection()
+        {
+            var reason = ImportScoringPolicy.AutomaticRejectionReason(item, score);
+            if (reason is null && !AutoPublishPolicy.ShouldAutoPublish(item.SourceProvider is not null, score.Total, thresholds))
+                reason = "score_below_threshold";
+            if (reason is null && item.SourceProvider is not null && (expected is null || decision?.Verdict != IdentityVerdict.Matched))
+                reason = expected is null ? "identity_unverified" : "identity_not_matched";
+            return reason;
+        }
+        if (context.IsAutomatic)
+        {
+            var rejection = AutomaticMetadataRejection();
+            if (rejection is not null)
+            {
+                item.ErrorMessage = rejection;
+                await ImportExecutionGuard.SaveAsync(db, item, context.AttemptId, cancellationToken);
+                return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, rejection, rejection);
+            }
+        }
         if (context.IsAutomatic && item.SourceProvider is not null)
         {
             var reason = AutoPublishPolicy.SourceRejectionReason(expected is not null,
@@ -95,7 +122,7 @@ public sealed class ImportPublishService(
         if (!PublishGate.IsEligible(item))
             return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "The item must be transcoded successfully and reviewed before publishing.");
         if (context.IsAutomatic && MetadataMerge.HasBlockingConflicts(item))
-            return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "Identity metadata conflicts require manual review.");
+            return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "Identity metadata conflicts require manual review.", "identity_metadata_conflict");
 
         // 发布前完整性校验：歌名、艺人、时长缺一不可；歌词是可选内容
         // （用户上传往往没有歌词，缺失时播放器显示“暂无歌词”，不影响播放与上架）。
@@ -117,7 +144,7 @@ public sealed class ImportPublishService(
             && System.IO.File.Exists(sourcePath);
         if (!originalFileAvailable)
             sourcePath = transcodedPath;
-        if (context.IsAutomatic && item.SourceProvider is not null)
+        if (context.IsAutomatic)
         {
             ProbedMedia measured;
             try
@@ -125,12 +152,19 @@ public sealed class ImportPublishService(
                 await mediaService.ValidateCompleteAsync(sourcePath, cancellationToken);
                 measured = await mediaService.ProbeAsync(sourcePath, cancellationToken);
             }
-            catch (Exception ex) when (ex is MediaProcessingException or IOException)
+            catch (Exception ex) when (ex is MediaProcessingException or IOException or UnauthorizedAccessException or TimeoutException)
             {
-                item.ErrorMessage = "audio_validation_failed";
-                item.WarningsJson = AppendWarning(item.WarningsJson, item.ErrorMessage);
+                // Processor diagnostics can include paths and exceed the bounded error column.
+                // Keep the diagnostic in logs and persist the public message for permanent failures.
+                var code = (ex as MediaProcessingException)?.Code ?? "audio_validation_failed";
+                logger.LogWarning(ex, "Import item {ImportItemId} audio validation failed ({Code}).", item.Id, code);
+                var error = ImportPublicationRetryPolicy.TransientFailure(ex)
+                    ?? new ImportPublishError(ImportPublishErrorKind.Conflict, SafeErrorMessage(code), code);
+                item.ErrorMessage = error.Message;
+                if (error.Kind != ImportPublishErrorKind.Internal)
+                    item.WarningsJson = AppendWarning(item.WarningsJson, error.Code!);
                 await ImportExecutionGuard.SaveAsync(db, item, context.AttemptId, cancellationToken);
-                return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, item.ErrorMessage);
+                return new ImportPublishResult(null, null, error);
             }
             var qualityReason = AutoPublishPolicy.SourceRejectionReason(true, true, measured.DurationMs is > 0,
                 measured.Codec, measured.BitrateKbps, true, measured.Container);
@@ -146,7 +180,30 @@ public sealed class ImportPublishService(
             item.Codec = measured.Codec;
             item.Container = measured.Container;
             item.BitrateKbps = measured.BitrateKbps;
+            var durationChanged = item.DurationMs != measured.DurationMs;
             item.DurationMs = measured.DurationMs;
+            if (durationChanged)
+            {
+                // A fresh measurement replaces the old duration evidence. The changed input
+                // invalidates any explicit review bound to the previous recording snapshot.
+                var audit = MetadataMerge.Audit(item.MetadataAuditJson);
+                audit.RemoveAll(row => row.Field == "durationMs");
+                audit.Add(new MetadataFieldAuditDto("durationMs", JsonSerializer.Serialize(measured.DurationMs),
+                    "ffprobe", null, DateTime.UtcNow, false));
+                item.MetadataAuditJson = JsonSerializer.Serialize(audit);
+            }
+            candidate = new TrackIdentity(item.Title ?? "", PublishGate.DeserializeList(item.ArtistsJson), item.DurationMs, item.AlbumTitle);
+            decision = expected is null ? null : TrackIdentityMatcher.Evaluate(expected, candidate);
+            score = ImportScoringPolicy.Evaluate(item, scoreOptions.ScoreWeights, decision);
+            ImportScoringPolicy.Apply(item, score);
+            var measuredRejection = AutomaticMetadataRejection();
+            if (measuredRejection is not null)
+            {
+                item.ErrorMessage = measuredRejection;
+                item.WarningsJson = AppendWarning(item.WarningsJson, measuredRejection);
+                await ImportExecutionGuard.SaveAsync(db, item, context.AttemptId, cancellationToken);
+                return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, measuredRejection, measuredRejection);
+            }
         }
         Track? reuseTrack = null;
         if (originalFileAvailable && expected is not null && decision?.Verdict == IdentityVerdict.Matched
@@ -181,7 +238,7 @@ public sealed class ImportPublishService(
         if (reuseTrack is null && itemTitle.Length > 0 && itemArtists.Count > 0)
         {
             var titleCandidates = await db.Queryable<Track>()
-                .Where(track => track.PublishedAt != null && track.Title.ToLower() == itemTitle)
+                .Where(track => track.PublishedAt != null && SqlFunc.ToLower(track.Title) == itemTitle)
                 .Select(track => track.Id)
                 .ToListAsync(cancellationToken);
             if (titleCandidates.Count > 0)
@@ -277,7 +334,7 @@ public sealed class ImportPublishService(
                 .ReplaceAsync(reuseTrack, item, sourcePath, cancellationToken,
                     token => CompletePublicationAsync(item, reuseTrack, context, pendingAudits, token),
                     token => ImportExecutionGuard.LockAsync(db, item, context.AttemptId, token),
-                    token => ImportExecutionGuard.SaveAsync(db, item, context.AttemptId, token));
+                    token => SavePublishedItemAsync(item, context, token));
             if (result.Succeeded) await FinishPublicationAsync(item);
             return result;
         }
@@ -294,7 +351,7 @@ public sealed class ImportPublishService(
             AlbumArtistsJson = item.AlbumArtistsJson,
             OriginalGenresJson = item.OriginalGenresJson,
             MetadataAuditJson = item.MetadataAuditJson,
-            ExtensionMetadataJson = item.ExtensionMetadataJson,
+            ExtensionMetadataJson = ImportPublicationRetryPolicy.PublicMetadata(item),
             DurationMs = item.DurationMs,
             AddedAtUtc = DateTimeOffset.UtcNow,
             PublishedAt = DateTimeOffset.UtcNow,
@@ -316,10 +373,9 @@ public sealed class ImportPublishService(
         var playbackKey = $"playback/{track.Id:N}/{assetId:N}.m4a";
         if (!libraryPaths.TryResolve(originalKey, out var finalOriginalPath) || !libraryPaths.TryResolve(playbackKey, out var finalPlaybackPath))
             return ImportPublishResult.Failure(ImportPublishErrorKind.Internal, "Unable to resolve the publish destination.", ErrorCodes.InternalError);
-        Directory.CreateDirectory(Path.GetDirectoryName(finalOriginalPath)!);
-        Directory.CreateDirectory(Path.GetDirectoryName(finalPlaybackPath)!);
         try
         {
+            Directory.CreateDirectory(Path.GetDirectoryName(finalOriginalPath)!);
             // 封面处理：内嵌封面优先，iTunes 封面兜底
             if (hasEmbeddedArtwork)
             {
@@ -338,6 +394,7 @@ public sealed class ImportPublishService(
             var keepCompatibility = originalFileAvailable && PlaybackMediaPolicy.NeedsCompatibilityCopy(item);
             if (keepCompatibility)
             {
+                Directory.CreateDirectory(Path.GetDirectoryName(finalPlaybackPath)!);
                 System.IO.File.Copy(transcodedPath, finalPlaybackPath, overwrite: false);
                 copiedPaths.Add(finalPlaybackPath);
             }
@@ -347,7 +404,7 @@ public sealed class ImportPublishService(
             foreach (var artistName in artistNames)
             {
                 var normalized = artistName.ToUpperInvariant();
-                var artist = await db.Queryable<Artist>().FirstAsync(candidate => candidate.Name.ToUpper() == normalized, cancellationToken);
+                var artist = await db.Queryable<Artist>().FirstAsync(candidate => SqlFunc.ToUpper(candidate.Name) == normalized, cancellationToken);
                 if (artist is null)
                 {
                     artist = new Artist { Name = artistName };
@@ -362,7 +419,7 @@ public sealed class ImportPublishService(
             if (!string.IsNullOrWhiteSpace(item.AlbumTitle))
             {
                 var albumName = item.AlbumTitle.Trim();
-                album = await db.Queryable<Album>().FirstAsync(candidate => candidate.Title.ToUpper() == albumName.ToUpperInvariant(), cancellationToken);
+                album = await db.Queryable<Album>().FirstAsync(candidate => SqlFunc.ToUpper(candidate.Title) == albumName.ToUpperInvariant(), cancellationToken);
                 if (album is null)
                 {
                     album = new Album { Title = albumName, ReleaseYear = item.ReleaseYear, ArtworkId = track.Artwork?.Id };
@@ -381,7 +438,7 @@ public sealed class ImportPublishService(
             foreach (var genreName in genreNames)
             {
                 var normalized = genreName.ToUpperInvariant();
-                var genre = await db.Queryable<Genre>().FirstAsync(candidate => candidate.Name.ToUpper() == normalized, cancellationToken);
+                var genre = await db.Queryable<Genre>().FirstAsync(candidate => SqlFunc.ToUpper(candidate.Name) == normalized, cancellationToken);
                 if (genre is null)
                 {
                     genre = new Genre { Name = genreName };
@@ -561,7 +618,7 @@ public sealed class ImportPublishService(
                     await db.Insertable(playbackAsset).ExecuteCommandAsync(cancellationToken);
                 foreach (var lyric in importedLyrics)
                     await db.Insertable(lyric).ExecuteCommandAsync(cancellationToken);
-                await ImportExecutionGuard.SaveAsync(db, item, context.AttemptId, cancellationToken);
+                await SavePublishedItemAsync(item, context, cancellationToken);
 
                 await CompletePublicationAsync(item, track, context, pendingAudits, cancellationToken);
                 await db.Ado.CommitTranAsync();
@@ -577,7 +634,7 @@ public sealed class ImportPublishService(
             return ImportPublishResult.Success(track.Id, item.Status);
         }
         // DbException 覆盖 Npgsql 的数据层异常（如内容哈希唯一冲突），与原先 DbUpdateException 的处理范围一致。
-        catch (Exception exception) when (exception is IOException or SqlSugarException or System.Data.Common.DbException
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SqlSugarException or System.Data.Common.DbException
             or Media.MediaLeaseLostException or OperationCanceledException)
         {
             logger.LogError(exception, "Failed to publish import item {ItemId}.", item.Id);
@@ -585,6 +642,17 @@ public sealed class ImportPublishService(
             if (exception is Media.MediaLeaseLostException or OperationCanceledException) throw;
             return ImportPublishResult.Failure(ImportPublishErrorKind.Internal, "The item could not be published.", ErrorCodes.InternalError);
         }
+    }
+
+    // Clear operational retry state in the original fenced item write. Manual
+    // publication can consume ready_to_publish only once; a second guard after
+    // the row becomes published would correctly reject that stale snapshot.
+    private Task SavePublishedItemAsync(LibraryImportItem item, ImportPublishContext context, CancellationToken ct)
+    {
+        ImportPublicationRetryPolicy.Reset(item);
+        item.ErrorCode = null;
+        item.ErrorMessage = null;
+        return ImportExecutionGuard.SaveAsync(db, item, context.AttemptId, ct);
     }
 
     private async Task CompletePublicationAsync(LibraryImportItem item, Track track, ImportPublishContext context,

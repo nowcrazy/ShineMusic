@@ -183,7 +183,7 @@ public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
         var artists = input.Artists.Select(Loose).Where(value => value.Length > 0).ToHashSet(StringComparer.Ordinal);
         if (title.Length == 0 || artists.Count == 0) return null;
         var candidates = await f.Db.Queryable<Track>()
-            .Where(track => track.PublishedAt != null && track.Title.ToLower() == title)
+            .Where(track => track.PublishedAt != null && SqlFunc.ToLower(track.Title) == title)
             .Select(track => new { track.Id, track.DurationMs, track.AlbumId }).ToListAsync();
         if (candidates.Count == 0) return null;
         var albumIds = candidates.Where(track => track.AlbumId.HasValue).Select(track => track.AlbumId!.Value).Distinct().ToList();

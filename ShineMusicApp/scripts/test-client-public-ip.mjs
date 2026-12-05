@@ -152,6 +152,8 @@ test('ordinary reads do not probe; writes attach IPv4 while retaining API creden
   const api = h.requests[2]
   assert.equal(api.url, `${origin}/api/v1/tracks`)
   assert.equal(api.header['X-Client-Public-IPv4'], ipv4)
+  assert.equal(api.header['X-Client-Direct-IP'], ipv4)
+  assert.equal(api.header['X-Client-Direct-IP-Status'], 'success')
   assert.equal(api.header.Authorization, 'Bearer private-token')
   api.success({ statusCode: 200, data: { id: 'saved' } })
   assert.equal((await write).id, 'saved')

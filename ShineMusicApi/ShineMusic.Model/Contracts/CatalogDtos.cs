@@ -69,6 +69,7 @@ public sealed record AudioDto(string Container, string Codec, int? BitrateKbps);
 /// <param name="OriginalGenres">原始流派。</param>
 /// <param name="ExtensionMetadata">用户定义的扩展元数据；播放和索引所需字段仍使用专用属性。</param>
 /// <param name="RegionCategory">地区分类；未知时为 null。</param>
+/// <param name="MissingCoreMetadata">核心资料缺失或无效的字段键；由服务端统一判定。</param>
 public sealed record TrackDto(
     Guid Id,
     string Title,
@@ -86,7 +87,8 @@ public sealed record TrackDto(
     IReadOnlyList<string>? AlbumArtists = null,
     IReadOnlyList<string>? OriginalGenres = null,
     IReadOnlyDictionary<string, JsonElement>? ExtensionMetadata = null,
-    string? RegionCategory = null);
+    string? RegionCategory = null,
+    IReadOnlyList<string>? MissingCoreMetadata = null);
 
 /// <summary>
 /// 艺人详情页数据。

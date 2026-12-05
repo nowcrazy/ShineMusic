@@ -25,8 +25,62 @@ public static class MetadataMerge
     // 描述性字段差异保留审计；仅身份相关的有效候选阻断自动发布。
     public static bool HasBlockingConflicts(LibraryImportItem item) => Audit(item.MetadataAuditJson)
         .Any(a => a.CandidateJson is not null
-            && a.Field is "title" or "artists" or "album" or "albumArtists" or "isrc"
-            && IsValidCandidateJson(a.CandidateJson));
+            && IsIdentityField(a.Field)
+            && IsValidCandidateJson(a.CandidateJson)
+            && (a.ManualLocked || !EquivalentToCurrent(item, a.Field, a.CandidateJson)));
+
+    /// <summary>清理与当前实体值可证明等价的历史候选；不修改字段值或人工锁定的审计。</summary>
+    /// <returns>是否清理了候选审计；重复调用不会再次修改。</returns>
+    public static bool ReconcileEquivalentConflicts(LibraryImportItem item)
+    {
+        var rows = Audit(item.MetadataAuditJson);
+        var changed = false;
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var row = rows[index];
+            if (row.ManualLocked || row.CandidateJson is null || !IsIdentityField(row.Field)
+                || !IsValidCandidateJson(row.CandidateJson)
+                || !EquivalentToCurrent(item, row.Field, row.CandidateJson)) continue;
+            rows[index] = row with { CandidateJson = null, CandidateSource = null, Reason = null };
+            changed = true;
+        }
+        if (changed) item.MetadataAuditJson = JsonSerializer.Serialize(rows);
+        return changed;
+    }
+
+    private static bool IsIdentityField(string field) => field is "title" or "artists" or "album" or "albumArtists" or "isrc";
+
+    private static bool EquivalentToCurrent(LibraryImportItem item, string field, string candidateJson)
+    {
+        // 历史 ValueJson 可能已过时，必须读取当前实体字段，不以旧审计值证明等价。
+        var currentJson = field switch
+        {
+            "title" when !string.IsNullOrWhiteSpace(item.Title) => JsonSerializer.Serialize(item.Title),
+            "artists" => item.ArtistsJson,
+            "album" when !string.IsNullOrWhiteSpace(item.AlbumTitle) => JsonSerializer.Serialize(item.AlbumTitle),
+            "albumArtists" => item.AlbumArtistsJson,
+            "isrc" when !string.IsNullOrWhiteSpace(item.Isrc) => JsonSerializer.Serialize(item.Isrc),
+            _ => null
+        };
+        return currentJson is not null && EquivalentValues(field, currentJson, candidateJson);
+    }
+
+    private static bool EquivalentValues(string field, string currentJson, string candidateJson)
+    {
+        try
+        {
+            using var current = JsonDocument.Parse(currentJson);
+            using var candidate = JsonDocument.Parse(candidateJson);
+            if (field == "album" && current.RootElement.ValueKind == JsonValueKind.String
+                && candidate.RootElement.ValueKind == JsonValueKind.String)
+                return IdentityMetadataText.AreEquivalent(current.RootElement.GetString()!, candidate.RootElement.GetString()!);
+            return JsonElement.DeepEquals(current.RootElement, candidate.RootElement);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 
     private static bool IsValidCandidateJson(string json)
     {
@@ -67,7 +121,7 @@ public static class MetadataMerge
         if (!IsValidCandidateJson(proposed)) return false;
         if (prior?.ManualLocked == true || !empty)
         {
-            if (value != proposed)
+            if (prior?.ManualLocked == true ? value != proposed : !EquivalentValues(field, value, proposed))
             {
                 var conflict = (prior ?? new(field, value, "existing", null, DateTime.UtcNow, false)) with
                 { CandidateJson = proposed, CandidateSource = source, Reason = prior?.ManualLocked == true ? "manual_locked" : "existing_value_conflict" };

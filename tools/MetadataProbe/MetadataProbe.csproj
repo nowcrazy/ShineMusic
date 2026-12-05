@@ -10,6 +10,7 @@
     <Using Include="Microsoft.Extensions.Logging" />
     <!-- Link only the production matching path: no API host, database or concurrent service build. -->
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/ArtworkFetcher.cs" Link="ArtworkFetcher.cs" />
+    <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/IdentityMetadataText.cs" Link="IdentityMetadataText.cs" />
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Media/SourceDownload/TrackIdentityMatcher.cs" Link="TrackIdentityMatcher.cs" />
   </ItemGroup>
 </Project>

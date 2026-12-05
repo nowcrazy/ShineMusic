@@ -30,6 +30,7 @@ public static class AdminAudit
             throw new InvalidOperationException("An authenticated administrator is required to create an audit entry.");
 
         var client = ClientInfo.ResolveDetails(context);
+        var network = ShineMusic.Common.ClientNetworkAudit.Resolve(context);
         db.Insertable(new AdminAuditEntry
         {
             ActorUserId = actorUserId,
@@ -42,7 +43,15 @@ public static class AdminAudit
             TraceId = context.TraceIdentifier,
             ClientIp = ClientInfo.ResolveIp(context),
             PublicIpv4 = ShineMusic.Common.ClientIp.ResolvePublicIpv4(context),
-            LocalIpv4 = ShineMusic.Common.ClientIp.ResolveLocalIpv4(context),
+            LocalIpv4 = network.LocalIpv4,
+            DirectIp = network.DirectIp,
+            DirectIpStatus = network.DirectIpStatus,
+            DirectIpCheckedAtUtc = network.DirectIpCheckedAtUtc,
+            DirectIpReason = network.DirectIpReason,
+            LocalIpv4Status = network.LocalIpv4Status,
+            LocalIpv4CheckedAtUtc = network.LocalIpv4CheckedAtUtc,
+            LocalIpv4Reason = network.LocalIpv4Reason,
+            LocalIpv4Source = network.LocalIpv4Source,
             ClientType = client.ClientType,
             ClientPlatform = client.ClientPlatform,
             DeviceInfo = client.DeviceInfo,

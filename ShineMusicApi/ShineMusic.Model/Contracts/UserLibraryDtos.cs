@@ -9,7 +9,7 @@ namespace ShineMusic.Model.Contracts;
 /// <param name="Description">歌单描述；未填写时为 null。</param>
 /// <param name="TrackCount">歌单内曲目数量。</param>
 /// <param name="UpdatedAt">歌单信息（含曲目增删）的最近更新时间（UTC）。</param>
-/// <param name="ArtworkUrl">歌单封面地址；未设置封面时为 null。</param>
+/// <param name="ArtworkUrl">歌单封面地址；未自定义时使用第一首曲目的封面，无可用封面时为 null。</param>
 public sealed record PlaylistSummaryDto(Guid Id, string Name, string? Description, int TrackCount, DateTime UpdatedAt, string? ArtworkUrl = null);
 
 /// <summary>
@@ -20,7 +20,7 @@ public sealed record PlaylistSummaryDto(Guid Id, string Name, string? Descriptio
 /// <param name="Description">歌单描述；未填写时为 null。</param>
 /// <param name="Tracks">歌单内的曲目列表。</param>
 /// <param name="UpdatedAt">歌单最近更新时间（UTC）。</param>
-/// <param name="ArtworkUrl">歌单封面地址；未设置封面时为 null。</param>
+/// <param name="ArtworkUrl">歌单封面地址；未自定义时使用第一首曲目的封面，无可用封面时为 null。</param>
 /// <param name="PendingTracks">歌单导入产生的待补齐曲目（未匹配到曲库、静默下载进行中或失败的条目）。</param>
 public sealed record PlaylistDetailDto(Guid Id, string Name, string? Description, IReadOnlyList<TrackDto> Tracks, DateTime UpdatedAt, string? ArtworkUrl = null, IReadOnlyList<PlaylistPendingTrackDto>? PendingTracks = null);
 
@@ -50,7 +50,7 @@ public sealed record PlaylistPendingTrackDto(
 /// </summary>
 /// <param name="Name">歌单名称。</param>
 /// <param name="Description">歌单描述。</param>
-/// <param name="ArtworkId">预先上传的封面图片资源标识；不使用封面时为 null。</param>
+/// <param name="ArtworkId">预先上传的封面图片资源标识；为 null 时自动使用第一首曲目的封面。</param>
 public sealed record CreatePlaylistRequest(string? Name, string? Description, Guid? ArtworkId = null);
 
 /// <summary>
@@ -59,7 +59,7 @@ public sealed record CreatePlaylistRequest(string? Name, string? Description, Gu
 /// <param name="Name">新的歌单名称。</param>
 /// <param name="Description">新的歌单描述。</param>
 /// <param name="ArtworkId">新封面图片资源标识。</param>
-/// <param name="ClearArtwork">是否显式移除现有封面（true 时忽略 ArtworkId 并清空封面）。</param>
+/// <param name="ClearArtwork">是否移除自定义封面并恢复首曲封面；不能与 ArtworkId 同时指定。</param>
 public sealed record UpdatePlaylistRequest(string? Name, string? Description, Guid? ArtworkId = null, bool ClearArtwork = false);
 
 /// <summary>

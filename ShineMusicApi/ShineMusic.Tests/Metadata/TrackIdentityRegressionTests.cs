@@ -1,4 +1,5 @@
 using System.Text.Json;
+using ShineMusic.Service;
 using ShineMusic.Service.PlaylistImport;
 using ShineMusic.Service.SourceDownload;
 using Xunit;
@@ -55,6 +56,28 @@ public sealed class TrackIdentityRegressionTests
             new TrackIdentity("晴天", ["周杰伦"], 269000, "范特西")).ReasonCode);
         Assert.Equal(IdentityVerdict.Ambiguous, TrackIdentityMatcher.Evaluate(expected,
             new TrackIdentity("晴天", ["周杰伦"], 269000)).Verdict);
+    }
+
+    [Theory]
+    [InlineData("In The Beginning", "In the Beginning", true)]
+    [InlineData("memoirs for the brokenhearted, Pt. 2", "Memoirs for the Brokenhearted, Pt. 2", true)]
+    [InlineData("Shang-Chi and the Legend of the Ten Rings: The Album", "Shang-Chi and The Legend of The Ten Rings: The Album", true)]
+    [InlineData("  Caf\u00e9 Album  ", "Cafe\u0301 Album", true)]
+    [InlineData("An\t Album\u3000Name", "an album name", true)]
+    [InlineData("Album 1", "Album1", false)]
+    [InlineData("A BC", "AB C", false)]
+    [InlineData("Album", "Album (Clean)", false)]
+    [InlineData("Album (Clean)", "Album (Explicit)", false)]
+    [InlineData("Album", "Album (Remaster)", false)]
+    [InlineData("Album", "Album (Deluxe)", false)]
+    public void Album_identity_and_metadata_merge_use_the_same_conservative_equivalence(string expectedAlbum, string candidateAlbum, bool equivalent)
+    {
+        var report = TrackIdentityMatcher.Evaluate(new("Song", ["Artist"], 200000, expectedAlbum),
+            new("Song", ["Artist"], 200000, candidateAlbum));
+
+        Assert.Equal(equivalent, IdentityMetadataText.AreEquivalent(expectedAlbum, candidateAlbum));
+        Assert.Equal(equivalent, report.Verdict == IdentityVerdict.Matched);
+        if (!equivalent) Assert.Equal(TrackIdentityMatcher.ReasonAlbumMismatch, report.ReasonCode);
     }
     [Fact]
     public void All216OriginalPlaylistIdentities_MatchThemselves()

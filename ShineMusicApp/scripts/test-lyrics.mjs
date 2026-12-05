@@ -167,7 +167,36 @@ test('late lyric responses cannot restore private text after server/user identit
 })
 
 /** Render the actual SFC without a browser so its v-if branches and tap handlers are exercised. */
-function playerViewHarness() {
+function playerViewHarness({ measureLyrics = false } = {}) {
+  let clock = 0
+  let timerId = 0
+  const timers = new Map()
+  const fakeSetTimeout = (callback, delay = 0) => {
+    const id = ++timerId
+    timers.set(id, { callback, at: clock + delay })
+    return id
+  }
+  const flush = async () => {
+    // Centering may wait for both the spacer and scroll-top bindings to render.
+    for (let i = 0; i < 20; i++) await vue.nextTick()
+  }
+  const advance = async milliseconds => {
+    const until = clock + milliseconds
+    while (true) {
+      const next = [...timers].filter(([, timer]) => timer.at <= until).sort((left, right) => left[1].at - right[1].at)[0]
+      if (!next) break
+      clock = next[1].at
+      timers.delete(next[0])
+      next[1].callback()
+      await flush()
+    }
+    clock = until
+    await flush()
+  }
+  let actualScrollTop = 0
+  let contentTranslation = 0
+  let scrollCommands = 0
+  let lyricViewportHeight = 240
   const filename = fileURLToPath(new URL('../src/components/PlayerBar.vue', import.meta.url))
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'), { filename })
   const compiled = compileScript(descriptor, {
@@ -188,11 +217,15 @@ function playerViewHarness() {
     'player.showTranslation': '显示中文翻译', 'player.translationUnsynced': '中文翻译（未同步部分请对照阅读）',
   }
   const module = { exports: {} }
+  const expanded = vue.ref(true)
   const deps = {
     vue,
     'vue-i18n': { useI18n: () => ({ t: key => labels[key] ?? key }) },
     'lucide-vue-next': new Proxy({}, { get: () => () => null }),
-    '@/services/player': { usePlayer: () => ({ state, setEqPreset() {} }), playerExpanded: vue.ref(true) },
+    '@/services/player': {
+      usePlayer: () => ({ state, setEqPreset() {} }), playerExpanded: expanded,
+      seek: seconds => { state.currentTime = seconds },
+    },
     '@/services/eq-presets': { EQ_PRESETS: [] },
     '@/services/library': { favoriteIds: vue.ref(new Set()) },
     '@/services/feedback': {}, '@/services/session': {},
@@ -200,19 +233,58 @@ function playerViewHarness() {
     '@/utils/lyrics': { selectPlaybackLyrics, parseLyricLines, buildBilingualLyricLines },
     './CoverArt.vue': { default: () => null },
   }
-  const query = { select() { return query }, boundingClientRect() { return query }, exec(callback) { callback?.([]) } }
+  const hasClass = (node, name) => String(node.props.class ?? '').split(' ').includes(name)
+  const viewport = () => nodes().find(node => hasClass(node, 'lyric-view'))
+  const measure = selector => {
+    if (!measureLyrics || !viewport()) return null
+    if (selector === '.lyric-view') return { top: 100, height: lyricViewportHeight, width: 320, left: 0 }
+    const spacer = nodes().find(node => hasClass(node, 'lyric-spacer'))
+    const pad = Number.parseFloat(spacer?.props.style?.height ?? '0')
+    if (selector === '.lyric-view .lyric-spacer') {
+      return { top: 100 - actualScrollTop + contentTranslation, height: pad, width: 320, left: 0 }
+    }
+    const match = selector.match(/^#lyric-line-(\d+)$/)
+    if (!match) return null
+    return { top: 100 + pad + Number(match[1]) * 80 - actualScrollTop + contentTranslation, height: 80, width: 320, left: 0 }
+  }
+  const createQuery = () => {
+    let selector
+    const requests = []
+    const query = {
+      select(value) { selector = value; return query },
+      boundingClientRect(callback) { requests.push({ selector, callback }); return query },
+      scrollOffset(callback) { requests.push({ selector, callback, scrollOffset: true }); return query },
+      exec(callback) {
+        const results = requests.map(request => {
+          const rect = request.scrollOffset ? { scrollTop: actualScrollTop } : measure(request.selector)
+          request.callback?.(rect)
+          return rect
+        })
+        callback?.(results)
+      },
+    }
+    return query
+  }
   vm.runInNewContext(source, {
     module, exports: module.exports,
     require: name => { assert.ok(deps[name], `Unexpected SFC dependency: ${name}`); return deps[name] },
-    uni: { getStorageSync() {}, getSystemInfoSync: () => ({ windowWidth: 390, windowHeight: 844 }), createSelectorQuery: () => query },
-    setTimeout, clearTimeout,
+    uni: { getStorageSync() {}, getSystemInfoSync: () => ({ windowWidth: 390, windowHeight: 844 }), createSelectorQuery: createQuery },
+    setTimeout: fakeSetTimeout, clearTimeout: id => timers.delete(id),
   }, { filename })
   const node = (type, text = '') => ({ type, text, children: [], props: {}, parent: null })
   const renderer = vue.createRenderer({
     createElement: type => node(type), createText: text => node('#text', text), createComment: text => node('#comment', text),
     setText: (node, text) => { node.text = text },
     setElementText: (node, text) => { node.text = text; node.children = [] },
-    patchProp: (node, key, previous, value) => { node.props[key] = value },
+    patchProp: (node, key, previous, value) => {
+      node.props[key] = value
+      if (measureLyrics && key === 'scroll-top' && value !== previous) {
+        contentTranslation = 0 // Model the previous animation settling on the new command.
+        actualScrollTop = value
+        scrollCommands++
+        node.props.onScroll?.({ detail: { scrollTop: value } })
+      }
+    },
     parentNode: node => node.parent,
     nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1] ?? null,
     insert(child, parent, anchor) {
@@ -232,14 +304,31 @@ function playerViewHarness() {
   app.component('scroll-view', {
     setup(props, { attrs, slots }) { return () => vue.h('scroll-view', attrs, slots.default?.()) },
   })
-  app.mount(root)
   const nodes = () => {
     const result = []
     const visit = node => { result.push(node); node.children.forEach(visit) }
     visit(root)
     return result
   }
-  return { state, app, nodes, text: () => nodes().filter(node => node.type !== '#comment').map(node => node.text).join('\n') }
+  app.mount(root)
+  return {
+    state, app, expanded, nodes, viewport, flush, advance, timers,
+    get actualScrollTop() { return actualScrollTop },
+    get scrollCommands() { return scrollCommands },
+    get viewportHeight() { return lyricViewportHeight },
+    resizeLyrics(height) { lyricViewportHeight = height },
+    lineCenter(index) {
+      const rect = measure(`#lyric-line-${index}`)
+      return rect.top + rect.height / 2 - 100
+    },
+    manualScroll(top) {
+      actualScrollTop = top
+      viewport().props.onScroll({ detail: { scrollTop: top } })
+    },
+    scrollWithoutEvent(top) { actualScrollTop = top },
+    animateContent(translation) { contentTranslation = translation },
+    text: () => nodes().filter(node => node.type !== '#comment').map(node => node.text).join('\n'),
+  }
 }
 
 test('the real player template shows and toggles synchronized and pure-text Chinese translations', async () => {
@@ -268,4 +357,137 @@ test('the real player template shows and toggles synchronized and pure-text Chin
     assert.equal(h.nodes().some(node => ['显示中文翻译', '隐藏中文翻译'].includes(node.props['aria-label'])), false)
     assert.ok(h.text().includes('Hello'))
   } finally { h.app.unmount() }
+})
+
+async function scrollingPlayer() {
+  const h = playerViewHarness({ measureLyrics: true })
+  h.state.currentTranslation = null
+  h.state.currentLyric = lyric({
+    content: Array.from({ length: 8 }, (_, index) => `[00:${String(index * 10).padStart(2, '0')}.00]Line ${index}`)
+      .join('\n').replace('[00:60.00]', '[01:00.00]').replace('[00:70.00]', '[01:10.00]'),
+  })
+  h.state.currentTime = 20
+  await h.flush()
+  return h
+}
+
+function assertCentered(h, index) {
+  assert.ok(Math.abs(h.lineCenter(index) - h.viewportHeight / 2) <= 1,
+    `Line ${index} center ${h.lineCenter(index)} should equal viewport center ${h.viewportHeight / 2}`)
+}
+
+test('lyric centering waits for spacer layout and handles first/last lines and resized viewports', async () => {
+  const h = await scrollingPlayer()
+  try {
+    assertCentered(h, 2)
+    h.state.currentTime = 0
+    await h.flush()
+    assertCentered(h, 0)
+    h.state.currentTime = 70
+    await h.flush()
+    assertCentered(h, 7)
+    h.resizeLyrics(400)
+    // Translation visibility changes trigger a fresh layout measurement in the real view.
+    h.state.currentTranslation = translation()
+    await h.flush()
+    h.nodes().find(node => node.props['aria-label'] === '隐藏中文翻译').props.onTap()
+    await h.flush()
+    assertCentered(h, 7)
+  } finally { h.app.unmount() }
+})
+
+test('manual lyric browsing survives line changes and a held touch, then follows the newest line after idle', async () => {
+  const h = await scrollingPlayer()
+  try {
+    h.viewport().props.onTouchstart()
+    h.manualScroll(420)
+    h.state.currentTime = 30
+    await h.flush()
+    assert.equal(h.actualScrollTop, 420)
+    await h.advance(5_000)
+    assert.equal(h.actualScrollTop, 420, 'holding a finger down must not start the return timer')
+    h.viewport().props.onTouchend()
+    await h.advance(1_500)
+    h.manualScroll(460) // Momentum after touchend counts as continued browsing.
+    await h.advance(2_999)
+    assert.equal(h.actualScrollTop, 460)
+    await h.advance(1)
+    assertCentered(h, 3)
+    assert.equal(h.state.isPlaying, false, 'returning to the lyric also works while paused')
+  } finally { h.app.unmount() }
+})
+
+test('lyric centering uses the measured scroll offset when scroll events lag behind the rendered position', async () => {
+  const h = await scrollingPlayer()
+  try {
+    assertCentered(h, 2)
+    // Browser scroll anchoring and the App rendering bridge can move the viewport
+    // before the matching scroll event reaches the component.
+    h.scrollWithoutEvent(h.actualScrollTop + 60)
+    h.state.currentTime = 30
+    await h.flush()
+    assertCentered(h, 3)
+  } finally { h.app.unmount() }
+})
+
+test('centering during an in-flight smooth scroll cancels the shared content translation', async () => {
+  const h = await scrollingPlayer()
+  try {
+    assertCentered(h, 2)
+    // uni-scroll-view animates its content with a transform independently of
+    // scrollTop. Both the top spacer and the lyric share this temporary shift.
+    h.animateContent(-90)
+    h.state.currentTime = 30
+    await h.flush()
+    assertCentered(h, 3)
+  } finally { h.app.unmount() }
+})
+
+test('wheel browsing resets idle return and restores the same previously bound scroll target', async () => {
+  const h = await scrollingPlayer()
+  try {
+    assertCentered(h, 2)
+    const centeredTop = h.actualScrollTop
+    h.viewport().props.onWheel()
+    h.manualScroll(350)
+    await h.advance(1_500)
+    h.viewport().props.onWheel()
+    h.manualScroll(400)
+    await h.advance(2_999)
+    assert.equal(h.actualScrollTop, 400)
+    await h.advance(1)
+    assert.equal(h.actualScrollTop, centeredTop)
+    assertCentered(h, 2)
+    const commands = h.scrollCommands
+    await h.advance(6_000)
+    assert.equal(h.scrollCommands, commands, 'programmatic scroll events must not restart a return loop')
+  } finally { h.app.unmount() }
+})
+
+test('tapping a lyric resumes following immediately and closing or unmounting clears delayed returns', async () => {
+  const h = await scrollingPlayer()
+  try {
+    h.viewport().props.onWheel()
+    h.manualScroll(460)
+    h.nodes().find(node => node.props.id === 'lyric-line-4').props.onTap()
+    await h.flush()
+    assert.equal(h.state.currentTime, 40)
+    assertCentered(h, 4)
+    await h.advance(600) // Let the lyric tap highlight expire.
+    h.viewport().props.onWheel()
+    h.manualScroll(100)
+    h.expanded.value = false
+    await h.flush()
+    assert.equal(h.timers.size, 0)
+    h.expanded.value = true
+    await h.flush()
+    assertCentered(h, 4)
+    h.viewport().props.onTouchstart()
+    h.manualScroll(200)
+    h.viewport().props.onTouchcancel()
+    h.app.unmount()
+    assert.equal(h.timers.size, 0)
+  } finally {
+    if (h.viewport()) h.app.unmount()
+  }
 })

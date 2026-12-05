@@ -46,15 +46,11 @@ public static class ClientIp
     }
 
     /// <summary>
-    /// 展示用局域网 IPv4：请求来源为 RFC 1918 IPv4 时优先采用，否则接受客户端的单值上报。
-    /// 共享地址、回环与 IPv6 不属于此字段；上报值不替换可信来源或参与限流。
+    /// 展示用局域网 IPv4：只接受客户端规范 RFC 1918 单值上报，不从 RemoteIp 推断设备地址。
+    /// 上报值仅为辅助信息，不替换可信来源或参与限流。
     /// </summary>
     public static string? ResolveLocalIpv4(HttpContext context)
     {
-        var source = context.Connection.RemoteIpAddress;
-        if (source?.IsIPv4MappedToIPv6 == true) source = source.MapToIPv4();
-        if (source is not null && IsLocalIpv4(source)) return source.ToString();
-
         var reported = context.Request.Headers["X-Client-Local-IPv4"];
         if (reported.Count != 1 || reported[0] is not { Length: >= 7 and <= 15 } value)
             return null;
@@ -80,6 +76,21 @@ public static class ClientIp
             && !(bytes[0] == 198 && bytes[1] is 18 or 19)
             && !(bytes[0] == 198 && bytes[1] == 51 && bytes[2] == 100)
             && !(bytes[0] == 203 && bytes[1] == 0 && bytes[2] == 113);
+    }
+
+    /// <summary>探测端点只签发公网 IPv4 或普通全局单播 IPv6；不读取客户端地址头。</summary>
+    public static bool IsPublicAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (ip.AddressFamily == AddressFamily.InterNetwork) return IsPublicIpv4(ip);
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6 || ip.ScopeId != 0) return false;
+        var bytes = ip.GetAddressBytes();
+        // 普通全局单播 2000::/3，排除文档、协议分配、6to4 和基准测试前缀。
+        return (bytes[0] & 0xe0) == 0x20
+            && !(bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] < 0x02)
+            && !(bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8)
+            && !(bytes[0] == 0x20 && bytes[1] == 0x02)
+            && !(bytes[0] == 0x3f && bytes[1] == 0xff && (bytes[2] & 0xf0) == 0);
     }
 
     /// <summary>100.64.0.0/10 为运营商 CGNAT / Tailscale 等使用的共享地址，不能据此判断 VPN。</summary>

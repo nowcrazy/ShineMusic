@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
+import AdminStatusTag from '@/components/common/AdminStatusTag.vue'
+import type { TagProps } from 'element-plus'
 /**
  * 导入审核：批量上传音频/歌词，跟踪处理状态，试听并修正元数据后发布或拒绝。
  */
@@ -22,14 +28,17 @@ import {
   uploadImportFilesBatch,
   bulkPublishCandidates,
   bulkReviewImportItems,
+  rescoreImportItems,
+  verifyImportScore,
   type BulkReviewAction,
 } from '@/services/admin-import'
 import { getUnmatchedTracks } from '@/services/admin-source-download'
 import UnmatchedTracksDialog from '@/components/UnmatchedTracksDialog.vue'
 import { describeError } from '@/services/errors'
+import { ApiError } from '@/services/http'
 import { loadCurrentUser } from '@/services/session'
 import { formatTime } from '@/utils/format'
-import type { ApiLibraryImportItem } from '@/types/api.generated'
+import type { ApiImportRescoreResult, ApiLibraryImportItem } from '@/types/api.generated'
 
 const statusTabs = [
   { name: '', label: '全部' },
@@ -55,7 +64,18 @@ const statusText: Record<string, string> = {
   processing_failed: '处理失败',
 }
 
-const statusTone: Record<string, string> = {
+function publicationRetryStatus(disposition: string): string {
+  if (disposition === 'scheduled') return '自动发布等待重试'
+  if (disposition === 'exhausted') return '自动发布重试已达上限'
+  return '自动发布已停止，等待人工审核'
+}
+
+function publicationRetryTime(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+}
+
+const statusTone: Record<string, TagProps['type']> = {
   pending_review: 'warning',
   ready_to_publish: 'success',
   pending_publication: 'warning',
@@ -84,6 +104,18 @@ const enriching = ref(false)
 const publishing = ref(false)
 const bulkPublishing = ref(false)
 const bulkReviewing = ref(false)
+const rescoreOpen = ref(false)
+const rescoreLoading = ref(false)
+const rescoreApplying = ref(false)
+const rescorePage = ref(1)
+const rescorePageSize = 50
+const rescoreIncludePublished = ref(false)
+const rescoreResult = ref<ApiImportRescoreResult | null>(null)
+const rescoreApplied = ref(false)
+const verifiedFields = ref<string[]>([])
+const verificationReason = ref('')
+const verifyingScore = ref(false)
+const savedReviewSnapshot = ref('')
 /** 表格多选：选中的导入条目。 */
 const selectedItems = ref<ApiLibraryImportItem[]>([])
 const forceFulfill = ref(false)
@@ -107,6 +139,7 @@ const form = reactive({
   translatedLyrics: '',
 })
 const originalLyricsChanged = computed(() => form.lyrics.trim() !== (current.value?.metadata.lyrics ?? ''))
+const reviewHasUnsavedChanges = computed(() => JSON.stringify(form) !== savedReviewSnapshot.value)
 watch(() => form.lyrics, () => { translationConfirmed.value = false })
 
 const uploadOpen = ref(false)
@@ -140,15 +173,39 @@ const canDismiss = (item: ApiLibraryImportItem) =>
 /** AutoScore 分段颜色：分数用于展示；是否自动发布由身份、完整性、质量和发布校验共同决定。 */
 function scoreTone(score: number | null | undefined) {
   if (score == null) return { color: 'var(--adm-text-3)', tone: 'info' as const, label: '未评' }
-  if (score >= 90) return { color: '#22c55e', tone: 'success' as const, label: '优' }
-  if (score >= 75) return { color: '#f59e0b', tone: 'warning' as const, label: '良' }
-  return { color: '#ef4444', tone: 'danger' as const, label: '低分' }
+  if (score >= 90) return { color: '#22c55e', tone: 'success' as const, label: '高分' }
+  if (score >= 75) return { color: '#f59e0b', tone: 'warning' as const, label: '待补充' }
+  return { color: '#ef4444', tone: 'danger' as const, label: '需核对' }
+}
+
+function scoreStatus(item: ApiLibraryImportItem) {
+  const breakdown = item.scoreBreakdown
+  if (!breakdown || (breakdown.policyVersion ?? 1) < 2) return '旧版评分 · 待重算'
+  if (!breakdown.isCurrent) return '评分已过期 · 待重算'
+  if (breakdown.verificationStatus === 'conflict') return '存在冲突'
+  if (breakdown.verificationStatus === 'matched') return '核验通过'
+  return '待核验'
+}
+
+function segmentStatus(status: string | null | undefined) {
+  return ({ missing: '缺失', invalid: '无效', unverified: '待核验', matched: '已核验', conflict: '存在冲突', not_applicable: '不适用' } as Record<string, string>)[status ?? ''] ?? '旧版依据'
+}
+
+function audioStatus(item: ApiLibraryImportItem) {
+  const status = item.scoreBreakdown?.audioCheck?.status
+  if (status === 'passed' || status === 'accepted') return '检查通过'
+  if (status === 'failed' || status === 'rejected') return '检查未通过'
+  return '未验证'
+}
+
+function toggleVerifiedField(field: string, checked: boolean) {
+  verifiedFields.value = checked ? [...new Set([...verifiedFields.value, field])] : verifiedFields.value.filter(value => value !== field)
 }
 
 /** 待审核条目统计：高分仅表示评分较高，不能单独代表自动发布资格。 */
 const pendingScoreStats = computed(() => {
   const pending = items.value.filter(i => i.status === 'pending_review')
-  const highScore = pending.filter(i => (i.autoScore ?? 0) >= 90).length
+  const highScore = pending.filter(i => (i.autoScore ?? 0) >= 90 && i.scoreBreakdown?.isCurrent && (i.scoreBreakdown.policyVersion ?? 1) >= 2).length
   const manual = pending.length - highScore
   return { total: pending.length, autoPublish: highScore, lowQuality: manual }
 })
@@ -161,14 +218,84 @@ function scoreSegments(bd: NonNullable<ApiLibraryImportItem['scoreBreakdown']>) 
     if (pct >= 0.5) return '#f59e0b'
     return '#ef4444'
   }
-  return [
-    { label: '歌曲名', score: bd.title.score, max: bd.title.maxScore, pct: (bd.title.score / bd.title.maxScore) * 100, reason: bd.title.reason, color: tone(bd.title) },
-    { label: '歌手', score: bd.artists.score, max: bd.artists.maxScore, pct: (bd.artists.score / bd.artists.maxScore) * 100, reason: bd.artists.reason, color: tone(bd.artists) },
-    { label: '专辑', score: bd.album.score, max: bd.album.maxScore, pct: (bd.album.score / bd.album.maxScore) * 100, reason: bd.album.reason, color: tone(bd.album) },
-    { label: '时长', score: bd.duration.score, max: bd.duration.maxScore, pct: (bd.duration.score / bd.duration.maxScore) * 100, reason: bd.duration.reason, color: tone(bd.duration) },
-    { label: '地区', score: bd.region.score, max: bd.region.maxScore, pct: (bd.region.score / bd.region.maxScore) * 100, reason: bd.region.reason, color: tone(bd.region) },
-    { label: '歌词', score: bd.lyrics.score, max: bd.lyrics.maxScore, pct: (bd.lyrics.score / bd.lyrics.maxScore) * 100, reason: bd.lyrics.reason, color: tone(bd.lyrics) },
+  const dimensions = [
+    { field: 'title', label: '歌曲名', value: bd.title },
+    { field: 'artists', label: '歌手', value: bd.artists },
+    { field: 'album', label: '专辑', value: bd.album },
+    { field: 'duration', label: '时长', value: bd.duration },
+    { field: 'releaseYear', label: '发行年', value: bd.releaseYear },
+    { field: 'artwork', label: '封面', value: bd.artwork },
+    { field: 'region', label: '地区', value: bd.region },
+    { field: 'lyrics', label: '歌词', value: bd.lyrics },
   ]
+  return dimensions.flatMap(({ field, label, value }) => value ? [{
+    field, label, score: value.score, max: value.maxScore,
+    pct: value.maxScore > 0 ? Math.min(100, Math.max(0, value.score / value.maxScore * 100)) : 0,
+    reason: value.reason, status: segmentStatus(value.status), rawStatus: value.status, color: tone(value),
+  }] : [])
+}
+
+async function previewScores() {
+  if (rescoreLoading.value || rescoreApplying.value) return
+  rescoreLoading.value = true
+  rescoreResult.value = null
+  rescoreApplied.value = false
+  try {
+    rescoreResult.value = await rescoreImportItems({ dryRun: true, page: rescorePage.value, pageSize: rescorePageSize, includePublished: rescoreIncludePublished.value })
+  } catch (error) {
+    ElMessage.error(describeError(error, '评分预览失败'))
+  } finally {
+    rescoreLoading.value = false
+  }
+}
+
+function openRescore() {
+  rescorePage.value = 1
+  rescoreOpen.value = true
+  void previewScores()
+}
+
+function changeRescoreScope() {
+  rescorePage.value = 1
+  void previewScores()
+}
+
+async function applyScores() {
+  if (!rescoreResult.value || rescoreLoading.value || rescoreApplying.value || rescoreApplied.value) return
+  rescoreApplying.value = true
+  try {
+    rescoreResult.value = await rescoreImportItems({ dryRun: false, page: rescorePage.value, pageSize: rescorePageSize, includePublished: rescoreIncludePublished.value, itemIds: rescoreResult.value.items.map(item => item.id) })
+    rescoreApplied.value = true
+    ElMessage.success(`已更新 ${rescoreResult.value.updated} 条评分，跳过 ${rescoreResult.value.skipped} 条`)
+    await loadItems()
+  } catch (error) {
+    ElMessage.error(describeError(error, '评分更新失败'))
+  } finally {
+    rescoreApplying.value = false
+  }
+}
+
+async function confirmVerifiedFields() {
+  const item = current.value
+  if (!item || !verifiedFields.value.length || verifyingScore.value || reviewHasUnsavedChanges.value) return
+  verifyingScore.value = true
+  try {
+    const updated = await verifyImportScore(item.id, { fields: [...verifiedFields.value], reason: verificationReason.value.trim() || null, expectedUpdatedAt: item.updatedAt })
+    const index = items.value.findIndex(row => row.id === updated.id)
+    if (index >= 0) items.value.splice(index, 1, updated)
+    openReview(updated)
+    ElMessage.success('已记录所选字段的人工核验')
+  } catch (error) {
+    ElMessage.error(describeError(error, '核验记录失败，请重试'))
+    if (error instanceof ApiError && error.status === 409) {
+      await loadItems()
+      const latest = items.value.find(row => row.id === item.id)
+      if (latest) openReview(latest)
+      else drawerOpen.value = false
+    }
+  } finally {
+    verifyingScore.value = false
+  }
 }
 
 function processingFailure(item: ApiLibraryImportItem): string {
@@ -235,6 +362,8 @@ function search() {
 }
 
 function openReview(item: ApiLibraryImportItem) {
+  verifiedFields.value = []
+  verificationReason.value = ''
   translationConfirmed.value = false
   current.value = item
   form.title = item.metadata.title ?? ''
@@ -254,6 +383,7 @@ function openReview(item: ApiLibraryImportItem) {
   form.translatedLyrics = item.metadata.translatedLyrics ?? ''
   forceFulfill.value = false
   overrideReason.value = ''
+  savedReviewSnapshot.value = JSON.stringify(form)
   drawerOpen.value = true
 }
 
@@ -308,6 +438,8 @@ async function saveMetadata() {
       extensionMetadata,
     })
     current.value = { ...updated }
+    savedReviewSnapshot.value = JSON.stringify(form)
+    verifiedFields.value = []
     replaceRow(current.value)
     fillForm(current.value)
     ElMessage.success('元数据已保存')
@@ -516,10 +648,13 @@ async function dismiss(item: ApiLibraryImportItem) {
 }
 
 function fillForm(item: ApiLibraryImportItem) {
+  verifiedFields.value = []
+  verificationReason.value = ''
   translationConfirmed.value = false
   form.title = item.metadata.title ?? ''
   form.artists = item.metadata.artists.join('、')
   form.albumTitle = item.metadata.albumTitle ?? ''
+  form.regionCategory = item.metadata.regionCategory ?? ''
   form.trackNumber = item.metadata.trackNumber ?? ''
   form.discNumber = item.metadata.discNumber ?? ''
   form.releaseYear = item.metadata.releaseYear ?? ''
@@ -531,6 +666,7 @@ function fillForm(item: ApiLibraryImportItem) {
   form.extensionMetadataText = JSON.stringify(item.metadata.extensionMetadata ?? {}, null, 2)
   form.lyrics = item.metadata.lyrics ?? ''
   form.translatedLyrics = item.metadata.translatedLyrics ?? ''
+  savedReviewSnapshot.value = JSON.stringify(form)
 }
 
 async function importTranslationFile(event: Event) {
@@ -623,16 +759,15 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>导入审核</h2>
-        <p>音频自动解析与校验，按需生成兼容副本；符合发布条件的自动入库，其余在此审核</p>
-      </div>
-      <div class="heading-actions">
-        <el-button :icon="Refresh" :loading="loading" @click="loadItems">刷新</el-button>
-        <el-button type="primary" :icon="Upload" @click="openUpload">上传音频</el-button>
-      </div>
-    </div>
+    <AdminPageHeader title="导入审核" description="音频自动解析与校验，按需生成兼容副本；符合发布条件的自动入库，其余在此审核">
+      <template #actions>
+        <div class="heading-actions">
+          <el-button :icon="Refresh" @click="openRescore">重新评分</el-button>
+          <el-button :icon="Refresh" :loading="loading" @click="loadItems">刷新</el-button>
+          <el-button type="primary" :icon="Upload" @click="openUpload">上传音频</el-button>
+        </div>
+      </template>
+    </AdminPageHeader>
 
     <el-alert
       v-if="unmatchedSummary.total > 0"
@@ -651,16 +786,14 @@ onMounted(() => {
       </el-tabs>
 
       <div class="toolbar">
-        <el-input
+        <AdminSearchInput
           v-model="keyword"
           placeholder="搜索曲名 / 艺人 / 专辑"
           clearable
           class="keyword-input"
           @keyup.enter="search"
           @clear="search"
-        >
-          <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
+        />
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
         <el-select
           v-model="activeStatus"
@@ -753,9 +886,7 @@ onMounted(() => {
         <el-table-column label="状态" prop="status" sortable="custom" width="120">
           <template #default="{ row }">
             <div class="status-cell">
-              <el-tag size="small" :type="(statusTone[row.status] as any) || 'info'">
-                {{ statusText[row.status] || row.status }}
-              </el-tag>
+              <AdminStatusTag :status="row.status" :labels="statusText" :tones="statusTone" size="small" />
               <el-tag
                 v-if="row.status === 'published' && row.autoPublished"
                 size="small"
@@ -766,18 +897,18 @@ onMounted(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="评分" prop="score" sortable="custom" width="90" align="center">
+        <el-table-column label="资料与匹配分" prop="score" sortable="custom" width="155" align="center">
           <template #default="{ row }">
             <template v-if="row.autoScore != null">
               <span
                 class="score-value"
                 :style="{ color: scoreTone(row.autoScore).color }"
-                :title="`自动评分 ${row.autoScore}/100 · ${scoreTone(row.autoScore).label}`"
+                :title="`资料与匹配评分 ${row.autoScore}/100 · ${scoreStatus(row)}`"
               >
                 {{ row.autoScore }}
               </span>
               <span class="score-label" :style="{ color: scoreTone(row.autoScore).color }">
-                {{ scoreTone(row.autoScore).label }}
+                {{ scoreStatus(row) }}
               </span>
             </template>
             <span v-else class="text-faint">—</span>
@@ -793,7 +924,12 @@ onMounted(() => {
         </el-table-column>
         <el-table-column label="失败原因" min-width="300">
           <template #default="{ row }">
-            <div v-if="row.status === 'processing_failed'" class="processing-failure" role="alert">
+            <div v-if="row.publicationRetry" class="processing-failure" role="alert">
+              <span>{{ publicationRetryStatus(row.publicationRetry.disposition) }} · {{ row.publicationRetry.attempts }}/{{ row.publicationRetry.maxAttempts }}</span>
+              <span>{{ row.publicationRetry.message }} ({{ row.publicationRetry.reason }})</span>
+              <span class="text-faint">{{ row.publicationRetry.nextRetryAtUtc ? `下次自动执行：${publicationRetryTime(row.publicationRetry.nextRetryAtUtc)}` : '不会继续自动重试，请核对原因后处理。' }}</span>
+            </div>
+            <div v-else-if="row.status === 'processing_failed'" class="processing-failure" role="alert">
               <span>{{ processingFailure(row) }}</span>
               <span v-if="row.transcode.errorCode" class="text-faint">{{ row.transcode.errorCode }}</span>
             </div>
@@ -819,18 +955,36 @@ onMounted(() => {
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :total="total"
-          :page-sizes="[100, 150, 200, 500, 1000]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="loadItems"
-          @size-change="changeTab"
-        />
-      </div>
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        @current-change="loadItems"
+        @size-change="changeTab"
+      />
     </div>
+
+    <el-dialog v-model="rescoreOpen" title="重新评分" width="min(980px, 96vw)" :close-on-click-modal="!rescoreApplying" :close-on-press-escape="!rescoreApplying" :show-close="!rescoreApplying">
+      <p class="score-explanation">先预览本页的旧分、新分和扣分原因，再应用评分。重算不会发布或下架歌曲，已发布记录保留原发布评分。</p>
+      <div class="rescore-toolbar">
+        <el-checkbox v-model="rescoreIncludePublished" :disabled="rescoreLoading || rescoreApplying" @change="changeRescoreScope">包含已发布记录</el-checkbox>
+        <el-button :loading="rescoreLoading" :disabled="rescoreApplying" @click="previewScores">刷新预览</el-button>
+      </div>
+      <el-table v-loading="rescoreLoading || rescoreApplying" :data="rescoreResult?.items ?? []" row-key="id" empty-text="没有可重算的记录" max-height="460">
+        <el-table-column label="条目" prop="id" min-width="215" />
+        <el-table-column label="旧分 → 新分" width="120"><template #default="{ row }">{{ row.oldScore ?? '未评' }} → {{ row.newScore }}</template></el-table-column>
+        <el-table-column label="核验状态" width="100"><template #default="{ row }">{{ row.verificationStatus === 'matched' ? '核验通过' : row.verificationStatus === 'conflict' ? '存在冲突' : '待核验' }}</template></el-table-column>
+        <el-table-column label="评分依据与变动" min-width="250"><template #default="{ row }"><span v-if="!row.changed">评分已是当前版本</span><div v-for="reason in row.reasons" :key="reason">{{ reason }}</div></template></el-table-column>
+      </el-table>
+      <div class="rescore-toolbar">
+        <span v-if="rescoreApplied">已更新 {{ rescoreResult?.updated ?? 0 }} 条，跳过 {{ rescoreResult?.skipped ?? 0 }} 条；处理中的条目可稍后重试。</span>
+        <el-pagination v-model:current-page="rescorePage" :page-size="rescorePageSize" :total="rescoreResult?.total ?? 0" :disabled="rescoreLoading || rescoreApplying" layout="total, prev, pager, next" @current-change="previewScores" />
+      </div>
+      <template #footer>
+        <el-button :disabled="rescoreApplying" @click="rescoreOpen = false">关闭</el-button>
+        <el-button type="primary" :loading="rescoreApplying" :disabled="rescoreLoading || rescoreApplied || !rescoreResult?.items.length" @click="applyScores">应用本页评分</el-button>
+      </template>
+    </el-dialog>
 
     <el-drawer v-model="drawerOpen" title="审核导入条目" size="min(620px, 100vw)" destroy-on-close>
       <template v-if="current">
@@ -848,6 +1002,11 @@ onMounted(() => {
         </el-alert>
 
         <div class="source-card">
+          <el-alert v-if="current.publicationRetry" :title="publicationRetryStatus(current.publicationRetry.disposition)" type="warning" :closable="false" show-icon>
+            <div>{{ current.publicationRetry.message }} ({{ current.publicationRetry.reason }})</div>
+            <div>发布尝试：{{ current.publicationRetry.attempts }}/{{ current.publicationRetry.maxAttempts }}</div>
+            <div>{{ current.publicationRetry.nextRetryAtUtc ? `下次自动执行：${publicationRetryTime(current.publicationRetry.nextRetryAtUtc)}` : '不会继续自动重试，请核对原因后处理。' }}</div>
+          </el-alert>
           <el-alert v-if="current.status === 'processing_failed'" :title="processingFailure(current)" type="error" :closable="false" show-icon />
           <div class="source-row">
             <span class="text-muted">源文件</span>
@@ -877,7 +1036,7 @@ onMounted(() => {
         <div v-if="current.autoScore != null || current.scoreBreakdown" class="score-card">
           <div class="score-card-header">
             <span class="score-card-title">
-              自动评分
+              资料与匹配评分
               <el-tag
                 v-if="current.autoPublished"
                 size="small"
@@ -893,6 +1052,12 @@ onMounted(() => {
             >{{ current.autoScore }}</span>
           </div>
 
+          <div class="score-verification">
+            <el-tag size="small" :type="current.scoreBreakdown?.verificationStatus === 'conflict' ? 'danger' : current.scoreBreakdown?.verificationStatus === 'matched' && current.scoreBreakdown?.isCurrent ? 'success' : 'warning'">{{ scoreStatus(current) }}</el-tag>
+            <span v-if="current.scoreBreakdown?.scoredAt" class="text-faint">评分时间：{{ publicationRetryTime(current.scoreBreakdown.scoredAt) }}</span>
+          </div>
+          <p class="score-explanation">分数反映资料完整度与匹配依据；自动发布还需通过核验和音频检查。</p>
+
           <template v-if="current.scoreBreakdown">
             <div class="score-segments">
               <div
@@ -901,7 +1066,7 @@ onMounted(() => {
                 class="score-seg"
               >
                 <div class="score-seg-head">
-                  <span class="score-seg-label">{{ seg.label }}</span>
+                  <span class="score-seg-label">{{ seg.label }} <span class="score-seg-status">{{ seg.status }}</span></span>
                   <span class="score-seg-val">{{ seg.score }}/{{ seg.max }}</span>
                 </div>
                 <div class="score-seg-bar">
@@ -911,10 +1076,21 @@ onMounted(() => {
                   />
                 </div>
                 <div v-if="seg.reason" class="score-seg-reason">{{ seg.reason }}</div>
+                <el-checkbox v-if="canReview(current) && (current.scoreBreakdown.policyVersion ?? 1) >= 2" :model-value="verifiedFields.includes(seg.field)" :disabled="reviewHasUnsavedChanges || verifyingScore || ['missing', 'invalid', 'conflict'].includes(seg.rawStatus ?? '')" @change="checked => toggleVerifiedField(seg.field, !!checked)">已人工核对</el-checkbox>
               </div>
             </div>
           </template>
           <div v-else class="score-no-breakdown">（详细分项数据未返回，可能是历史导入未重新评分）</div>
+          <div v-if="canReview(current) && (current.scoreBreakdown?.policyVersion ?? 1) >= 2" class="score-manual-verification">
+            <p class="score-explanation">只选择你已实际核对的字段。请先保存资料修改；修改资料后需重新核验。</p>
+            <el-input v-model="verificationReason" maxlength="500" placeholder="核验依据（可选）" :disabled="verifyingScore" />
+            <el-button :loading="verifyingScore" :disabled="!verifiedFields.length || reviewHasUnsavedChanges" @click="confirmVerifiedFields">确认所选字段</el-button>
+          </div>
+          <div class="audio-check" :class="{ 'audio-check-failed': ['failed', 'rejected'].includes(current.scoreBreakdown?.audioCheck?.status ?? '') }">
+            <strong>音频检查：{{ audioStatus(current) }}</strong>
+            <p v-for="message in current.scoreBreakdown?.audioCheck?.messages ?? []" :key="message">{{ message }}</p>
+            <p v-if="!current.scoreBreakdown?.audioCheck?.messages?.length">音频检查结果单独记录，元数据分数不代表音质或文件完整性。</p>
+          </div>
         </div>
 
         <el-form label-position="top" class="edit-form">
@@ -1027,8 +1203,7 @@ onMounted(() => {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="uploadOpen = false">取消</el-button>
-        <el-button type="primary" :loading="uploading" @click="submitUpload">开始上传</el-button>
+        <AdminDialogActions confirm-text="开始上传" :loading="uploading" @cancel="uploadOpen = false" @confirm="submitUpload" />
       </template>
     </el-dialog>
 
@@ -1191,6 +1366,15 @@ onMounted(() => {
   justify-content: space-between;
   align-items: center;
 }
+
+.score-verification { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.rescore-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin: 16px 0; font-size: 12px; color: var(--adm-text-2); }
+.score-manual-verification { display: grid; justify-items: start; gap: 8px; }
+.score-explanation { margin: 0; color: var(--adm-text-3); font-size: 12px; line-height: 1.6; }
+.score-seg-status { margin-left: 6px; color: var(--adm-text-3); font-weight: 400; }
+.audio-check { padding-top: 12px; border-top: 1px solid var(--adm-border); color: var(--adm-text-2); font-size: 12px; }
+.audio-check p { margin: 6px 0 0; line-height: 1.6; }
+.audio-check-failed strong { color: var(--el-color-danger); }
 
 .score-card-title {
   font-size: 13px;

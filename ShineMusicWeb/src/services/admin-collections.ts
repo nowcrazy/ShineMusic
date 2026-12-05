@@ -7,11 +7,12 @@
  * - DELETE /admin/collections/{id}       删除歌单
  * - PUT    /admin/collections/{id}/tracks 整体替换曲目（按数组顺序重排）
  *
- * 前台读取复用 services/catalog 的 getCollections/getCollection（匿名端点）。
+ * 管理端读取包含草稿和空歌单，使用独立管理员端点。
  */
 import type {
-  ApiCollectionDetail,
   ApiCollectionSummary,
+  ApiAdminCollectionDetail,
+  ApiAdminCollectionSummary,
   ApiPageResult,
   ApiTrack,
 } from '@/types/music'
@@ -69,15 +70,17 @@ export function searchTracksForCollection(query: string, page = 1, pageSize = 50
   return http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/tracks?${params.toString()}`)
 }
 
-/** 读取已发布歌单列表（管理端暂只有前台读取端点，未发布歌单不会出现在此列表）。 */
-export function listCollections(page = 1, pageSize = 50): Promise<ApiPageResult<ApiCollectionSummary>> {
+/** 读取全部精选歌单，支持名称和发布状态筛选。 */
+export function listCollections(page = 1, pageSize = 50, query = '', isPublished?: boolean): Promise<ApiPageResult<ApiAdminCollectionSummary>> {
   const params = new URLSearchParams()
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
-  return http.get<ApiPageResult<ApiCollectionSummary>>(`${API_PREFIX}/collections?${params.toString()}`)
+  if (query.trim()) params.set('q', query.trim())
+  if (isPublished !== undefined) params.set('isPublished', String(isPublished))
+  return http.get<ApiPageResult<ApiAdminCollectionSummary>>(`${API_PREFIX}/admin/collections?${params.toString()}`)
 }
 
 /** 读取歌单详情（含按顺序排列的曲目）。 */
-export function getCollectionDetail(collectionId: string): Promise<ApiCollectionDetail> {
-  return http.get<ApiCollectionDetail>(`${API_PREFIX}/collections/${collectionId}`)
+export function getCollectionDetail(collectionId: string): Promise<ApiAdminCollectionDetail> {
+  return http.get<ApiAdminCollectionDetail>(`${API_PREFIX}/admin/collections/${collectionId}`)
 }

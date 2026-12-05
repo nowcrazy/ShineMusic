@@ -3,12 +3,13 @@
   "profiles": {
     "ShineMusic.Api": {
       "commandName": "Project",
-      "dotnetRunMessages": true,
+      "dotnetRunMessages": false,
       "launchBrowser": false,
       "applicationUrl": "http://0.0.0.0:5180",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
-        "Auth__SigningKey": "ShineMusicDevLocalSigningKey_0123456789ABCDEF"
+        "Auth__SigningKey": "ShineMusicDevLocalSigningKey_0123456789ABCDEF",
+        "Logging__Console__LogLevel__Default": "None"
       }
     }
   }

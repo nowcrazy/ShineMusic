@@ -61,6 +61,7 @@ builder.Services.AddShineMusicAuthentication(builder.Configuration);
 // 启动数据初始化服务与管理员创建命令（Scoped，依赖 ISqlSugarClient / UserService）。
 builder.Services.AddScoped<StartupDataInitializer>();
 builder.Services.AddScoped<CreateAdminCommand>();
+builder.Services.AddScoped<ImportRescoreCommand>();
 // 启动引导抽成接口：生产实现见 Services/StartupBootstrap.cs；集成测试可替换为无 DB/MQ 依赖版本。
 builder.Services.AddSingleton<IStartupBootstrap, StartupBootstrap>();
 
@@ -138,6 +139,16 @@ if (args.Contains("--create-database", StringComparer.OrdinalIgnoreCase))
         app.Logger);
     if (!args.Contains("--create-admin", StringComparer.OrdinalIgnoreCase))
         return;
+}
+
+// Scores can be previewed before starting the web/worker or any startup data changes.
+if (args.Contains("--rescore-imports", StringComparer.OrdinalIgnoreCase))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var command = scope.ServiceProvider.GetRequiredService<ImportRescoreCommand>();
+    await command.ExecuteAsync(args.Contains("--apply-score-v2", StringComparer.OrdinalIgnoreCase),
+        args.Contains("--include-published", StringComparer.OrdinalIgnoreCase), CancellationToken.None);
+    return;
 }
 
 // ===== 启动引导：CodeFirst 建表 + 角色播种；媒体租约恢复由媒体组 HostedService 执行 =====

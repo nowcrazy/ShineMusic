@@ -42,6 +42,7 @@ public sealed class AdminLogsController : ControllerBase
             queryable = queryable.Where(e =>
                 e.Login.Contains(kw) || e.ClientIp.Contains(kw) ||
                 (e.PublicIpv4 != null && e.PublicIpv4.Contains(kw)) ||
+                (e.DirectIp != null && e.DirectIp.Contains(kw)) ||
                 (e.LocalIpv4 != null && e.LocalIpv4.Contains(kw)) ||
                 (e.DeviceInfo != null && e.DeviceInfo.Contains(kw)) ||
                 (e.ClientType != null && e.ClientType.Contains(platformKeyword)) ||
@@ -57,7 +58,9 @@ public sealed class AdminLogsController : ControllerBase
 
         var items = rows
             .Select(e => new LoginAuditItem(e.Id, e.Login, e.UserId, e.Result, e.Reason,
-                e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4))
+                e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4,
+                e.DirectIp, e.DirectIpStatus, e.DirectIpCheckedAtUtc, e.DirectIpReason,
+                e.LocalIpv4Status, e.LocalIpv4CheckedAtUtc, e.LocalIpv4Reason, e.LocalIpv4Source))
             .ToList();
         return Results.Ok(new PageResult<LoginAuditItem>(items, page, pageSize, total));
     }
@@ -90,6 +93,7 @@ public sealed class AdminLogsController : ControllerBase
                 (e.DetailsJson != null && e.DetailsJson.Contains(kw)) ||
                 (e.ClientIp != null && e.ClientIp.Contains(kw)) ||
                 (e.PublicIpv4 != null && e.PublicIpv4.Contains(kw)) ||
+                (e.DirectIp != null && e.DirectIp.Contains(kw)) ||
                 (e.LocalIpv4 != null && e.LocalIpv4.Contains(kw)) ||
                 (e.DeviceInfo != null && e.DeviceInfo.Contains(kw)) ||
                 (e.ClientType != null && e.ClientType.Contains(platformKeyword)) ||
@@ -133,7 +137,9 @@ public sealed class AdminLogsController : ControllerBase
             .Select(e => new OperationAuditItem(
                 e.Id, e.ActorUserId, actorMap.GetValueOrDefault(e.ActorUserId),
                 e.Action, e.ResourceType, e.ResourceId, resourceNames.GetValueOrDefault(ResourceKey(e)),
-                e.DetailsJson, e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4))
+                e.DetailsJson, e.ClientIp, e.ClientType, e.DeviceInfo, e.CreatedAtUtc, e.ClientPlatform, e.PublicIpv4, e.LocalIpv4,
+                e.DirectIp, e.DirectIpStatus, e.DirectIpCheckedAtUtc, e.DirectIpReason,
+                e.LocalIpv4Status, e.LocalIpv4CheckedAtUtc, e.LocalIpv4Reason, e.LocalIpv4Source))
             .ToList();
         return Results.Ok(new PageResult<OperationAuditItem>(items, page, pageSize, total));
     }

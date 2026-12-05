@@ -1,10 +1,14 @@
 <script setup lang="ts">
+import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 /**
  * 曲库管理：检索/筛选曲目，编辑元数据与封面，维护多语言歌词，删除曲目。
  */
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox, type UploadRequestOptions } from 'element-plus'
-import { Delete, Download, Edit, Headset, Plus, Refresh, Search, Upload } from '@element-plus/icons-vue'
+import { Delete, Download, Edit, Headset, Plus, Refresh, Search, Upload, VideoPlay, VideoPause } from '@element-plus/icons-vue'
 import {
   createTrackLyric,
   deleteAdminTrack,
@@ -20,6 +24,29 @@ import { describeError } from '@/services/errors'
 import { downloadAdminOriginalAudio } from '@/services/original-audio'
 import { formatTime } from '@/utils/format'
 import type { ApiLyric, ApiTrack } from '@/types/music'
+import { mapTrack } from '@/services/catalog'
+import { usePlayer } from '@/services/player'
+
+const player = usePlayer()
+function playRow(track: ApiTrack) {
+  if (player.state.currentTrack?.id === track.id) player.togglePlayback()
+  else player.playTrack(mapTrack(track), tracks.value.map(mapTrack))
+}
+function playRowOnDoubleClick(track: ApiTrack, _column: unknown, event: MouseEvent) {
+  const target = event.target
+  if (target instanceof Element && target.closest('button, a, input, select, textarea, [role="button"], [data-prevent-row-play]')) return
+  if (player.state.currentTrack?.id === track.id) {
+    if (!player.state.isPlaying && !player.state.isLoading) player.togglePlayback()
+    return
+  }
+  player.playTrack(mapTrack(track), tracks.value.map(mapTrack))
+}
+function trackRowClassName({ row }: { row: ApiTrack }) {
+  return player.state.currentTrack?.id === row.id ? 'current-track' : ''
+}
+function playPage() {
+  player.playQueue(tracks.value.map(mapTrack))
+}
 
 const loading = ref(false)
 const tracks = ref<ApiTrack[]>([])
@@ -92,6 +119,19 @@ function originalLyricLabel(lyric: ApiLyric) {
 
 const artistText = (track: ApiTrack) => track.artists.map((artist) => artist.name).join('、') || '未知艺人'
 
+function missingCoreMetadata(track: ApiTrack) {
+  const labels: Record<string, string> = { title: '曲名', artists: '艺人', album: '专辑', releaseYear: '发行年', artwork: '封面' }
+  if (track.missingCoreMetadata != null) return track.missingCoreMetadata.map(field => labels[field] ?? field).join('、')
+  const missing: string[] = []
+  if (!track.title.trim()) missing.push('曲名')
+  if (!track.artists.some(artist => artist.name.trim())) missing.push('艺人')
+  if (!track.album?.title.trim()) missing.push('专辑')
+  if (track.releaseYear == null || track.releaseYear < 1800 || track.releaseYear > 2200) missing.push('发行年')
+  if (!track.artworkUrl?.trim()) missing.push('封面')
+  return missing.join('、')
+}
+const filterMismatch = computed(() => missingMetadata.value && tracks.value.some(track => !missingCoreMetadata(track)))
+
 async function loadTracks() {
   loading.value = true
   try {
@@ -102,6 +142,12 @@ async function loadTracks() {
       page: page.value,
       pageSize: pageSize.value,
     })
+    const lastPage = Math.max(1, Math.ceil(result.total / pageSize.value))
+    if (!result.items.length && page.value > lastPage) {
+      page.value = lastPage
+      await loadTracks()
+      return
+    }
     tracks.value = [...result.items]
     total.value = result.total
   } catch (error) {
@@ -182,6 +228,7 @@ async function saveTrack() {
     form.artworkUrl = updated.artworkUrl ?? ''
     form.artworkId = ''
     ElMessage.success('曲目已保存')
+    if (missingMetadata.value) await loadTracks()
   } catch (error) {
     ElMessage.error(describeError(error, '保存失败'))
   } finally {
@@ -202,6 +249,7 @@ async function handleCoverUpload(options: UploadRequestOptions) {
     if (index >= 0) tracks.value.splice(index, 1, updated)
     editing.value = updated
     ElMessage.success('封面已更新')
+    if (missingMetadata.value) await loadTracks()
   } catch (error) {
     ElMessage.error(describeError(error, '封面上传失败'))
   } finally {
@@ -221,6 +269,7 @@ async function removeTrack(track: ApiTrack) {
   }
   try {
     await deleteAdminTrack(track.id)
+    player.removeFromQueue(track.id)
     ElMessage.success('曲目已删除')
     if (editing.value?.id === track.id) drawerOpen.value = false
     await loadTracks()
@@ -350,52 +399,64 @@ onMounted(loadTracks)
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>曲库管理</h2>
-        <p>检索、修正曲目元数据，维护封面与歌词</p>
-      </div>
-      <el-button :icon="Refresh" :loading="loading" @click="loadTracks">刷新</el-button>
-    </div>
+    <AdminPageHeader title="曲库管理" description="检索、修正曲目元数据，维护封面与歌词">
+      <template #actions>
+        <el-button :icon="Refresh" :loading="loading" @click="loadTracks">刷新</el-button>
+      </template>
+    </AdminPageHeader>
 
     <div class="panel">
       <div class="filter-bar">
-        <el-input
+        <AdminSearchInput
           v-model="query"
           placeholder="搜索曲名 / 艺人 / 专辑"
           clearable
           style="width: 280px"
           @keyup.enter="search"
           @clear="search"
-        >
-          <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
-        <el-checkbox v-model="missingMetadata" @change="search">仅缺元数据</el-checkbox>
+        />
+        <el-tooltip content="筛选缺少曲名、艺人、专辑、发行年或封面的曲目；曲序、碟序、流派为可选信息。" placement="top">
+          <el-checkbox v-model="missingMetadata" @change="search">仅缺核心元数据</el-checkbox>
+        </el-tooltip>
         <el-checkbox v-model="duplicates" @change="search">仅重复项</el-checkbox>
         <el-button type="primary" :icon="Search" @click="search">查询</el-button>
+        <el-button :icon="VideoPlay" :disabled="loading || !tracks.length" @click="playPage">播放本页</el-button>
+        <span class="play-hint"><el-icon><Headset /></el-icon>双击歌曲播放</span>
         <span class="text-muted total">共 {{ total }} 首</span>
       </div>
+      <el-alert v-if="filterMismatch" class="filter-mismatch" type="warning" :closable="false" show-icon title="部分结果与当前筛选规则不一致，请更新服务后重试。" />
 
       <el-table
         v-loading="loading"
+        class="catalog-table"
         :data="tracks"
+        :row-class-name="trackRowClassName"
         style="width: 100%; margin-top: 16px"
         row-key="id"
-        empty-text="没有匹配的曲目"
+        :empty-text="missingMetadata ? '没有符合条件的核心元数据缺失曲目' : '没有匹配的曲目'"
+        @row-dblclick="playRowOnDoubleClick"
       >
         <el-table-column label="封面" width="76">
           <template #default="{ row }">
-            <div class="cover">
+            <div class="cover track-cover">
               <img v-if="row.artworkUrl" :src="resolveUrl(row.artworkUrl)" alt="" />
               <el-icon v-if="!row.artworkUrl"><Headset /></el-icon>
+              <span
+                v-if="player.state.currentTrack?.id === row.id && (player.state.isPlaying || player.state.isLoading)"
+                class="cover-playing" :class="{ 'is-playing': player.state.isPlaying }" aria-hidden="true"
+              ><i /><i /><i /></span>
             </div>
           </template>
         </el-table-column>
         <el-table-column label="曲名" prop="title" sortable min-width="200">
           <template #default="{ row }">
             <div class="title-cell">
-              <strong>{{ row.title }}</strong>
+              <div class="title-line">
+                <strong :title="row.title">{{ row.title }}</strong>
+                <el-tag v-if="player.state.currentTrack?.id === row.id" class="play-state-tag" size="small" :type="player.state.audioError ? 'danger' : 'success'">{{ player.state.isLoading ? '加载中' : player.state.isPlaying ? '正在播放' : player.state.audioError ? '播放失败' : '已暂停' }}</el-tag>
+              </div>
               <span class="text-faint mono">{{ row.id }}</span>
+              <span v-if="missingMetadata && missingCoreMetadata(row)" class="metadata-missing">缺少：{{ missingCoreMetadata(row) }}</span>
             </div>
           </template>
         </el-table-column>
@@ -411,8 +472,9 @@ onMounted(loadTracks)
         <el-table-column label="年份" prop="releaseYear" sortable width="80">
           <template #default="{ row }">{{ row.releaseYear ?? '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="340" fixed="right">
           <template #default="{ row }">
+            <el-button link type="primary" :icon="player.state.currentTrack?.id === row.id && player.state.isPlaying ? VideoPause : VideoPlay" @click="playRow(row)">{{ player.state.currentTrack?.id === row.id && (player.state.isPlaying || player.state.isLoading) ? '暂停' : '播放' }}</el-button>
             <el-button link type="primary" :icon="Edit" @click="openEditor(row)">编辑</el-button>
             <el-button link type="primary" :icon="Download" :loading="downloadingId === row.id" :disabled="!!downloadingId && downloadingId !== row.id" @click="downloadOriginal(row)">下载原件</el-button>
             <el-button link type="danger" :icon="Delete" @click="removeTrack(row)">删除</el-button>
@@ -420,17 +482,13 @@ onMounted(loadTracks)
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :total="total"
-          :page-sizes="[100, 150, 200, 500, 1000]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="loadTracks"
-          @size-change="search"
-        />
-      </div>
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        @current-change="loadTracks"
+        @size-change="search"
+      />
     </div>
 
     <el-drawer v-model="drawerOpen" title="编辑曲目" size="560px" destroy-on-close>
@@ -563,16 +621,53 @@ onMounted(loadTracks)
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="lyricDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="lyricSaving" @click="saveLyric">
-          {{ lyricForm.id ? '保存' : '新增' }}
-        </el-button>
+        <AdminDialogActions
+          :confirm-text="lyricForm.id ? '保存' : '新增'"
+          :loading="lyricSaving"
+          @cancel="lyricDialogOpen = false"
+          @confirm="saveLyric"
+        />
       </template>
     </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.play-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--adm-text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.catalog-table :deep(.el-table__body .el-table__row) {
+  cursor: pointer;
+}
+
+.catalog-table :deep(.current-track > td.el-table__cell) {
+  background: var(--adm-primary-soft);
+}
+
+.catalog-table :deep(.el-table__body tr.current-track:hover > td.el-table__cell) {
+  background: var(--el-color-primary-light-8);
+}
+
+.catalog-table :deep(.current-track > td.el-table__cell:first-child) {
+  box-shadow: inset 3px 0 var(--adm-primary);
+}
+
+@media (max-width: 760px) {
+  .catalog-table :deep(.el-table-fixed-column--right) {
+    position: static !important;
+  }
+
+  .catalog-table :deep(.el-table-fixed-column--right::before) {
+    display: none;
+  }
+}
+
 .total {
   margin-left: auto;
   font-size: 13px;
@@ -595,6 +690,46 @@ onMounted(loadTracks)
   object-fit: cover;
 }
 
+.track-cover {
+  position: relative;
+  border-radius: 9px;
+  box-shadow: 0 2px 6px rgb(20 34 29 / 7%);
+}
+
+.cover-playing {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 3px;
+  padding-bottom: 12px;
+  background: rgb(9 36 25 / 42%);
+}
+
+.cover-playing i {
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: #fff;
+  transform-origin: bottom;
+}
+
+.cover-playing i:nth-child(2) { height: 18px; }
+.cover-playing i:nth-child(3) { height: 9px; }
+.cover-playing.is-playing i { animation: playback-bars .8s ease-in-out infinite alternate; }
+.cover-playing.is-playing i:nth-child(2) { animation-delay: -.4s; }
+.cover-playing.is-playing i:nth-child(3) { animation-delay: -.2s; }
+
+@keyframes playback-bars {
+  from { transform: scaleY(.45); }
+  to { transform: scaleY(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cover-playing.is-playing i { animation: none; }
+}
+
 .cover-lg {
   width: 96px;
   height: 96px;
@@ -605,9 +740,26 @@ onMounted(loadTracks)
 .title-cell {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 5px;
   min-width: 0;
 }
+
+.title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.play-state-tag { flex: 0 0 auto; }
+
+.title-cell > .mono { font-size: 11px; }
+
+.metadata-missing {
+  color: var(--el-color-warning-dark-2);
+  font-size: 12px;
+}
+.filter-mismatch { margin-top: 14px; }
 
 .title-cell strong {
   overflow: hidden;

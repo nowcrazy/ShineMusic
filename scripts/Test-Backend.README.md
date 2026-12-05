@@ -1,5 +1,7 @@
 # Isolated backend verification
 
+Updated: 2026-12-05.
+
 Run this script with Windows PowerShell 5.1 or PowerShell 7 from a local checkout:
 
 ```powershell
@@ -7,12 +9,27 @@ Run this script with Windows PowerShell 5.1 or PowerShell 7 from a local checkou
 ```
 
 For a Windows verification gate, invoke a separate process so `$LASTEXITCODE`
-reliably reports both test failures and setup/cleanup errors. If the Release
-build has already passed, replace the bare `dotnet test` gate with:
+reliably reports both test failures and setup/cleanup errors. Keep the default
+build enabled so this run compiles the current isolated Release test graph:
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -SkipBuild -PostgresPort 45440
-if ($LASTEXITCODE -ne 0) { $fail += 'Backend test gate failed.' }
+powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1
+if ($LASTEXITCODE -ne 0) { throw 'Backend test gate failed.' }
+```
+
+Use `-SkipBuild` only after the same current source has successfully built the
+isolated Release test project and its dependencies with the same `ArtifactsPath`
+and build configuration. An earlier normal API/Worker Release build, or stale
+test output from a previous run, is not enough. A standalone test build is:
+
+```powershell
+& {
+    dotnet build ./ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj --configuration Release
+    if ($LASTEXITCODE -ne 0) { throw 'Isolated Release test build failed.' }
+    # The source and output selection must remain unchanged between these commands.
+    powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -SkipBuild
+    if ($LASTEXITCODE -ne 0) { throw 'Backend test gate failed.' }
+}
 ```
 
 Omit `-PostgresPort` to let Docker allocate a free localhost port automatically.
@@ -65,8 +82,8 @@ Existing process values are restored when the script exits.
 
 The default run builds the isolated Release test project and its application
 dependencies, then executes all backend tests. It does not build the normal API
-or Worker outputs. Use `-SkipBuild` only when a matching Release test build is
-already available.
+or Worker outputs. Use `-SkipBuild` only when a matching current isolated Release
+test build is already available with the same output selection.
 A uniquely named `backend-isolation-...trx` report is written under
 `ShineMusicApi/.artifacts/test-results`; `-ResultsDirectory` can select another
 directory, with relative paths resolved from the repository root.

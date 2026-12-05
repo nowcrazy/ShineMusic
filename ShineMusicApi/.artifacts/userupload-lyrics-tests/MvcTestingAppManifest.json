@@ -1,8 +1,0 @@
-{
-  "ShineMusic.Api, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Learn\\ShineMusic\\ShineMusicApi\\ShineMusic.Api",
-  "ShineMusic.Common, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Learn\\ShineMusic\\ShineMusicApi\\ShineMusic.Common",
-  "ShineMusic.Model, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Learn\\ShineMusic\\ShineMusicApi\\ShineMusic.Model",
-  "ShineMusic.Repository, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Learn\\ShineMusic\\ShineMusicApi\\ShineMusic.Repository",
-  "ShineMusic.Service, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Learn\\ShineMusic\\ShineMusicApi\\ShineMusic.Service",
-  "ShineMusic.Tasks, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null": "C:\\Learn\\ShineMusic\\ShineMusicApi\\ShineMusic.Tasks"
-}

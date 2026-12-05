@@ -5,7 +5,7 @@
  * 对应后端接口：services/library 的 getPlaylist / renamePlaylist / deletePlaylist / removePlaylistTrack。
  */
 import { ref } from 'vue'
-import { onLoad, onUnload } from '@dcloudio/uni-app'
+import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
 import { ListMusic, Loader, Pencil, Play, Plus, Trash2, X } from 'lucide-vue-next'
 import TrackRow from '@/components/TrackRow.vue'
@@ -39,6 +39,7 @@ const rows = ref<Row[]>([])
 
 // 下载进行中的 pending 轮询定时器（8s）
 let pollTimer: ReturnType<typeof setTimeout> | null = null
+let refreshAfterPickingTracks = false
 
 /** 按原歌单顺序合并正式曲目与 pending 行：pending.sortOrder 命中的槽位渲染 pending，否则顺序取下一首正式曲目。 */
 function buildRows() {
@@ -83,6 +84,13 @@ onLoad((options) => {
     return
   }
   void load()
+})
+
+// 从添加曲目页返回时同步曲目和默认封面，首次进入仍由 onLoad 加载。
+onShow(() => {
+  if (!refreshAfterPickingTracks) return
+  refreshAfterPickingTracks = false
+  void load(false)
 })
 
 /**
@@ -164,19 +172,21 @@ function handleDelete() {
 
 /** 跳转“挑选歌曲”页，并透传当前歌单 id */
 function goPickTracks() {
+  refreshAfterPickingTracks = true
   uni.navigateTo({ url: `/pages/playlist/pick-track?id=${playlistId.value}` })
 }
 
 /**
  * 移除歌单中的单曲
  * @param track 要移除的曲目
- * 关键副作用：接口成功后直接本地过滤掉该行（成功即更新，失败保留并 toast）
+ * 关键副作用：接口成功后移除该行，再刷新详情以同步首曲变化后的默认封面
  */
 async function handleRemove(track: Track) {
   try {
     await removePlaylistTrack(playlistId.value, track.id)
     tracks.value = tracks.value.filter((item) => item.id !== track.id) // 成功后本地移除
     rows.value = rows.value.filter((row) => row.kind !== 'track' || row.track.id !== track.id)
+    await load(false)
   } catch {
     uni.showToast({ title: t('playlistPage.removeFailed'), icon: 'none' })
   }

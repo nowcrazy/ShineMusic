@@ -7,7 +7,19 @@
  */
 import { API_PREFIX, http } from './http'
 
-export interface LoginAuditItem {
+/** 两类探测互相独立；旧记录为空，不推断历史采集状态。 */
+export interface AuditNetworkProbe {
+  directIp?: string | null
+  directIpStatus?: string | null
+  directIpCheckedAtUtc?: string | null
+  directIpReason?: string | null
+  localIpv4Status?: string | null
+  localIpv4CheckedAtUtc?: string | null
+  localIpv4Reason?: string | null
+  localIpv4Source?: string | null
+}
+
+export interface LoginAuditItem extends AuditNetworkProbe {
   id: string
   login: string
   userId: string | null
@@ -24,7 +36,7 @@ export interface LoginAuditItem {
   createdAtUtc: string
 }
 
-export interface OperationAuditItem {
+export interface OperationAuditItem extends AuditNetworkProbe {
   id: string
   actorUserId: string
   actorName: string | null

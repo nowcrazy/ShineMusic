@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
 /**
  * 管理后台主布局：左侧固定导航 + 顶部访问标签条与账号菜单 + 右侧内容区。
  */
@@ -31,8 +32,9 @@ import {
 } from '@element-plus/icons-vue'
 import { useAdminStore } from '@/stores/admin'
 import { currentUser, loadCurrentUser, logout } from '@/services/session'
-import { resolveUrl } from '@/services/http'
+import { useCurrentAvatar } from '@/services/avatar'
 import { changePassword, deleteAvatar, updateDisplayName, uploadAvatar } from '@/services/profile'
+import AdminPlayerBar from '@/components/AdminPlayerBar.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -49,24 +51,31 @@ onUnmounted(() => compactQuery?.removeEventListener('change', adaptSidebar))
 
 const menuGroups = [
   {
-    index: 'content',
-    label: '内容管理',
+    index: 'library',
+    label: '曲库与推荐',
     icon: Headset,
     items: [
       { path: '/catalog', label: '曲库管理', icon: Headset },
-      { path: '/import', label: '导入审核', icon: UploadFilled },
-      { path: '/library-candidates', label: '公共曲库待选', icon: Headset },
-      { path: '/collections', label: '精选歌单', icon: Collection },
+      { path: '/playlists', label: '歌单管理', icon: Collection },
       { path: '/recommendation-settings', label: '推荐策略', icon: Odometer },
     ],
   },
   {
     index: 'acquisition',
-    label: '内容获取',
+    label: '音源采集',
     icon: Download,
     items: [
       { path: '/source-download', label: '音源抓歌', icon: Download },
       { path: '/playlist-import', label: '歌单解析', icon: Link },
+    ],
+  },
+  {
+    index: 'review',
+    label: '入库审核',
+    icon: UploadFilled,
+    items: [
+      { path: '/import', label: '导入审核', icon: UploadFilled },
+      { path: '/library-candidates', label: '公共收录审核', icon: Headset },
     ],
   },
   {
@@ -81,20 +90,46 @@ const menuGroups = [
   },
   {
     index: 'system',
-    label: '系统管理',
+    label: '系统运维',
     icon: Coin,
     items: [
       { path: '/storage', label: '存储治理', icon: Coin },
-      { path: '/logs', label: '日志管理', icon: Document },
       { path: '/mq', label: '消息队列', icon: Bell },
+      { path: '/logs', label: '日志管理', icon: Document },
     ],
   },
 ]
 
-const userName = computed(() => currentUser.value?.displayName || currentUser.value?.email || '管理员')
-const avatarSrc = computed(() =>
-  currentUser.value?.avatarUrl ? resolveUrl(currentUser.value.avatarUrl) : undefined,
+const routeGroupIndex = new Map(
+  menuGroups.flatMap((group) => group.items.map((item) => [item.path, group.index] as const)),
 )
+const menuRef = ref<{ open: (index: string) => void; close: (index: string) => void } | null>(null)
+
+function syncExpandedGroup(path: string) {
+  const activeGroup = routeGroupIndex.get(path)
+  if (activeGroup) {
+    // In collapsed mode the menu's opened state controls the floating popover.
+    // Keep it closed after route changes; the active item still updates from route.path.
+    if (store.sidebarCollapsed) return
+    menuRef.value?.open(activeGroup)
+    return
+  }
+
+  // The dashboard is a direct entry, so it leaves every business group closed.
+  for (const group of menuGroups) menuRef.value?.close(group.index)
+}
+
+watch(() => route.path, syncExpandedGroup, { immediate: true })
+watch(
+  () => store.sidebarCollapsed,
+  (collapsed) => {
+    if (!collapsed) syncExpandedGroup(route.path)
+  },
+)
+onMounted(() => syncExpandedGroup(route.path))
+
+const userName = computed(() => currentUser.value?.displayName || currentUser.value?.email || '管理员')
+const { avatarSrc, loadCurrentAvatar } = useCurrentAvatar()
 
 // 面包屑历史：每次进入新页面（按路径去重）记录一条，点击可跳回对应页面。
 watch(
@@ -157,6 +192,11 @@ const avatarDialogVisible = ref(false)
 const avatarSaving = ref(false)
 const avatarFileInput = ref<HTMLInputElement | null>(null)
 
+function openAvatarDialog() {
+  avatarDialogVisible.value = true
+  void loadCurrentAvatar()
+}
+
 function pickAvatarFile() {
   avatarFileInput.value?.click()
 }
@@ -175,6 +215,7 @@ async function onAvatarFileChange(event: Event) {
   try {
     await uploadAvatar(objectUrl)
     await loadCurrentUser()
+    await loadCurrentAvatar()
     ElMessage.success('头像已更新')
     avatarDialogVisible.value = false
   } catch (e) {
@@ -190,6 +231,7 @@ async function removeAvatar() {
   try {
     await deleteAvatar()
     await loadCurrentUser()
+    await loadCurrentAvatar()
     ElMessage.success('头像已删除')
     avatarDialogVisible.value = false
   } catch (e) {
@@ -259,8 +301,10 @@ async function handleLogout() {
       </div>
 
       <el-menu
+        ref="menuRef"
         :default-active="route.path"
         :collapse="store.sidebarCollapsed"
+        unique-opened
         router
         class="menu"
         background-color="transparent"
@@ -329,7 +373,7 @@ async function handleLogout() {
 
         <el-dropdown trigger="click">
           <span class="account">
-            <el-avatar :size="30" class="avatar" :src="avatarSrc">
+            <el-avatar :size="30" class="avatar" :src="avatarSrc" alt="当前头像">
               <el-icon><User /></el-icon>
             </el-avatar>
             <span class="account-name">{{ userName }}</span>
@@ -344,7 +388,7 @@ async function handleLogout() {
                 <el-icon><EditPen /></el-icon>
                 修改昵称
               </el-dropdown-item>
-              <el-dropdown-item @click="avatarDialogVisible = true">
+              <el-dropdown-item @click="openAvatarDialog">
                 <el-icon><Picture /></el-icon>
                 修改头像
               </el-dropdown-item>
@@ -364,6 +408,7 @@ async function handleLogout() {
       <el-main class="main">
         <router-view />
       </el-main>
+      <AdminPlayerBar />
     </el-container>
 
     <!-- 修改昵称 -->
@@ -374,17 +419,17 @@ async function handleLogout() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="nameDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="nameSaving" @click="saveDisplayName">保存</el-button>
+        <AdminDialogActions :loading="nameSaving" @cancel="nameDialogVisible = false" @confirm="saveDisplayName" />
       </template>
     </el-dialog>
 
     <!-- 修改头像 -->
     <el-dialog v-model="avatarDialogVisible" title="修改头像" width="400px" append-to-body>
       <div class="avatar-dialog">
-        <el-avatar :size="96" :src="avatarSrc" class="avatar-preview">
+        <el-avatar :size="96" :src="avatarSrc" class="avatar-preview" alt="当前头像">
           <el-icon :size="40"><User /></el-icon>
         </el-avatar>
+        <p class="avatar-label">当前头像</p>
         <p class="avatar-tip">支持 JPEG / PNG / WebP，文件不超过 2MB</p>
         <div class="avatar-actions">
           <el-button type="primary" :loading="avatarSaving" @click="pickAvatarFile">上传新头像</el-button>
@@ -416,8 +461,7 @@ async function handleLogout() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="passwordDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="passwordSaving" @click="savePassword">保存</el-button>
+        <AdminDialogActions :loading="passwordSaving" @cancel="passwordDialogVisible = false" @confirm="savePassword" />
       </template>
     </el-dialog>
   </el-container>
@@ -659,6 +703,12 @@ async function handleLogout() {
 .avatar-preview {
   background: var(--adm-primary-soft);
   color: var(--adm-primary);
+}
+
+.avatar-label {
+  margin: 0;
+  color: var(--adm-text);
+  font-size: 14px;
 }
 
 .avatar-tip {

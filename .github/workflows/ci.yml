@@ -66,7 +66,7 @@ jobs:
   app:
     name: App 前端（契约漂移 + i18n 残留 + 类型检查 + App 构建）
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: ShineMusicApp
@@ -90,6 +90,9 @@ jobs:
       # 防止依赖漂移悄悄溜进构建。
       - name: 安装依赖
         run: yarn install --frozen-lockfile
+
+      - name: 安装 Playwright Chromium
+        run: yarn playwright install --with-deps chromium
 
       # 契约漂移检测：重新跑一遍生成器，与仓库中的 api.generated.ts 比对。
       # 后端改了 DTO 却没重新生成/提交前端契约时，这里失败。
@@ -120,6 +123,19 @@ jobs:
 
       - name: 原件导出与 Android 保存回归
         run: yarn test:original-audio
+
+      - name: App H5 浏览器冒烟测试
+        run: yarn test:e2e
+
+      - name: 上传 Playwright 失败报告
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-h5-playwright-report
+          path: |
+            ShineMusicApp/playwright-report/**
+            ShineMusicApp/test-results/**
+          if-no-files-found: ignore
 
       # i18n 防回退闸门：新增 UI 中文串必须进语言包并接线，
       # 基线 = 有意保留的逻辑匹配值白名单（见 scripts/i18n-residual-baseline.json）。

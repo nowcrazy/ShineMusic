@@ -4,7 +4,10 @@
  */
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { Monitor, Refresh, Search } from '@element-plus/icons-vue'
+import { Monitor, Refresh } from '@element-plus/icons-vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 import {
   ActionFilterOptions,
   ActionLabel,
@@ -21,6 +24,8 @@ import { describeError } from '@/services/errors'
 import { formatDateTime } from '@/utils/format'
 import { describeIp } from '@/utils/ip'
 import { clientPlatformLabel } from '@/utils/client-platform'
+import AuditNetworkStatus from '@/components/AuditNetworkStatus.vue'
+import { probeStatusLabel } from '@/utils/network-probe'
 
 const activeTab = ref<'login' | 'operation'>('login')
 
@@ -104,7 +109,7 @@ function clientTag(clientType: string | null) {
 }
 
 function ipSortValue(row: LoginAuditItem | OperationAuditItem): string {
-  return row.publicIpv4 || row.ip || ''
+  return row.ip || ''
 }
 
 /** GUID 文本：详情里的裸 Id 不再重复展示，由「对象」列呈现可读名称。 */
@@ -161,19 +166,17 @@ onMounted(loadLogin)
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>日志管理</h2>
-        <p>登录审计（成功 / 失败、IP 与设备）与管理员操作留痕</p>
-      </div>
-      <el-button
-        :icon="Refresh"
-        :loading="activeTab === 'login' ? loginLoading : opLoading"
-        @click="activeTab === 'login' ? loadLogin() : loadOperations()"
-      >
-        刷新
-      </el-button>
-    </div>
+    <AdminPageHeader title="日志管理" description="登录审计（成功 / 失败、IP 与设备）与管理员操作留痕">
+      <template #actions>
+        <el-button
+          :icon="Refresh"
+          :loading="activeTab === 'login' ? loginLoading : opLoading"
+          @click="activeTab === 'login' ? loadLogin() : loadOperations()"
+        >
+          刷新
+        </el-button>
+      </template>
+    </AdminPageHeader>
 
     <div class="panel">
       <el-tabs v-model="activeTab">
@@ -183,20 +186,18 @@ onMounted(loadLogin)
               <el-option label="成功" value="success" />
               <el-option label="失败" value="failure" />
             </el-select>
-            <el-input
+            <AdminSearchInput
               v-model="loginKeyword"
               placeholder="账号 / IP / 设备"
               size="small"
               clearable
               style="width: 240px"
               @keyup.enter="searchLogin"
-            >
-              <template #prefix><el-icon><Search /></el-icon></template>
-            </el-input>
+            />
             <el-button size="small" type="primary" plain @click="searchLogin">搜索</el-button>
           </div>
 
-          <el-table :data="loginRows" v-loading="loginLoading" size="default" empty-text="暂无登录日志">
+          <el-table :data="loginRows" v-loading="loginLoading" size="default" empty-text="暂无登录日志" max-height="55vh">
             <el-table-column label="时间" prop="createdAtUtc" sortable width="170">
               <template #default="{ row }">{{ formatDateTime(row.createdAtUtc) }}</template>
             </el-table-column>
@@ -226,47 +227,57 @@ onMounted(loadLogin)
             </el-table-column>
             <el-table-column label="访问 IP" prop="ip" sortable :sort-by="ipSortValue" min-width="220">
               <template #header>
-                <el-tooltip content="优先显示公网 IPv4；检测不可用时显示请求来源地址。悬停查看来源。" placement="top">
+                <el-tooltip content="登录或操作请求经可信代理处理后的来源地址，可能是代理出口；与探测结果分开保存。" placement="top">
                   <span class="ip-column-label">访问 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
-                <template v-if="describeIp(row.ip, row.publicIpv4).kind === 'public'">
-                  <span class="mono ip-public" :title="describeIp(row.ip, row.publicIpv4).full">{{ describeIp(row.ip, row.publicIpv4).display }}</span>
+                <template v-if="describeIp(row.ip).kind === 'public'">
+                  <span class="mono ip-public" :title="describeIp(row.ip).full">{{ describeIp(row.ip).display }}</span>
                 </template>
-                <template v-else-if="describeIp(row.ip, row.publicIpv4).kind !== 'unknown'">
-                  <span class="ip-private" :title="describeIp(row.ip, row.publicIpv4).full">
-                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip, row.publicIpv4).label }}</el-tag>
-                    <span v-if="describeIp(row.ip, row.publicIpv4).value" class="mono ip-value">{{ describeIp(row.ip, row.publicIpv4).value }}</span>
+                <template v-else-if="describeIp(row.ip).kind !== 'unknown'">
+                  <span class="ip-private" :title="describeIp(row.ip).full">
+                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip).label }}</el-tag>
+                    <span v-if="describeIp(row.ip).value" class="mono ip-value">{{ describeIp(row.ip).value }}</span>
                   </span>
                 </template>
                 <span v-else class="text-faint">—</span>
               </template>
             </el-table-column>
+            <el-table-column label="直连检测 IP" prop="directIp" sortable min-width="190">
+              <template #header>
+                <el-tooltip content="专用检测服务观测的公网出口；须配置专用域名及代理 DIRECT 规则，探测成功本身不证明规则已生效。" placement="top">
+                  <span class="ip-column-label">直连检测 IP</span>
+                </el-tooltip>
+              </template>
+              <template #default="{ row }">
+                <span v-if="row.directIp" class="mono ip-public">{{ row.directIp }}</span>
+                <span v-else class="text-faint">{{ probeStatusLabel(row.directIpStatus) }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="局域网 IP" prop="localIpv4" sortable min-width="150">
               <template #header>
-                <el-tooltip content="设备可提供时记录局域网 IPv4；浏览器限制或未获取时显示 —。" placement="top">
+                <el-tooltip content="客户端实际提供的局域网 IPv4，仅作辅助信息；不从请求来源推断设备地址。采集原因见状态列。" placement="top">
                   <span class="ip-column-label">局域网 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
                 <span v-if="row.localIpv4" class="mono ip-public">{{ row.localIpv4 }}</span>
-                <span v-else class="text-faint">—</span>
+                <span v-else class="text-faint">{{ probeStatusLabel(row.localIpv4Status) }}</span>
               </template>
+            </el-table-column>
+            <el-table-column label="采集状态" min-width="240">
+              <template #default="{ row }"><AuditNetworkStatus :row="row" /></template>
             </el-table-column>
           </el-table>
 
-          <div class="pagination">
-            <el-pagination
-              v-model:current-page="loginPage"
-              v-model:page-size="pageSize"
-              :total="loginTotal"
-              :page-sizes="[100, 150, 200, 500, 1000]"
-              layout="total, sizes, prev, pager, next"
-              @current-change="loadLogin"
-              @size-change="changeLoginPageSize"
-            />
-          </div>
+          <AdminPagination
+            v-model:current-page="loginPage"
+            v-model:page-size="pageSize"
+            :total="loginTotal"
+            @current-change="loadLogin"
+            @size-change="changeLoginPageSize"
+          />
         </el-tab-pane>
 
         <el-tab-pane name="operation" lazy>
@@ -295,20 +306,18 @@ onMounted(loadLogin)
               <el-option label="管理员" value="admin" />
               <el-option label="系统自动" value="system" />
             </el-select>
-            <el-input
+            <AdminSearchInput
               v-model="opKeyword"
               placeholder="动作 / 资源 / 操作人 / IP"
               size="small"
               clearable
               style="width: 240px"
               @keyup.enter="searchOperations"
-            >
-              <template #prefix><el-icon><Search /></el-icon></template>
-            </el-input>
+            />
             <el-button size="small" type="primary" plain @click="searchOperations">搜索</el-button>
           </div>
 
-          <el-table :data="opRows" v-loading="opLoading" size="default" empty-text="暂无操作日志">
+          <el-table :data="opRows" v-loading="opLoading" size="default" empty-text="暂无操作日志" max-height="55vh">
             <el-table-column label="时间" prop="createdAtUtc" sortable width="170">
               <template #default="{ row }">{{ formatDateTime(row.createdAtUtc) }}</template>
             </el-table-column>
@@ -358,47 +367,57 @@ onMounted(loadLogin)
             </el-table-column>
             <el-table-column label="访问 IP" prop="ip" sortable :sort-by="ipSortValue" min-width="240">
               <template #header>
-                <el-tooltip content="优先显示公网 IPv4；检测不可用时显示请求来源地址。悬停查看来源。" placement="top">
+                <el-tooltip content="登录或操作请求经可信代理处理后的来源地址，可能是代理出口；与探测结果分开保存。" placement="top">
                   <span class="ip-column-label">访问 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
-                <template v-if="describeIp(row.ip, row.publicIpv4).kind === 'public'">
-                  <span class="mono ip-public" :title="describeIp(row.ip, row.publicIpv4).full">{{ describeIp(row.ip, row.publicIpv4).display }}</span>
+                <template v-if="describeIp(row.ip).kind === 'public'">
+                  <span class="mono ip-public" :title="describeIp(row.ip).full">{{ describeIp(row.ip).display }}</span>
                 </template>
-                <template v-else-if="describeIp(row.ip, row.publicIpv4).kind !== 'unknown'">
-                  <span class="ip-private" :title="describeIp(row.ip, row.publicIpv4).full">
-                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip, row.publicIpv4).label }}</el-tag>
-                    <span v-if="describeIp(row.ip, row.publicIpv4).value" class="mono ip-value">{{ describeIp(row.ip, row.publicIpv4).value }}</span>
+                <template v-else-if="describeIp(row.ip).kind !== 'unknown'">
+                  <span class="ip-private" :title="describeIp(row.ip).full">
+                    <el-tag size="small" effect="plain" type="info" class="ip-kind-tag">{{ describeIp(row.ip).label }}</el-tag>
+                    <span v-if="describeIp(row.ip).value" class="mono ip-value">{{ describeIp(row.ip).value }}</span>
                   </span>
                 </template>
                 <span v-else class="text-faint">—</span>
               </template>
             </el-table-column>
+            <el-table-column label="直连检测 IP" prop="directIp" sortable min-width="190">
+              <template #header>
+                <el-tooltip content="专用检测服务观测的公网出口；须配置专用域名及代理 DIRECT 规则，探测成功本身不证明规则已生效。" placement="top">
+                  <span class="ip-column-label">直连检测 IP</span>
+                </el-tooltip>
+              </template>
+              <template #default="{ row }">
+                <span v-if="row.directIp" class="mono ip-public">{{ row.directIp }}</span>
+                <span v-else class="text-faint">{{ probeStatusLabel(row.directIpStatus) }}</span>
+              </template>
+            </el-table-column>
             <el-table-column label="局域网 IP" prop="localIpv4" sortable min-width="150">
               <template #header>
-                <el-tooltip content="设备可提供时记录局域网 IPv4；浏览器限制或未获取时显示 —。" placement="top">
+                <el-tooltip content="客户端实际提供的局域网 IPv4，仅作辅助信息；不从请求来源推断设备地址。采集原因见状态列。" placement="top">
                   <span class="ip-column-label">局域网 IP</span>
                 </el-tooltip>
               </template>
               <template #default="{ row }">
                 <span v-if="row.localIpv4" class="mono ip-public">{{ row.localIpv4 }}</span>
-                <span v-else class="text-faint">—</span>
+                <span v-else class="text-faint">{{ probeStatusLabel(row.localIpv4Status) }}</span>
               </template>
+            </el-table-column>
+            <el-table-column label="采集状态" min-width="240">
+              <template #default="{ row }"><AuditNetworkStatus :row="row" /></template>
             </el-table-column>
           </el-table>
 
-          <div class="pagination">
-            <el-pagination
-              v-model:current-page="opPage"
-              v-model:page-size="pageSize"
-              :total="opTotal"
-              :page-sizes="[100, 150, 200, 500, 1000]"
-              layout="total, sizes, prev, pager, next"
-              @current-change="loadOperations"
-              @size-change="changeOpPageSize"
-            />
-          </div>
+          <AdminPagination
+            v-model:current-page="opPage"
+            v-model:page-size="pageSize"
+            :total="opTotal"
+            @current-change="loadOperations"
+            @size-change="changeOpPageSize"
+          />
         </el-tab-pane>
       </el-tabs>
     </div>

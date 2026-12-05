@@ -74,7 +74,7 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
         return new ProviderAccessService(registry, orchestrator, health, Legacy, NullLogger<ProviderAccessService>.Instance);
     }
 
-    public SourceDownloadJob Job() => new(Db, Aggregator(), Bus, Http,
+    public SourceDownloadJob Job(ISearchAggregator? searchAggregator = null) => new(Db, searchAggregator ?? Aggregator(), Bus, Http,
         Microsoft.Extensions.Options.Options.Create(Options), Storage, Media, NullLogger<SourceDownloadJob>.Instance, Access(), Lease());
 
     public MediaTaskLeaseService Lease() => new(Db, _leaseServices.GetRequiredService<IServiceScopeFactory>(),
@@ -176,6 +176,7 @@ internal sealed class LadderProvider(string provider) : IMusicSourceProvider, IQ
     public bool IsEnabled { get; set; } = true;
     public string? DisabledReason => IsEnabled ? null : "disabled";
     public long DetailDuration { get; set; } = 269000;
+    public Func<CancellationToken, Task<SourceSearchResult?>>? OnGetTrack { get; set; }
     public IReadOnlyList<SourceDownloadInfo> Candidates { get; set; } = [Candidate("sq", true, 935)];
     public static SourceDownloadInfo Candidate(string name, bool lossless, int bitrate) =>
         new($"https://example.test/{name}.{(lossless ? "flac" : "mp3")}", lossless ? "flac" : "mp3", lossless, bitrate,
@@ -183,7 +184,8 @@ internal sealed class LadderProvider(string provider) : IMusicSourceProvider, IQ
     public Task<SourceSearchResult[]> SearchAsync(string query, int limit, CancellationToken cancellationToken) =>
         Task.FromResult(Array.Empty<SourceSearchResult>());
     public Task<SourceSearchResult?> GetTrackAsync(string providerTrackId, CancellationToken cancellationToken) =>
-        Task.FromResult<SourceSearchResult?>(FrameworkFixtures.Result(Provider) with { DurationMs = DetailDuration, CoverUrl = null });
+        OnGetTrack is not null ? OnGetTrack(cancellationToken)
+            : Task.FromResult<SourceSearchResult?>(FrameworkFixtures.Result(Provider) with { DurationMs = DetailDuration, CoverUrl = null });
     public Task<SourceDownloadInfo> ResolveDownloadAsync(string providerTrackId, CancellationToken cancellationToken) => Task.FromResult(Candidates[0]);
     public Task<IReadOnlyList<SourceDownloadInfo>> ResolveDownloadCandidatesAsync(string providerTrackId, CancellationToken cancellationToken) => Task.FromResult(Candidates);
 }

@@ -3,6 +3,19 @@ const DETECT_TIMEOUT_MS = 500
 const SUCCESS_CACHE_MS = 30_000
 const FAILURE_CACHE_MS = 5_000
 
+export interface LocalIpProbe {
+  status: string
+  checkedAt: string | null
+  reason: string | null
+  source: string | null
+}
+
+interface LocalResult extends LocalIpProbe { address: string | null }
+const emptyProbe = (): LocalIpProbe => ({ status: 'not_detected', checkedAt: null, reason: null, source: null })
+const result = (status: string, reason: string | null, source: string, address: string | null = null): LocalResult =>
+  ({ status, reason, source, address, checkedAt: new Date(Date.now()).toISOString() })
+let cachedProbe = emptyProbe()
+
 let cached: string | null = null
 let expiresAt = 0
 let networkRevision = 0
@@ -24,9 +37,14 @@ export function cachedLocalIpv4(): string | null {
   return Date.now() < expiresAt ? cached : null
 }
 
+export function cachedLocalIpProbe(): LocalIpProbe {
+  return Date.now() < expiresAt ? { ...cachedProbe } : emptyProbe()
+}
+
 export function invalidateLocalIpv4(): void {
   networkRevision++
   cached = null
+  cachedProbe = emptyProbe()
   expiresAt = 0
   const previous = pending
   pending = null
@@ -50,9 +68,14 @@ function watchNetwork(): void {
 }
 
 /** Android NativeJS 仅枚举已启用的 Wi-Fi/以太网接口，过滤 VPN/虚拟网卡。 */
-function androidLocalIpv4(): string | null {
+function androidLocalIpv4(): LocalResult {
   try {
-    if (typeof plus === 'undefined' || plus.os.name !== 'Android' || !plus.android) return null
+    if (typeof plus === 'undefined' || plus.os.name !== 'Android') {
+      return result('unsupported', 'api_unavailable', 'unsupported')
+    }
+    if (!plus.android || typeof plus.android.importClass !== 'function' || typeof plus.android.invoke !== 'function') {
+      return result('unsupported', 'api_unavailable', 'android_interface')
+    }
     const android = plus.android as any
     const NetworkInterface = android.importClass('java.net.NetworkInterface')
     const interfaces = android.invoke(NetworkInterface, 'getNetworkInterfaces')
@@ -65,53 +88,59 @@ function androidLocalIpv4(): string | null {
       for (let index = 0; addresses && index < 32 && android.invoke(addresses, 'hasMoreElements'); index++) {
         const address = android.invoke(addresses, 'nextElement')
         const ipv4 = normalizeLocalIpv4(String(android.invoke(address, 'getHostAddress')))
-        if (ipv4) return ipv4
+        if (ipv4) return result('success', null, 'android_interface', ipv4)
       }
     }
-  } catch { /* 不支持 NativeJS、平台拒绝或接口枚举失败时不影响登录。 */ }
-  return null
+  } catch { return result('failed', 'probe_error', 'android_interface') }
+  return result('unavailable', 'no_candidate', 'android_interface')
 }
 
 /** H5 只收集 host 候选；无 STUN、媒体权限或 mDNS 反查。 */
-function browserLocalIpv4(): { promise: Promise<string | null>; cancel: () => void } {
+function browserLocalIpv4(): { promise: Promise<LocalResult>; cancel: () => void } {
   let cancel = () => {}
-  const promise = new Promise<string | null>(resolve => {
-    if (typeof RTCPeerConnection === 'undefined') { resolve(null); return }
+  const promise = new Promise<LocalResult>(resolve => {
+    if (typeof RTCPeerConnection === 'undefined') { resolve(result('unsupported', 'api_unavailable', 'webrtc')); return }
     let peer: RTCPeerConnection | null = null
+    let channel: RTCDataChannel | undefined
+    let sawMdns = false
     let done = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const finish = (address: string | null) => {
+    const finish = (value: LocalResult) => {
       if (done) return
       done = true
       if (timer !== undefined) clearTimeout(timer)
       if (peer) {
         peer.onicecandidate = null
         peer.onicegatheringstatechange = null
+        try { channel?.close() } catch { /* 清理数据通道不影响结果。 */ }
         try { peer.close() } catch { /* 已完成结果仍可使用。 */ }
       }
-      resolve(address)
+      resolve(value)
     }
-    cancel = () => finish(null)
+    const noCandidate = () => finish(result('unavailable', sawMdns ? 'address_not_exposed' : 'no_candidate', 'webrtc'))
+    cancel = () => finish(result('failed', 'probe_error', 'webrtc'))
     try {
       peer = new RTCPeerConnection({ iceServers: [] })
       peer.onicecandidate = event => {
         const candidate = event.candidate
-        if (!candidate) { finish(null); return }
+        if (!candidate) { noCandidate(); return }
         const fields = candidate.candidate.trim().split(/\s+/)
         if ((candidate.type && candidate.type !== 'host') || fields[7] !== 'host') return
-        const address = normalizeLocalIpv4(candidate.address || fields[4])
-        if (address) finish(address)
+        const literal = candidate.address || fields[4]
+        if (typeof literal === 'string' && /\.local\.?$/i.test(literal)) sawMdns = true
+        const address = normalizeLocalIpv4(literal)
+        if (address) finish(result('success', null, 'webrtc', address))
       }
       peer.onicegatheringstatechange = () => {
-        if (peer?.iceGatheringState === 'complete') finish(null)
+        if (peer?.iceGatheringState === 'complete') noCandidate()
       }
-      timer = setTimeout(() => finish(null), DETECT_TIMEOUT_MS)
-      peer.createDataChannel('local-address')
+      timer = setTimeout(() => finish(result('timeout', 'timeout', 'webrtc')), DETECT_TIMEOUT_MS)
+      channel = peer.createDataChannel('local-address')
       const activePeer = peer
       void activePeer.createOffer().then(offer => {
         if (!done) return activePeer.setLocalDescription(offer)
-      }).catch(() => finish(null))
-    } catch { finish(null) }
+      }).catch(() => finish(result('failed', 'probe_error', 'webrtc')))
+    } catch { finish(result('failed', 'probe_error', 'webrtc')) }
   })
   return { promise, cancel: () => cancel() }
 }
@@ -122,16 +151,18 @@ export function detectLocalIpv4(): Promise<string | null> {
   if (Date.now() < expiresAt) return Promise.resolve(cached)
   if (pending?.revision === networkRevision) return pending.promise
   const revision = networkRevision
-  let probe: { promise: Promise<string | null>; cancel: () => void }
+  let probe: { promise: Promise<LocalResult>; cancel: () => void }
   // #ifdef H5
   probe = browserLocalIpv4()
   // #endif
   // #ifndef H5
   probe = { promise: Promise.resolve(androidLocalIpv4()), cancel: () => {} }
   // #endif
-  const promise = probe.promise.then(address => {
+  const promise = probe.promise.then(value => {
     if (revision !== networkRevision) return null
+    const { address, ...metadata } = value
     cached = address
+    cachedProbe = metadata
     expiresAt = Date.now() + (address ? SUCCESS_CACHE_MS : FAILURE_CACHE_MS)
     return address
   }).finally(() => {

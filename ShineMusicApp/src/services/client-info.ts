@@ -1,5 +1,6 @@
 import { cachedPublicIpv4 } from './client-public-ip'
-import { cachedLocalIpv4 } from './client-local-ip'
+import { cachedLocalIpv4, cachedLocalIpProbe } from './client-local-ip'
+import { cachedDirectIpProbe } from './client-direct-ip'
 
 interface SystemDescription {
   brand?: string
@@ -22,6 +23,16 @@ export function clientInfoHeaders(): Record<string, string> {
   const publicIpHeader: Record<string, string> = ipv4 ? { 'X-Client-Public-IPv4': ipv4 } : {}
   const localIpv4 = cachedLocalIpv4()
   if (localIpv4) publicIpHeader['X-Client-Local-IPv4'] = localIpv4
+  const direct = cachedDirectIpProbe()
+  publicIpHeader['X-Client-Direct-IP-Status'] = direct.status
+  if (direct.address) publicIpHeader['X-Client-Direct-IP'] = direct.address
+  if (direct.checkedAt) publicIpHeader['X-Client-Direct-IP-Checked-At'] = direct.checkedAt
+  if (direct.reason) publicIpHeader['X-Client-Direct-IP-Reason'] = direct.reason
+  const local = cachedLocalIpProbe()
+  publicIpHeader['X-Client-Local-IP-Status'] = local.status
+  if (local.checkedAt) publicIpHeader['X-Client-Local-IP-Checked-At'] = local.checkedAt
+  if (local.reason) publicIpHeader['X-Client-Local-IP-Reason'] = local.reason
+  if (local.source) publicIpHeader['X-Client-Local-IP-Source'] = local.source
   // #ifdef H5
   return { 'X-Client-Type': 'web-app', 'X-Client-Platform': 'web', ...publicIpHeader }
   // #endif

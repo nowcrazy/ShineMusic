@@ -1,5 +1,7 @@
 # 音源质量与稳定性综合验收
 
+更新日期：2026-12-05。
+
 从仓库根目录执行（需要 .NET 10 SDK）：
 
 API 可以继续由 Visual Studio 或命令行运行；测试使用自己的内存 HTTP 宿主，不占用 API 的监听端口。直接从 VS 测试资源管理器或下面的命令启动测试即可。
@@ -28,7 +30,7 @@ dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj
 
 ## API 接口与业务场景覆盖
 
-`ApiEndpointCoverageTests` 从 Controller 路由元数据枚举接口，并要求与 Swagger、运行时 EndpointDataSource 完全一致；当前基准为 166 个 HTTP 操作。每个操作都通过 TestServer 发请求，验证匿名/普通用户/管理员权限边界及返回状态是否符合 OpenAPI 响应定义。新增或改动路由导致清单数、Swagger 与运行时端点不一致时，清单测试会失败。
+`ApiEndpointCoverageTests` 从 Controller 路由元数据枚举接口，并要求与 Swagger、运行时 EndpointDataSource 完全一致。当前操作数量以该测试中的清单和运行时枚举结果为准，不在说明中维护另一份固定数量。每个操作都通过 TestServer 发请求，验证匿名/普通用户/管理员权限边界及返回状态是否符合 OpenAPI 响应定义。新增或改动路由导致清单数、Swagger 与运行时端点不一致时，清单测试会失败。
 
 ```powershell
 ./scripts/Test-Backend.ps1 -TestFilter 'FullyQualifiedName~ApiEndpointCoverageTests'
@@ -76,15 +78,15 @@ dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj --filter 'Cat
 ./scripts/Test-Backend.ps1
 # 端口占用或使用其他 FFmpeg 安装时：
 ./scripts/Test-Backend.ps1 -PostgresPort 45440 -FfmpegBin 'C:\path\to\ffmpeg\bin'
-# 已完成 Release 构建时：
-./scripts/Test-Backend.ps1 -SkipBuild
 ```
 
-Windows 验收流程中，仅当第⑩道已成功构建当前源码时，才用以下命令替换第⑪道裸 `dotnet test` 命令；构建失败时跳过⑪，避免运行旧产物。独立进程的退出码会涵盖准备环境、测试和清理失败；`45440` 必须是空闲端口。
+Windows 提交前预检建议用独立进程执行脚本的默认重建流程。退出码涵盖准备环境、隔离 Release 测试图构建、测试和清理失败；默认由 Docker 分配空闲 localhost 端口。
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -SkipBuild -PostgresPort 45440
-if ($LASTEXITCODE -ne 0) { $fail += "闸门⑪失败：后端隔离数据库全量测试未通过" }
+powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1
+if ($LASTEXITCODE -ne 0) { throw '后端隔离数据库全量测试未通过。' }
 ```
+
+只有当前源码已经用同一构建配置和同一 `ArtifactsPath` 成功构建隔离 Release 测试图时，才可加 `-SkipBuild`。普通 API/Worker 的 Release 构建或上次遗留的测试 DLL 不能作为复用依据；最稳妥的提交前入口仍是上面的默认重建流程。
 
 该脚本只为本次运行注入测试库连接，不会永久配置父终端；之后单独执行 `dotnet test` 或从 VS 启动测试时，会继续遵循“显式测试连接优先，否则自动临时容器”的规则。

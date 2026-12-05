@@ -1,6 +1,14 @@
 /** 单独检测客户端的公网 IPv4，供日志展示；请求来源仍由后端独立记录。 */
 const PROBE_URL = 'https://ipv4.icanhazip.com'
 const TIMEOUT_MS = 1500
+export interface PublicIpv4Probe {
+  address: string | null
+  status: string
+  checkedAt: string | null
+  reason: string | null
+}
+const emptyProbe = (): PublicIpv4Probe => ({ address: null, status: 'not_detected', checkedAt: null, reason: null })
+let metadata = emptyProbe()
 let cached: string | null = null
 let expiresAt = 0
 let networkRevision = 0
@@ -27,14 +35,19 @@ export function cachedPublicIpv4(): string | null {
   return Date.now() < expiresAt ? cached : null
 }
 
+export function cachedPublicIpv4Probe(): PublicIpv4Probe {
+  return Date.now() < expiresAt ? { ...metadata } : emptyProbe()
+}
+
 export function invalidatePublicIpv4(): void {
   networkRevision++
   cached = null
+  metadata = emptyProbe()
   expiresAt = 0
   pending = null
 }
 
-/** IPv4-only HTTPS 直连检测，不通过业务代理，不携带登录信息；最多等待 1.5 秒。 */
+/** IPv4-only HTTPS出口检测，遵循客户端当前网络路由，不携带登录信息；最多等待 1.5 秒。 */
 export function detectPublicIpv4(): Promise<string | null> {
   if (!watchingNetwork && typeof window !== 'undefined') {
     watchingNetwork = true
@@ -43,28 +56,36 @@ export function detectPublicIpv4(): Promise<string | null> {
   }
   if (Date.now() < expiresAt) return Promise.resolve(cached)
   if (pending?.revision === networkRevision) return pending.promise
-  if (typeof fetch !== 'function') return Promise.resolve(null)
+  if (typeof fetch !== 'function') {
+    metadata = { address: null, status: 'unsupported', checkedAt: new Date().toISOString(), reason: 'api_unavailable' }
+    expiresAt = Date.now() + 5_000
+    return Promise.resolve(null)
+  }
   const revision = networkRevision
   const probe = new Promise<string | null>(resolve => {
     let controller: AbortController | undefined
     let done = false
-    const finish = (value: string | null) => {
+    const finish = (value: string | null, status: string, reason: string | null) => {
       if (done) return
       done = true
       clearTimeout(timer)
       if (revision !== networkRevision) { resolve(null); return }
       cached = value
+      metadata = { address: value, status, checkedAt: new Date(Date.now()).toISOString(), reason }
       expiresAt = Date.now() + (value ? 60_000 : 5_000)
       resolve(value)
     }
-    const timer = setTimeout(() => { finish(null); controller?.abort() }, TIMEOUT_MS)
+    const timer = setTimeout(() => { finish(null, 'timeout', 'timeout'); controller?.abort() }, TIMEOUT_MS)
     try {
       controller = new AbortController()
       void fetch(PROBE_URL, {
         signal: controller.signal, credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer',
-      }).then(async response => finish(response.ok ? normalizePublicIpv4(await response.text()) : null))
-        .catch(() => finish(null))
-    } catch { finish(null) }
+      }).then(async response => {
+        if (!response.ok) { finish(null, 'failed', 'http_error'); return }
+        const address = normalizePublicIpv4(await response.text())
+        finish(address, address ? 'success' : 'failed', address ? null : 'invalid_ip')
+      }).catch(() => finish(null, 'failed', 'network_error'))
+    } catch { finish(null, 'failed', 'network_error') }
   })
   const promise = probe.finally(() => {
     if (pending?.revision === revision) pending = null

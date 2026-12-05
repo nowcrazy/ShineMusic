@@ -568,6 +568,23 @@ public sealed class AdminAuditEntry
     /// <summary>展示用 RFC 1918 局域网 IPv4；可来自客户端上报，旧记录为空。</summary>
     [SugarColumn(Length = 15, IsNullable = true)]
     public string? LocalIpv4 { get; set; }
+    /// <summary>独立出口探测（由服务端保护 token 验证）；不复用 PublicIpv4。</summary>
+    [SugarColumn(Length = 45, IsNullable = true)]
+    public string? DirectIp { get; set; }
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? DirectIpStatus { get; set; }
+    [SugarColumn(ColumnDataType = "timestamptz", IsNullable = true)]
+    public DateTime? DirectIpCheckedAtUtc { get; set; }
+    [SugarColumn(Length = 64, IsNullable = true)]
+    public string? DirectIpReason { get; set; }
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? LocalIpv4Status { get; set; }
+    [SugarColumn(ColumnDataType = "timestamptz", IsNullable = true)]
+    public DateTime? LocalIpv4CheckedAtUtc { get; set; }
+    [SugarColumn(Length = 64, IsNullable = true)]
+    public string? LocalIpv4Reason { get; set; }
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? LocalIpv4Source { get; set; }
     /// <summary>客户端入口：web-admin / web-app / app / unknown。</summary>
     [SugarColumn(IsNullable = true)]
     public string? ClientType { get; set; }
@@ -610,6 +627,23 @@ public sealed class LoginAuditEntry
     /// <summary>展示用 RFC 1918 局域网 IPv4；可来自客户端上报，旧记录为空。</summary>
     [SugarColumn(Length = 15, IsNullable = true)]
     public string? LocalIpv4 { get; set; }
+    /// <summary>独立出口探测（由服务端保护 token 验证）；不复用 PublicIpv4。</summary>
+    [SugarColumn(Length = 45, IsNullable = true)]
+    public string? DirectIp { get; set; }
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? DirectIpStatus { get; set; }
+    [SugarColumn(ColumnDataType = "timestamptz", IsNullable = true)]
+    public DateTime? DirectIpCheckedAtUtc { get; set; }
+    [SugarColumn(Length = 64, IsNullable = true)]
+    public string? DirectIpReason { get; set; }
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? LocalIpv4Status { get; set; }
+    [SugarColumn(ColumnDataType = "timestamptz", IsNullable = true)]
+    public DateTime? LocalIpv4CheckedAtUtc { get; set; }
+    [SugarColumn(Length = 64, IsNullable = true)]
+    public string? LocalIpv4Reason { get; set; }
+    [SugarColumn(Length = 32, IsNullable = true)]
+    public string? LocalIpv4Source { get; set; }
     /// <summary>客户端类型：web-admin / app / web-app / unknown（最长 32）。</summary>
     [SugarColumn(IsNullable = true)]
     public string? ClientType { get; set; }

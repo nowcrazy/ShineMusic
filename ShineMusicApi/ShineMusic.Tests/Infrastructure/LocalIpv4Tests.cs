@@ -15,10 +15,10 @@ public sealed class LocalIpv4Tests
     [InlineData("10.20.30.40", "10.20.30.40")]
     [InlineData("172.16.1.2", "172.16.1.2")]
     [InlineData("172.31.255.254", "172.31.255.254")]
-    public void Private_request_source_takes_precedence_without_replacing_source(string source, string expected)
+    public void Private_request_source_does_not_replace_the_client_report(string source, string expected)
     {
         var context = Request(source, "192.168.1.99");
-        Assert.Equal(expected, ClientIp.ResolveLocalIpv4(context));
+        Assert.Equal("192.168.1.99", ClientIp.ResolveLocalIpv4(context));
         Assert.Equal(IPAddress.Parse(source), context.Connection.RemoteIpAddress);
         Assert.Equal($"内网 {expected}", ClientInfo.ResolveIp(context));
     }
@@ -82,6 +82,18 @@ public sealed class LocalIpv4Tests
         var context = Request("100.110.31.122", null);
         Assert.Null(ClientIp.ResolveLocalIpv4(context));
         context.Request.Headers["X-Client-Local-IPv4"] = new StringValues(["192.168.1.20", "192.168.1.21"]);
+        Assert.Null(ClientIp.ResolveLocalIpv4(context));
+    }
+
+    [Theory]
+    [InlineData("192.168.1.20")]
+    [InlineData("::ffff:192.168.1.20")]
+    [InlineData("10.20.30.40")]
+    public void Private_remote_address_without_a_report_is_not_a_device_address(string source)
+    {
+        var context = Request(source, null);
+        Assert.Null(ClientIp.ResolveLocalIpv4(context));
+        context.Request.Headers["X-Client-Local-IPv4"] = "not-an-ip";
         Assert.Null(ClientIp.ResolveLocalIpv4(context));
     }
 

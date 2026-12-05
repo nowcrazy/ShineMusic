@@ -99,9 +99,9 @@ public sealed class SongRequestController : ControllerBase
         var normalizedAlbum = album is null ? null : Normalize(album);
 
         var alreadyInLibrary = await CatalogQueries.PublishedTracks(db).AnyAsync(track =>
-            track.Title.ToUpper() == normalizedTitle &&
+            SqlFunc.ToUpper(track.Title) == normalizedTitle &&
             SqlFunc.Subqueryable<TrackArtist>().LeftJoin<Artist>((link, linkArtist) => link.ArtistId == linkArtist.Id)
-                .Where((link, linkArtist) => link.TrackId == track.Id && linkArtist.Name.ToUpper() == normalizedArtist)
+                .Where((link, linkArtist) => link.TrackId == track.Id && SqlFunc.ToUpper(linkArtist.Name) == normalizedArtist)
                 .Any(), cancellationToken);
         if (alreadyInLibrary)
             return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict, "This song is already in the library.", HttpContext.TraceIdentifier)));

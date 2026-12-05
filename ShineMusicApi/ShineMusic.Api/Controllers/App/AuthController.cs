@@ -58,6 +58,7 @@ public sealed class AuthController : ControllerBase
     private void WriteLoginAudit(ISqlSugarClient db, string login, Guid? userId, string result, string reason)
     {
         var client = ClientInfo.ResolveDetails(HttpContext);
+        var network = ShineMusic.Common.ClientNetworkAudit.Resolve(HttpContext);
         db.Insertable(new LoginAuditEntry
         {
             Login = login,
@@ -66,7 +67,15 @@ public sealed class AuthController : ControllerBase
             Reason = reason,
             ClientIp = ClientInfo.ResolveIp(HttpContext),
             PublicIpv4 = ShineMusic.Common.ClientIp.ResolvePublicIpv4(HttpContext),
-            LocalIpv4 = ShineMusic.Common.ClientIp.ResolveLocalIpv4(HttpContext),
+            LocalIpv4 = network.LocalIpv4,
+            DirectIp = network.DirectIp,
+            DirectIpStatus = network.DirectIpStatus,
+            DirectIpCheckedAtUtc = network.DirectIpCheckedAtUtc,
+            DirectIpReason = network.DirectIpReason,
+            LocalIpv4Status = network.LocalIpv4Status,
+            LocalIpv4CheckedAtUtc = network.LocalIpv4CheckedAtUtc,
+            LocalIpv4Reason = network.LocalIpv4Reason,
+            LocalIpv4Source = network.LocalIpv4Source,
             ClientType = client.ClientType,
             ClientPlatform = client.ClientPlatform,
             DeviceInfo = client.DeviceInfo,

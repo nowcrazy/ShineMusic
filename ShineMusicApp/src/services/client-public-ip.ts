@@ -4,12 +4,19 @@ const PROBE_TIMEOUT_MS = 1500
 const SUCCESS_CACHE_MS = 60_000
 const FAILURE_CACHE_MS = 5_000
 
+export interface PublicIpv4Probe {
+  address: string | null
+  status: string
+  checkedAt: string | null
+  reason: string | null
+}
+const emptyProbe = (): PublicIpv4Probe => ({ address: null, status: 'not_detected', checkedAt: null, reason: null })
+let metadata = emptyProbe()
 let cached: string | null = null
 let expiresAt = 0
 let networkRevision = 0
 let watchingNetwork = false
 let pending: { revision: number; promise: Promise<string | null> } | null = null
-
 /** 只接受规范的点分十进制公网 IPv4；拒绝 IPv6、列表及本地/保留网段。 */
 export function normalizePublicIpv4(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -29,6 +36,7 @@ export function normalizePublicIpv4(value: unknown): string | null {
 export function invalidatePublicIpv4(): void {
   networkRevision++
   cached = null
+  metadata = emptyProbe()
   expiresAt = 0
   pending = null
 }
@@ -36,6 +44,10 @@ export function invalidatePublicIpv4(): void {
 /** 上传等同步请求通道可以复用未过期结果，但不额外阻塞文件请求。 */
 export function cachedPublicIpv4(): string | null {
   return Date.now() < expiresAt ? cached : null
+}
+
+export function cachedPublicIpv4Probe(): PublicIpv4Probe {
+  return Date.now() < expiresAt ? { ...metadata } : emptyProbe()
 }
 
 function watchNetwork(): void {
@@ -54,7 +66,7 @@ function watchNetwork(): void {
   // #endif
 }
 
-/** 直接请求 IPv4-only 服务；不经过业务 HTTP 层，不发送登录凭据。失败不阻断业务。 */
+/** 使用当前系统网络路由查询公网 IPv4；不携带登录凭据，失败不阻断业务。 */
 export function detectPublicIpv4(): Promise<string | null> {
   watchNetwork()
   if (Date.now() < expiresAt) return Promise.resolve(cached)
@@ -63,18 +75,19 @@ export function detectPublicIpv4(): Promise<string | null> {
   const probe = new Promise<string | null>(resolve => {
     let done = false
     let task: ReturnType<typeof uni.request> | undefined
-    const finish = (address: string | null) => {
+    const finish = (address: string | null, status: string, reason: string | null) => {
       if (done) return
       done = true
       clearTimeout(timer)
       if (revision !== networkRevision) { resolve(null); return }
       cached = address
+      metadata = { address, status, checkedAt: new Date(Date.now()).toISOString(), reason }
       expiresAt = Date.now() + (address ? SUCCESS_CACHE_MS : FAILURE_CACHE_MS)
       resolve(address)
     }
     // 原生平台的超时回调也可能延迟；独立上限保证登录不被探测挂起。
     const timer = setTimeout(() => {
-      finish(null)
+      finish(null, 'timeout', 'timeout')
       try { task?.abort?.() } catch { /* 超时结果已完成。 */ }
     }, PROBE_TIMEOUT_MS)
     try {
@@ -86,10 +99,14 @@ export function detectPublicIpv4(): Promise<string | null> {
         responseType: 'text',
         withCredentials: false,
         timeout: PROBE_TIMEOUT_MS,
-        success: response => finish(response.statusCode === 200 ? normalizePublicIpv4(response.data) : null),
-        fail: () => finish(null),
+        success: response => {
+          if (response.statusCode !== 200) { finish(null, 'failed', 'http_error'); return }
+          const address = normalizePublicIpv4(response.data)
+          finish(address, address ? 'success' : 'failed', address ? null : 'invalid_ip')
+        },
+        fail: () => finish(null, 'failed', 'network_error'),
       })
-    } catch { finish(null) }
+    } catch { finish(null, 'failed', 'network_error') }
   })
   const promise = probe.finally(() => {
     if (pending?.revision === revision) pending = null

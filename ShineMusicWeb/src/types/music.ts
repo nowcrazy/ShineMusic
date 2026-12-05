@@ -94,6 +94,10 @@ export type ApiAdminTrackUpdate = ApiUpdateAdminTrack
 
 // 以下类型生成名与历史名一致，直接转发；业务代码无需关心它们来自哪个文件。
 export type {
+  ApiAdminCollectionDetail,
+  ApiAdminCollectionSummary,
+  ApiAdminPlaylistDetail,
+  ApiAdminPlaylistSummary,
   ApiAlbumDetail,
   ApiArtistDetail,
   ApiCollectionDetail,
@@ -104,12 +108,14 @@ export type {
   ApiInvitation,
   ApiNotification,
   ApiPlaylistDetail,
+  ApiPlaylistPendingTrack,
   ApiPlaylistSummary,
   ApiReferencedTrack,
   ApiRejectedUpload,
   ApiQueuedUpload,
   ApiSongRequestTimelineItem,
   ApiUpdateLyric,
+  ApiUpdateAdminPlaylist,
   ApiUserLibraryItem,
   ApiUserUploadResponse,
   ApiDailyRecommendation,

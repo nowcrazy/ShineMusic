@@ -21,7 +21,7 @@ public sealed class SourceDownloadAcceptanceTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Single_selection_discovers_only_enabled_exact_fallbacks(bool downloadEnabled)
+    public async Task Single_selection_does_not_search_for_fallback_before_the_selected_source_is_tried(bool downloadEnabled)
     {
         using var f = new SourceDownloadAcceptanceFixture();
         f.Legacy.Add(new LadderProvider("netease"));
@@ -45,15 +45,8 @@ public sealed class SourceDownloadAcceptanceTests
         Assert.Equal(selected.Title, task.ExpectedTitle);
         Assert.Equal(selected.AlbumTitle, task.ExpectedAlbumTitle);
         Assert.Equal(selected.DurationMs, task.ExpectedDurationMs);
-        Assert.Equal(downloadEnabled ? 1 : 0, calls);
-        if (downloadEnabled)
-        {
-            var candidates = System.Text.Json.JsonSerializer.Deserialize<ShineMusic.Model.Contracts.SourceSearchItemDto[]>(task.CandidateProvidersJson!);
-            Assert.Equal(2, candidates!.Length);
-            Assert.Equal("selected", candidates[0].ProviderTrackId);
-            Assert.All(candidates, c => Assert.Equal("晴天", c.Title));
-        }
-        else Assert.Null(task.CandidateProvidersJson);
+        Assert.Equal(0, calls);
+        Assert.Null(task.CandidateProvidersJson);
     }
 
     [Theory]
@@ -305,7 +298,7 @@ public sealed class SourceDownloadAcceptanceTests
         if (networkFailure)
             f.Http.Respond = path => path.Contains("sq") ? new(HttpStatusCode.ServiceUnavailable) :
                 new(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[4096]) };
-        f.Media.Probe = path => path.EndsWith(".flac") ? ScriptedMedia.Flac(11000) : ScriptedMedia.Mp3();
+        f.Media.Probe = path => path.EndsWith(".flac", StringComparison.Ordinal) ? ScriptedMedia.Flac(11000) : ScriptedMedia.Mp3();
         var task = f.Seed();
         await f.Job().ProcessAsync(task.Id, default);
         AssertImported(f, task.Id);
@@ -396,7 +389,7 @@ public sealed class SourceDownloadAcceptanceTests
         f.Options.ProviderFramework.QualityPolicy.AllowLossyFallback = allowLossy;
         f.Primary.Candidates = [LadderProvider.Candidate("sq", true, 935), LadderProvider.Candidate("hq", false, 320),
             LadderProvider.Candidate("pq", false, 128)];
-        f.Media.Probe = path => path.EndsWith(".flac") ? ScriptedMedia.Flac(11000) :
+        f.Media.Probe = path => path.EndsWith(".flac", StringComparison.Ordinal) ? ScriptedMedia.Flac(11000) :
             f.Http.Requests.Last().Contains("hq") ? ScriptedMedia.Mp3(320, 11000) : ScriptedMedia.Mp3(128);
         var task = f.Seed();
         await f.Job().ProcessAsync(task.Id, default);

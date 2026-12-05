@@ -45,8 +45,10 @@ public static class ModuleRegistrations
         // Application 层用例：接口层通过它们表达用例，不再直接注入 ISqlSugarClient。
         services.AddScoped<ArtworkReadUseCase>();
         services.AddScoped<RecommendationStrategyUseCase>();
+        services.AddScoped<AdminPlaylistManagementService>();
         services.AddScoped<ImportStagingService>();
         services.AddScoped<ImportPublishService>();
+        services.AddScoped<ImportScoringService>();
         services.AddSingleton<TemporaryPlaybackService>();
         services.AddSingleton<ITemporaryPlaybackService>(provider => provider.GetRequiredService<TemporaryPlaybackService>());
         return services;

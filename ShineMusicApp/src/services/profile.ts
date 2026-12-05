@@ -9,8 +9,8 @@
  * - POST   /me/password 修改登录密码（旧密码 + 新密码）
  *
  * 头像走 uni.uploadFile（multipart/form-data）；其余为 JSON 请求经 http 层。
- * 头像 URL 由 /me 响应下发（带 ?v= 版本参数），上传/删除成功后调用方需重新拉取
- * 用户资料（loadCurrentUser）以刷新全局状态（抽屉头像、资料页头像同步更新）。
+ * 上传成功直接用返回的头像 URL 更新会话；图片由 services/avatar 带鉴权下载，
+ * 资料页、抽屉和首页同步更新（不能直接给 image 使用受保护的 /me/avatar URL）。
  */
 import { getAccessToken } from './tokens'
 import { clientInfoHeaders } from './client-info'

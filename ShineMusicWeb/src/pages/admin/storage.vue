@@ -7,7 +7,10 @@
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Folder, Headset, Picture, Refresh, Search, View } from '@element-plus/icons-vue'
+import { Delete, Folder, Headset, Picture, Refresh, View } from '@element-plus/icons-vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 import { cleanupStorage, fetchStorageFileBlob, getStorageAudit } from '@/services/admin-storage'
 import { describeError } from '@/services/errors'
 import { formatBytes, formatTime } from '@/utils/format'
@@ -281,24 +284,22 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>存储治理</h2>
-        <p>比对数据库引用与磁盘文件，按曲目聚合查看关联文件，回收无主文件与空目录</p>
-      </div>
-      <div class="heading-actions">
-        <el-button :icon="Refresh" :loading="loading" @click="runAudit">重新审计</el-button>
-        <el-button
-          type="danger"
-          :icon="Delete"
-          :loading="cleaning"
-          :disabled="!audit || (audit.orphanFileCount === 0 && audit.emptyDirectoryCount === 0)"
-          @click="cleanup"
-        >
-          清理孤儿文件
-        </el-button>
-      </div>
-    </div>
+    <AdminPageHeader title="存储治理" description="比对数据库引用与磁盘文件，按曲目聚合查看关联文件，回收无主文件与空目录">
+      <template #actions>
+        <div class="heading-actions">
+          <el-button :icon="Refresh" :loading="loading" @click="runAudit">重新审计</el-button>
+          <el-button
+            type="danger"
+            :icon="Delete"
+            :loading="cleaning"
+            :disabled="!audit || (audit.orphanFileCount === 0 && audit.emptyDirectoryCount === 0)"
+            @click="cleanup"
+          >
+            清理孤儿文件
+          </el-button>
+        </div>
+      </template>
+    </AdminPageHeader>
 
     <div class="metric-grid" v-loading="loading">
       <div
@@ -319,15 +320,13 @@ onBeforeUnmount(() => {
       <div class="panel">
         <div class="panel-title">
           明细
-          <el-input
+          <AdminSearchInput
             v-model="keyword"
             placeholder="按曲名 / 艺术家 / 存储键过滤"
             size="small"
             clearable
             style="width: 260px"
-          >
-            <template #prefix><el-icon><Search /></el-icon></template>
-          </el-input>
+          />
         </div>
 
         <el-tabs :model-value="activeTab" @tab-change="(name) => switchTab(String(name))">
@@ -445,16 +444,12 @@ onBeforeUnmount(() => {
                 </template>
               </el-table-column>
             </el-table>
-            <div class="pagination">
-              <el-pagination
-                v-model:current-page="groupPage"
-                v-model:page-size="groupPageSize"
-                :total="filteredGroups.length"
-                :page-sizes="[100, 150, 200, 500, 1000]"
-                layout="total, sizes, prev, pager, next"
-                @size-change="groupPage = 1"
-              />
-            </div>
+            <AdminPagination
+              v-model:current-page="groupPage"
+              v-model:page-size="groupPageSize"
+              :total="filteredGroups.length"
+              @size-change="groupPage = 1"
+            />
           </el-tab-pane>
 
           <el-tab-pane name="orphans">
@@ -501,16 +496,12 @@ onBeforeUnmount(() => {
                 </template>
               </el-table-column>
             </el-table>
-            <div class="pagination">
-              <el-pagination
-                v-model:current-page="orphanPage"
-                v-model:page-size="listPageSize"
-                :total="filteredOrphans.length"
-                :page-sizes="[100, 150, 200, 500, 1000]"
-                layout="total, sizes, prev, pager, next"
-                @size-change="orphanPage = 1"
-              />
-            </div>
+            <AdminPagination
+              v-model:current-page="orphanPage"
+              v-model:page-size="listPageSize"
+              :total="filteredOrphans.length"
+              @size-change="orphanPage = 1"
+            />
           </el-tab-pane>
 
           <el-tab-pane name="missing">
@@ -534,16 +525,12 @@ onBeforeUnmount(() => {
                 <template #default="{ row }">{{ row.referencedBy.join('；') || '—' }}</template>
               </el-table-column>
             </el-table>
-            <div class="pagination">
-              <el-pagination
-                v-model:current-page="missingPage"
-                v-model:page-size="listPageSize"
-                :total="filteredMissing.length"
-                :page-sizes="[100, 150, 200, 500, 1000]"
-                layout="total, sizes, prev, pager, next"
-                @size-change="missingPage = 1"
-              />
-            </div>
+            <AdminPagination
+              v-model:current-page="missingPage"
+              v-model:page-size="listPageSize"
+              :total="filteredMissing.length"
+              @size-change="missingPage = 1"
+            />
             <p class="text-faint list-tip">缺失文件说明数据库仍有引用但磁盘已丢失，需人工核查或从备份恢复。</p>
           </el-tab-pane>
 

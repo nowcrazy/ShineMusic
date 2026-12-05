@@ -52,25 +52,12 @@ public sealed class CatalogManagementController : ControllerBase
         if (albumId.HasValue)
             query = query.Where(track => track.AlbumId == albumId.Value);
         if (missingMetadata == true)
-            // ReleaseYear 是 int?（无转换器，== null 可正常翻译 IS NULL）；
-            // AlbumId/ArtworkId 是 Guid?（带大写转换器），必须用 !HasValue 才能译为 IS NULL。
-            // 注意：SqlSugar 会丢失以 NOT 开头的 && 操作数的连接符（NOT(...) NOT(...) 拼在一起产生语法错误），
-            // 必须德摩根改写消灭 &&：!A && !B ≡ !(A || B)，!A && E ≡ !(A || !E)。
-            query = query.Where(track =>
-                !SqlFunc.Subqueryable<TrackArtist>().Where(link => link.TrackId == track.Id).Any() ||
-                !track.AlbumId.HasValue ||
-                track.ReleaseYear == null ||
-                track.TrackNumber == null ||
-                track.DiscNumber == null ||
-                !SqlFunc.Subqueryable<TrackGenre>().Where(link => link.TrackId == track.Id).Any() ||
-                !(track.ArtworkId.HasValue || track.AlbumId.HasValue) ||
-                !(track.ArtworkId.HasValue ||
-                    !SqlFunc.Subqueryable<Album>().Where(album => album.Id == track.AlbumId && !album.ArtworkId.HasValue).Any()));
+            query = query.Where(CatalogMetadataCompleteness.MissingPredicate);
         if (duplicates == true)
             // 三层嵌套子查询：与当前曲目同名（大小写不敏感）且至少共享一位艺人的其他已发布曲目存在即视为重复。
             query = query.Where(track => SqlFunc.Subqueryable<Track>()
                 .Where(other => other.Id != track.Id && other.PublishedAt.HasValue &&
-                    other.Title.ToUpper() == track.Title.ToUpper() &&
+                    SqlFunc.ToUpper(other.Title) == SqlFunc.ToUpper(track.Title) &&
                     SqlFunc.Subqueryable<TrackArtist>().Where(otherLink => otherLink.TrackId == other.Id &&
                         SqlFunc.Subqueryable<TrackArtist>().Where(link =>
                             link.TrackId == track.Id && link.ArtistId == otherLink.ArtistId).Any()).Any())
@@ -147,7 +134,7 @@ public sealed class CatalogManagementController : ControllerBase
                 await db.Deleteable<TrackGenre>().Where(link => link.TrackId == track.Id).ExecuteCommandAsync(cancellationToken);
                 foreach (var name in update.Genres.Select(value => value.Trim()).Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    var genre = await db.Queryable<Genre>().FirstAsync(item => item.Name.ToUpper() == name.ToUpper(), cancellationToken);
+                    var genre = await db.Queryable<Genre>().FirstAsync(item => SqlFunc.ToUpper(item.Name) == name.ToUpperInvariant(), cancellationToken);
                     if (genre is null)
                     {
                         genre = new Genre { Name = name };
@@ -253,7 +240,7 @@ public sealed class CatalogManagementController : ControllerBase
 
     private static async Task<Artist> FindOrCreateArtistAsync(ISqlSugarClient db, string name, CancellationToken cancellationToken)
     {
-        var artist = await db.Queryable<Artist>().FirstAsync(item => item.Name.ToUpper() == name.ToUpper(), cancellationToken);
+        var artist = await db.Queryable<Artist>().FirstAsync(item => SqlFunc.ToUpper(item.Name) == name.ToUpperInvariant(), cancellationToken);
         if (artist is not null)
             return artist;
         artist = new Artist { Name = name };
@@ -278,8 +265,8 @@ public sealed class CatalogManagementController : ControllerBase
         ArtworkFetcher artworkFetcher,
         CancellationToken cancellationToken)
     {
-        // 找出所有已发布、且至少有一项元数据缺失的曲目
-        // 注意：同 GetTracks 的 missingMetadata——NOT 开头的 && 操作数会被 SqlSugar 丢连接符，德摩根改写消灭 &&。
+        // 回填候选包含曲序、碟序、流派等可选信息，比列表的“缺核心元数据”筛选范围更广。
+        // NOT 开头的 && 操作数会被 SqlSugar 丢连接符，德摩根改写消灭 &&。
         var candidates = await db.Queryable<Track>()
             .Where(t => t.PublishedAt.HasValue)
             .Where(t =>
@@ -347,7 +334,7 @@ public sealed class CatalogManagementController : ControllerBase
                         var mood = GenreMoodMapper.Map(itunes.Genre);
                         if (mood is not null)
                         {
-                            var genre = await db.Queryable<Genre>().FirstAsync(g => g.Name.ToUpper() == mood.ToUpper(), cancellationToken);
+                            var genre = await db.Queryable<Genre>().FirstAsync(g => SqlFunc.ToUpper(g.Name) == mood.ToUpperInvariant(), cancellationToken);
                             if (genre is null)
                             {
                                 genre = new Genre { Name = mood };
@@ -384,7 +371,7 @@ public sealed class CatalogManagementController : ControllerBase
                     if (track.AlbumId == null && !string.IsNullOrWhiteSpace(itunes.AlbumTitle))
                     {
                         var albumName = itunes.AlbumTitle.Trim();
-                        var album = await db.Queryable<Album>().FirstAsync(a => a.Title.ToUpper() == albumName.ToUpper(), cancellationToken);
+                        var album = await db.Queryable<Album>().FirstAsync(a => SqlFunc.ToUpper(a.Title) == albumName.ToUpperInvariant(), cancellationToken);
                         if (album is null)
                         {
                             album = new Album { Title = albumName, ReleaseYear = track.ReleaseYear };

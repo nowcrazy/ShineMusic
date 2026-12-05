@@ -228,11 +228,10 @@ public sealed class LibraryImportJob(
                 if (item.SourceProvider is not null)
                 {
                     var identity = SourceDownload.SourceScoreCalculator.EvaluateTaskIdentity(item, sourceTask);
-                    var score = SourceDownload.SourceScoreCalculator.Calculate(item, sourceDownloadOptions.Value.ScoreWeights, identity);
-                    item.AutoScore = score.Total;
-                    item.AutoScoreBreakdownJson = score.ToBreakdownJson();
+                    var score = ImportScoringPolicy.Evaluate(item, sourceDownloadOptions.Value.ScoreWeights, identity);
+                    ImportScoringPolicy.Apply(item, score);
 
-                    if (AutoPublishPolicy.ShouldAutoPublish(
+                    if (ImportScoringPolicy.AutomaticRejectionReason(item, score) is null && AutoPublishPolicy.ShouldAutoPublish(
                             hasSourceProvider: true,
                             score.Total,
                             Thresholds()))
@@ -244,6 +243,7 @@ public sealed class LibraryImportJob(
                         releaseLease = false;
                         await leases.UpdateOwnedAsync(item, attemptId, cancellationToken);
 
+                        var previousPublishedTrackId = item.PublishedTrackId;
                         var publishResult = await publishService.PublishAsync(
                             item,
                             new ImportPublishContext(Guid.Empty, $"auto-publish:{item.Id:N}", IsAutomatic: true, AttemptId: attemptId),
@@ -262,6 +262,8 @@ public sealed class LibraryImportJob(
                             item.Id, score.Total, publishResult.Error?.Message);
                         item.IsMetadataReviewed = false;
                         item.Status = LibraryImportItemStatuses.PendingReview;
+                        item.PublishedTrackId = previousPublishedTrackId;
+                        ImportPublicationRetryPolicy.RecordFailure(item, publishResult.Error!, DateTime.UtcNow);
                     }
                     else
                     {
@@ -272,11 +274,10 @@ public sealed class LibraryImportJob(
                 {
                     // 管理员手动导入：与音源抓歌相同，转码完成后评分；达标直通发布，未达标转人工审核。
                     var identity = SourceDownload.SourceScoreCalculator.EvaluateTaskIdentity(item, sourceTask);
-                    var score = SourceDownload.SourceScoreCalculator.Calculate(item, sourceDownloadOptions.Value.ScoreWeights, identity);
-                    item.AutoScore = score.Total;
-                    item.AutoScoreBreakdownJson = score.ToBreakdownJson();
+                    var score = ImportScoringPolicy.Evaluate(item, sourceDownloadOptions.Value.ScoreWeights, identity);
+                    ImportScoringPolicy.Apply(item, score);
 
-                    if (AutoPublishPolicy.ShouldAutoPublish(
+                    if (ImportScoringPolicy.AutomaticRejectionReason(item, score) is null && AutoPublishPolicy.ShouldAutoPublish(
                             hasSourceProvider: false,
                             score.Total,
                             Thresholds()))
@@ -287,6 +288,7 @@ public sealed class LibraryImportJob(
                         releaseLease = false;
                         await leases.UpdateOwnedAsync(item, attemptId, cancellationToken);
 
+                        var previousPublishedTrackId = item.PublishedTrackId;
                         var publishResult = await publishService.PublishAsync(
                             item,
                             new ImportPublishContext(Guid.Empty, $"auto-publish:{item.Id:N}", IsAutomatic: true, AttemptId: attemptId),
@@ -305,6 +307,8 @@ public sealed class LibraryImportJob(
                             item.Id, score.Total, publishResult.Error?.Message);
                         item.IsMetadataReviewed = false;
                         item.Status = LibraryImportItemStatuses.PendingReview;
+                        item.PublishedTrackId = previousPublishedTrackId;
+                        ImportPublicationRetryPolicy.RecordFailure(item, publishResult.Error!, DateTime.UtcNow);
                     }
                     else
                     {
@@ -507,7 +511,7 @@ public sealed class LibraryImportJob(
         foreach (var artistName in DeserializeList(item.ArtistsJson))
         {
             var normalized = artistName.ToUpperInvariant();
-            var artist = await db.Queryable<Artist>().FirstAsync(candidate => candidate.Name.ToUpper() == normalized, cancellationToken);
+            var artist = await db.Queryable<Artist>().FirstAsync(candidate => SqlFunc.ToUpper(candidate.Name) == normalized, cancellationToken);
             if (artist is null)
             {
                 artist = new Artist { Name = artistName };
@@ -522,7 +526,7 @@ public sealed class LibraryImportJob(
         if (!string.IsNullOrWhiteSpace(item.AlbumTitle))
         {
             var albumName = item.AlbumTitle.Trim();
-            album = await db.Queryable<Album>().FirstAsync(candidate => candidate.Title.ToUpper() == albumName.ToUpperInvariant(), cancellationToken);
+            album = await db.Queryable<Album>().FirstAsync(candidate => SqlFunc.ToUpper(candidate.Title) == albumName.ToUpperInvariant(), cancellationToken);
             if (album is null)
             {
                 album = new Album { Title = albumName, ReleaseYear = item.ReleaseYear, ArtworkId = artwork?.Id };
@@ -541,7 +545,7 @@ public sealed class LibraryImportJob(
         foreach (var genreName in DeserializeList(item.GenresJson))
         {
             var normalized = genreName.ToUpperInvariant();
-            var genre = await db.Queryable<Genre>().FirstAsync(candidate => candidate.Name.ToUpper() == normalized, cancellationToken);
+            var genre = await db.Queryable<Genre>().FirstAsync(candidate => SqlFunc.ToUpper(candidate.Name) == normalized, cancellationToken);
             if (genre is null)
             {
                 genre = new Genre { Name = genreName };
@@ -842,11 +846,20 @@ public sealed class LibraryImportRetrySweepJob(
         // 表达式树无法直接调用领域方法，调整阈值/开关语义时必须两处同步。
         var srcThreshold = sourceDownloadOptions.Value.AutoPublishThreshold;
         var libThreshold = libraryImportOptions.Value.AutoPublishThreshold;
-        var autoPublishCandidates = await db.Queryable<LibraryImportItem>()
+        var reviewRequiredCode = ImportPublicationRetryPolicy.ReviewRequiredCode;
+        var exhaustedCode = ImportPublicationRetryPolicy.ExhaustedCode;
+        var autoPublishCandidates = new List<LibraryImportItem>();
+        // Select due retries before mutating any rows. Paging past not-yet-due rows
+        // prevents a full first page of deferred retries from starving later work.
+        const int scanPageSize = BatchLimit * 5;
+        for (var offset = 0; autoPublishCandidates.Count < BatchLimit; offset += scanPageSize)
+        {
+            var page = await db.Queryable<LibraryImportItem>()
             .Where(item => !item.IsDeleted && item.Status == LibraryImportItemStatuses.PendingReview
                 && item.TranscodeStatus == "succeeded"
                 && item.IsMetadataReviewed == false
                 && item.IsUserUpload == false
+                && (item.ErrorCode == null || (item.ErrorCode != reviewRequiredCode && item.ErrorCode != exhaustedCode))
                 && item.UpdatedAtUtc < autoPublishStuckThreshold
                 && (item.SourceProvider != null || item.AutoScore != null)
                 && (
@@ -861,8 +874,14 @@ public sealed class LibraryImportRetrySweepJob(
                         && item.AutoScore >= libThreshold)
                 ))
             .OrderBy(item => item.UpdatedAtUtc)
-            .Take(BatchLimit)
+            .OrderBy(item => item.Id)
+            .Skip(offset)
+            .Take(scanPageSize)
             .ToListAsync(cancellationToken);
+            autoPublishCandidates.AddRange(page.Where(item => ImportPublicationRetryPolicy.CanAttempt(item, now))
+                .Take(BatchLimit - autoPublishCandidates.Count));
+            if (page.Count < scanPageSize) break;
+        }
 
         foreach (var candidate in autoPublishCandidates)
         {
@@ -870,10 +889,22 @@ public sealed class LibraryImportRetrySweepJob(
             if (!claim.Acquired) continue;
             await using var heartbeat = leases.StartImportHeartbeat(candidate.Id, claim.AttemptId, cancellationToken);
             LibraryImportItem? item = null;
+            ImportPublicationRetryPolicy.RetryState? previousRetry = null;
+            Guid? previousPublishedTrackId = null;
             var releaseLease = false;
             try
             {
                 item = await db.Queryable<LibraryImportItem>().FirstAsync(row => row.Id == candidate.Id, heartbeat.Token);
+                previousRetry = ImportPublicationRetryPolicy.Read(item);
+                previousPublishedTrackId = item.PublishedTrackId;
+                if (!ImportPublicationRetryPolicy.CanAttempt(item, DateTime.UtcNow))
+                {
+                    item.IsMetadataReviewed = false;
+                    item.Status = LibraryImportItemStatuses.PendingReview;
+                    await leases.UpdateOwnedAsync(item, claim.AttemptId, heartbeat.Token);
+                    releaseLease = true;
+                    continue;
+                }
                 var publishResult = await publishService.PublishAsync(
                     item,
                     new ImportPublishContext(Guid.Empty, $"auto-publish-sweep:{item.Id:N}", IsAutomatic: true, AttemptId: claim.AttemptId),
@@ -890,20 +921,33 @@ public sealed class LibraryImportRetrySweepJob(
                 {
                     item.IsMetadataReviewed = false;
                     item.Status = LibraryImportItemStatuses.PendingReview;
+                    item.PublishedTrackId = previousPublishedTrackId;
                     item.UpdatedAtUtc = DateTime.UtcNow;
+                    ImportPublicationRetryPolicy.RecordFailure(item, publishResult.Error!, item.UpdatedAtUtc, previousRetry);
                     await leases.UpdateOwnedAsync(item, claim.AttemptId, heartbeat.Token);
                     releaseLease = true;
-                    logger.LogWarning("Import item {ImportItemId} sweep auto-publish failed (score {Score}): {Message}; will retry next round.",
-                        item.Id, item.AutoScore, publishResult.Error?.Message);
+                    var retry = ImportPublicationRetryPolicy.Read(item)!;
+                    logger.LogWarning("Import item {ImportItemId} auto-publication failed (score {Score}): {Message}; disposition={Disposition}, attempts={Attempts}, nextRetryAtUtc={NextRetryAtUtc}.",
+                        item.Id, item.AutoScore, publishResult.Error?.Message, retry.Disposition, retry.Attempts, retry.NextRetryAtUtc);
                 }
             }
-            catch (MediaLeaseLostException)
+            catch (Exception exception) when (item is not null && !heartbeat.Token.IsCancellationRequested
+                && ImportPublicationRetryPolicy.TransientFailure(exception) is not null)
             {
-                logger.LogWarning("Import publication sweep {ImportItemId} lost its lease; ignoring the old attempt.", candidate.Id);
-            }
-            catch (OperationCanceledException) when (heartbeat.Lost)
-            {
-                logger.LogWarning("Import publication sweep {ImportItemId} stopped after losing its lease.", candidate.Id);
+                // PublishAsync also performs queries and validation before its transaction catch.
+                // Persist those operational failures with the same bounded policy as result failures.
+                var error = ImportPublicationRetryPolicy.TransientFailure(exception)!;
+                item.IsMetadataReviewed = false;
+                item.Status = LibraryImportItemStatuses.PendingReview;
+                item.PublishedTrackId = previousPublishedTrackId;
+                item.UpdatedAtUtc = DateTime.UtcNow;
+                ImportPublicationRetryPolicy.RecordFailure(item, error, item.UpdatedAtUtc, previousRetry);
+                await leases.UpdateOwnedAsync(item, claim.AttemptId, heartbeat.Token);
+                releaseLease = true;
+                var retry = ImportPublicationRetryPolicy.Read(item)!;
+                logger.LogWarning(exception,
+                    "Import item {ImportItemId} auto-publication interrupted: reason={Reason}, disposition={Disposition}, attempts={Attempts}, nextRetryAtUtc={NextRetryAtUtc}.",
+                    item.Id, retry.Reason, retry.Disposition, retry.Attempts, retry.NextRetryAtUtc);
             }
             finally
             {

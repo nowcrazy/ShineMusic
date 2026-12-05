@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminStatusTag from '@/components/common/AdminStatusTag.vue'
+import type { TagProps } from 'element-plus'
 /**
  * 邀请管理：发送邮箱邀请、生成注册码（CDK）、重发与撤销邀请。
  */
@@ -26,7 +30,7 @@ const statusText: Record<string, string> = {
   revoked: '已撤销',
 }
 
-const statusTone: Record<string, string> = {
+const statusTone: Record<string, TagProps['type']> = {
   created: 'info',
   sent: 'primary',
   issued: 'success',
@@ -158,13 +162,11 @@ onMounted(load)
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>邀请管理</h2>
-        <p>通过邮箱邀请或注册码开通新账号</p>
-      </div>
-      <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
-    </div>
+    <AdminPageHeader title="邀请管理" description="通过邮箱邀请或注册码开通新账号">
+      <template #actions>
+        <el-button :icon="Refresh" :loading="loading" @click="load">刷新</el-button>
+      </template>
+    </AdminPageHeader>
 
     <div class="panel">
       <div class="create-bar">
@@ -198,9 +200,7 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="状态" prop="status" sortable width="120">
           <template #default="{ row }">
-            <el-tag size="small" :type="(statusTone[row.status] as any) || 'info'">
-              {{ statusText[row.status] || row.status }}
-            </el-tag>
+            <AdminStatusTag :status="row.status" :labels="statusText" :tones="statusTone" size="small" />
           </template>
         </el-table-column>
         <el-table-column label="创建时间" prop="createdAt" sortable width="120">
@@ -225,17 +225,13 @@ onMounted(load)
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="page"
-          v-model:page-size="pageSize"
-          :total="total"
-          :page-sizes="[100, 150, 200, 500, 1000]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="load"
-          @size-change="search"
-        />
-      </div>
+      <AdminPagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        @current-change="load"
+        @size-change="search"
+      />
     </div>
 
     <el-dialog v-model="codeDialogOpen" title="注册码已生成" width="460px">

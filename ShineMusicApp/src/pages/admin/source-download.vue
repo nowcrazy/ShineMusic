@@ -638,35 +638,35 @@ function formatDuration(ms: number | null | undefined): string {
 <style lang="scss" scoped>
 /* 音源抓歌管理页：搜索区 + 结果列表 + 吸底下载条 + 任务列表 */
 .workspace-tabs { display: flex; gap: 12rpx; margin-bottom: 24rpx; }
-.workspace-tabs button { flex: 1; margin: 0; background: var(--sm-surface); color: var(--sm-text-2); border: 1px solid var(--sm-border); border-radius: 16rpx; font-size: 26rpx; }
+.workspace-tabs button { display: flex; flex: 1; min-width: 0; min-height: 44px; align-items: center; justify-content: center; margin: 0; padding: 16rpx 24rpx; background: var(--sm-surface); color: var(--sm-text-2); border: 1px solid var(--sm-border); border-radius: 16rpx; font-size: 26rpx; line-height: 1.4; }
 .workspace-tabs button.active { background: var(--sm-accent-soft); color: var(--sm-accent); border-color: var(--sm-accent); }
 .workspace-tabs button::after { border: 0; }
 .task-details-toggle { margin: 12rpx 0 0; padding: 0 18rpx; width: fit-content; font-size: 24rpx; color: var(--sm-text-2); background: var(--sm-surface-2); }
 .task-details-toggle::after { border: 0; }
 .sd-page { min-height: 100vh; padding: 0 30rpx 220rpx; background: var(--sm-page-bg); box-sizing: border-box; }
 .page-heading { display: flex; align-items: center; gap: 20rpx; padding: calc(env(safe-area-inset-top) + 40rpx) 8rpx 24rpx; }
-.heading-icon { display: grid; place-items: center; width: 72rpx; height: 72rpx; border-radius: 22rpx; background: var(--sm-accent-soft); color: var(--sm-accent); }
-.heading-copy { display: flex; flex-direction: column; gap: 6rpx; }
+.heading-icon { display: grid; flex: none; place-items: center; width: 72rpx; height: 72rpx; border-radius: 22rpx; background: var(--sm-accent-soft); color: var(--sm-accent); }
+.heading-copy { display: flex; min-width: 0; flex-direction: column; gap: 6rpx; }
 .heading-title { color: var(--sm-text); font-size: 34rpx; font-weight: 800; }
 .heading-subtitle { color: var(--sm-text-3); font-size: 18rpx; }
 
 /* 搜索卡片 */
 .search-card { padding: 24rpx; border: 1rpx solid var(--sm-border); border-radius: 24rpx; background: var(--sm-surface); }
 .search-row { display: flex; align-items: center; gap: 16rpx; }
-.search-input-wrap { position: relative; display: flex; flex: 1; align-items: center; }
+.search-input-wrap { position: relative; display: flex; flex: 1; min-width: 0; align-items: center; }
 .search-input-icon { position: absolute; left: 22rpx; color: var(--sm-text-3); }
-.search-input { flex: 1; height: 76rpx; padding: 0 22rpx 0 60rpx; border: 1rpx solid var(--sm-border); border-radius: 38rpx; background: var(--sm-surface-2); color: var(--sm-text); font-size: 22rpx; }
-.search-btn { display: flex; align-items: center; justify-content: center; height: 76rpx; padding: 0 34rpx; border-radius: 38rpx; background: var(--sm-accent); color: var(--sm-accent-ink); font-size: 22rpx; font-weight: 700; }
+.search-input { flex: 1; min-width: 0; height: 48px; padding: 0 22rpx 0 60rpx; border: 1rpx solid var(--sm-border); border-radius: 38rpx; background: var(--sm-surface-2); color: var(--sm-text); font-size: 16px; }
+.search-btn { display: flex; flex: none; align-items: center; justify-content: center; min-height: 48px; padding: 0 28rpx; border-radius: 38rpx; background: var(--sm-accent); color: var(--sm-accent-ink); font-size: 24rpx; font-weight: 700; white-space: nowrap; }
 .search-btn.disabled { opacity: .5; }
-.provider-row { display: flex; gap: 14rpx; margin-top: 18rpx; }
-.provider-chip { padding: 12rpx 28rpx; border: 1rpx solid var(--sm-border); border-radius: 30rpx; background: var(--sm-surface-2); color: var(--sm-text-2); font-size: 20rpx; font-weight: 600; }
+.provider-row { display: flex; flex-wrap: wrap; gap: 14rpx; margin-top: 18rpx; }
+.provider-chip { display: flex; flex: none; min-height: 36px; align-items: center; justify-content: center; padding: 12rpx 20rpx; border: 1rpx solid var(--sm-border); border-radius: 30rpx; background: var(--sm-surface-2); color: var(--sm-text-2); font-size: 24rpx; font-weight: 600; line-height: 1.4; white-space: nowrap; }
 .provider-chip.active { border-color: var(--sm-accent-soft-border); background: var(--sm-accent-soft); color: var(--sm-accent); }
 
 /* 音源错误提示 */
 .provider-error-box { display: flex; align-items: center; gap: 12rpx; margin-top: 20rpx; padding: 18rpx 22rpx; border: 1rpx solid var(--sm-danger-soft-border); border-radius: 18rpx; background: var(--sm-danger-soft); color: var(--sm-danger); font-size: 18rpx; }
 
 /* 状态消息 */
-.state-message { display: flex; flex-direction: column; align-items: center; gap: 16rpx; padding: 70rpx 0; color: var(--sm-text-3); font-size: 22rpx; }
+.state-message { display: flex; flex-direction: column; align-items: center; gap: 16rpx; padding: 70rpx 0; color: var(--sm-text-3); font-size: 24rpx; line-height: 1.65; text-align: center; }
 .state-message.error { flex-direction: row; justify-content: center; color: var(--sm-danger); }
 
 /* 搜索结果列表 */
@@ -684,6 +684,8 @@ function formatDuration(ms: number | null | undefined): string {
 .result-meta { overflow: hidden; color: var(--sm-text-2); font-size: 18rpx; text-overflow: ellipsis; white-space: nowrap; }
 .result-badges { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 4rpx; }
 .sort-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10rpx; margin-bottom: 14rpx; }
+.result-list > .sort-row { grid-column: 1 / -1; }
+.status-filter-row > .sort-row { flex-basis: 100%; }
 .sort-label { color: var(--sm-text-2); font-size: 18rpx; }
 .sort-chip { padding: 8rpx 16rpx; border: 1rpx solid var(--sm-border); border-radius: 24rpx; background: var(--sm-surface-2); color: var(--sm-text-2); font-size: 17rpx; }
 .sort-chip.active { border-color: var(--sm-accent-soft-border); background: var(--sm-accent-soft); color: var(--sm-accent); }
@@ -740,8 +742,6 @@ function formatDuration(ms: number | null | undefined): string {
 .heading-title { font-size: 40rpx; }
 .heading-subtitle, .result-meta, .task-meta { font-size: 24rpx; }
 .search-card, .task-card, .result-row { border-radius: var(--sm-radius-card); padding: 28rpx; }
-.search-input-wrap { min-width: 0; }
-.search-input { min-height: 48px; font-size: 16px; }
 .download-bar { background: var(--sm-bg-soft); }
 .action-btn { min-height: 40px; }
 @media (min-width: 960px) { .result-list, .task-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; } .download-bar { left: max(24px, calc((100vw - 1040px) / 2)); right: max(24px, calc((100vw - 1040px) / 2)); } }

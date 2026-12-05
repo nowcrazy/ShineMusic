@@ -180,6 +180,7 @@ public sealed class AssetLifecycleTests
         Assert.True(result.Succeeded, result.Error?.Message);
         Assert.Equal(LibraryImportItemStatuses.Published, f.Db.Queryable<LibraryImportItem>().Single(i => i.Id == item.Id).Status);
         Assert.Equal(flac ? 2 : 1, f.Db.Queryable<MediaAsset>().Count());
+        Assert.Equal(flac, Directory.Exists(Path.Combine(f.Root, "playback", $"{result.TrackId:N}")));
         Assert.Single(f.Db.Queryable<MediaAsset>().Where(a => a.IsPrimary).ToList());
         Assert.All(f.Db.Queryable<MediaAsset>().ToList(), a => Assert.True(File.Exists(Path.Combine(f.Root, a.StorageKey))));
         if (failHousekeeping)

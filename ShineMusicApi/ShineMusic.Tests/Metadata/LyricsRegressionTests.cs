@@ -24,7 +24,7 @@ public sealed class LyricsRegressionTests
     {
         var query = Query(title, artist, duration);
         object Record(int id, string name, double seconds, string text) => new { id, trackName = name, artistName = artist, duration = seconds, syncedLyrics = text };
-        var factory = new Factory(request => request.RequestUri!.AbsolutePath.EndsWith("get")
+        var factory = new Factory(request => request.RequestUri!.AbsolutePath.EndsWith("get", StringComparison.Ordinal)
             ? Record(1, wrongTitle, wrongDuration, "[00:10]test")
             : new[] { Record(2, title, duration / 1000d, "[99:00]test"), Record(3, title, duration / 1000d, "[00:10]test") });
         var result = await new LrclibLyricsProvider(factory, OptionsValue).FetchAsync(query, default);

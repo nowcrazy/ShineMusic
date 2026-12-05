@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 /**
  * 音源抓歌：从 Audius / Jamendo 等外部平台搜索曲目，批量创建下载任务并跟踪结果。
  */
@@ -295,13 +298,11 @@ onMounted(loadTasks)
 
 <template>
   <div class="page">
-    <div class="page-heading">
-      <div>
-        <h2>音源抓歌</h2>
-        <p>从外部平台搜索曲目，派发下载任务，自动入库或转人工审核</p>
-      </div>
-      <el-button :icon="Refresh" :loading="taskLoading" @click="loadTasks">刷新任务</el-button>
-    </div>
+    <AdminPageHeader title="音源抓歌" description="从外部平台搜索曲目，派发下载任务，自动入库或转人工审核">
+      <template #actions>
+        <el-button :icon="Refresh" :loading="taskLoading" @click="loadTasks">刷新任务</el-button>
+      </template>
+    </AdminPageHeader>
 
     <div class="panel">
       <div class="panel-title">搜索音源</div>
@@ -314,15 +315,13 @@ onMounted(loadTasks)
             :value="option.value"
           />
         </el-select>
-        <el-input
+        <AdminSearchInput
           v-model="searchForm.query"
           :placeholder="t(searchPlaceholderKeys[searchForm.mode])"
           style="width: 280px"
           clearable
           @keyup.enter="runSearch"
-        >
-          <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
+        />
         <el-select v-model="searchForm.provider" style="width: 150px">
           <el-option
             v-for="option in providerOptions"
@@ -420,7 +419,7 @@ onMounted(loadTasks)
     <div class="panel">
       <div class="panel-title">
         下载任务
-        <el-input
+        <AdminSearchInput
           v-model="taskKeyword"
           placeholder="搜索曲名 / 艺人 / 专辑"
           size="small"
@@ -428,9 +427,7 @@ onMounted(loadTasks)
           class="task-keyword"
           @keyup.enter="changeTaskFilter"
           @clear="changeTaskFilter"
-        >
-          <template #prefix><el-icon><Search /></el-icon></template>
-        </el-input>
+        />
         <el-select v-model="taskStatus" style="width: 150px" size="small" placeholder="全部状态" @change="changeTaskFilter">
           <el-option v-for="option in taskStatusOptions" :key="option.value" :label="option.label" :value="option.value" />
         </el-select>
@@ -528,17 +525,13 @@ onMounted(loadTasks)
         </el-table-column>
       </el-table>
 
-      <div class="pagination">
-        <el-pagination
-          v-model:current-page="taskPage"
-          v-model:page-size="taskPageSize"
-          :total="taskTotal"
-          :page-sizes="[100, 150, 200, 500, 1000]"
-          layout="total, sizes, prev, pager, next"
-          @current-change="loadTasks"
-          @size-change="changeTaskFilter"
-        />
-      </div>
+      <AdminPagination
+        v-model:current-page="taskPage"
+        v-model:page-size="taskPageSize"
+        :total="taskTotal"
+        @current-change="loadTasks"
+        @size-change="changeTaskFilter"
+      />
     </div>
   </div>
 </template>

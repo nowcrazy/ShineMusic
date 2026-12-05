@@ -105,7 +105,8 @@ public sealed partial class PlaylistImportService(
     }
 
     /// <summary>搜索阶段单源诊断（序列化到 SearchDiagnosticsJson）。</summary>
-    private sealed record ProviderSearchDiagnostic(string Provider, string Outcome, int ResultCount, string? Message);
+    private sealed record ProviderSearchDiagnostic(string Provider, string Outcome, int ResultCount, string? Message,
+        string? ReasonCode = null, string? Stage = null);
 
     /// <summary>诊断 JSON 统一 camelCase，便于与计划文档/前端约定的字段名一致。</summary>
     private static readonly JsonSerializerOptions DiagnosticsJsonOptions = new()
@@ -699,7 +700,7 @@ public sealed partial class PlaylistImportService(
                 if (queryTitle.Length > 0 && !string.Equals(queryTitle, track.Title.Trim(), StringComparison.Ordinal))
                 {
                     var (retryCandidates, retryDiagnostics) = await SearchAllProvidersAsync(
-                        track with { Title = queryTitle }, cancellationToken, searchBudgetSeconds, precheckDownloadable);
+                        track, cancellationToken, searchBudgetSeconds, precheckDownloadable, queryTitle);
                     candidates = retryCandidates;
                     diagnostics = diagnostics.Concat(retryDiagnostics).ToList();
                     logger.LogInformation(
@@ -785,6 +786,7 @@ public sealed partial class PlaylistImportService(
             || string.IsNullOrWhiteSpace(track.SourceTrackId)
             || string.IsNullOrWhiteSpace(track.Title)
             || !track.Artists.Any(artist => !string.IsNullOrWhiteSpace(artist))
+            || !sourceDownloadService.IsDownloadAvailable("netease")
             || !searchAggregator.Providers.Any(descriptor =>
                 string.Equals(descriptor.ProviderName, "netease", StringComparison.OrdinalIgnoreCase)
                 && descriptor.ConfigEnabled && descriptor.DownloadEnabled
@@ -804,7 +806,7 @@ public sealed partial class PlaylistImportService(
             if (detail is null
                 || !string.Equals(detail.Provider, provider.Provider, StringComparison.OrdinalIgnoreCase)
                 || detail.ProviderTrackId != track.SourceTrackId
-                || !MatchesSongAndArtist(track, detail))
+                || EvaluateDownloadCandidate(track, detail).Verdict != IdentityVerdict.Matched)
                 return null;
 
             // 按需取链源在任务真正下载时才访问解析端点，歌单匹配保留搜索/详情的能力快照。
@@ -841,7 +843,7 @@ public sealed partial class PlaylistImportService(
     /// </summary>
     private async Task<(List<SourceSearchResult> Candidates, List<ProviderSearchDiagnostic> Diagnostics)> SearchAllProvidersAsync(
         ParsedPlaylistTrack track, CancellationToken cancellationToken,
-        int? budgetSecondsOverride = null, bool precheckDownloadable = true)
+        int? budgetSecondsOverride = null, bool precheckDownloadable = true, string? queryTitleOverride = null)
     {
         if (string.IsNullOrWhiteSpace(track.Title)
             || !track.Artists.Any(artist => !string.IsNullOrWhiteSpace(artist)))
@@ -850,7 +852,9 @@ public sealed partial class PlaylistImportService(
         }
 
         var primaryArtist = track.Artists.First(artist => !string.IsNullOrWhiteSpace(artist));
-        var query = $"{track.Title} {primaryArtist}";
+        // Search may shorten a decorated title, but every candidate must retain the original
+        // identity and version as its comparison target.
+        var query = $"{queryTitleOverride ?? track.Title} {primaryArtist}";
         // Phase 2：源清单以 V2 Registry 为准，并行扇出 / 总预算 / 单源超时 / 异常收敛统一由聚合器承担。
         // 注意：budgetSecondsOverride 现在只作用于下面的音质阶梯与可下载性预判，
         // 搜索阶段的预算改由 SourceDownload:ProviderFramework:Search 统一控制（裁决④）。
@@ -916,6 +920,10 @@ public sealed partial class PlaylistImportService(
                         ? $"搜索超时（>{budgetSeconds} 秒）"
                         : "搜索失败"));
             }
+            if (!sourceDownloadService.IsDownloadAvailable(outcome.ProviderName))
+                return new ProviderSearchDiagnostic(outcome.ProviderName, SearchOutcomes.Unavailable,
+                    outcome.Results.Count, "音源未接入已启用的文件下载流水线，未进入候选",
+                    "download_provider_unavailable", "candidate_filter");
             var matchedCount = outcome.Results.Count(result =>
                 MatchesSongAndArtist(track, result)
                 || fallbackMatches.Any(match => ReferenceEquals(match.Result, result)));
@@ -942,13 +950,18 @@ public sealed partial class PlaylistImportService(
                 track.AlbumTitle, track.Title, primaryArtist);
         }
 
+        // Use the very same bidirectional identity policy as task creation. A search hit is not
+        // a download candidate if its album, recording version or duration remains ambiguous.
         var bestByProvider = selectedMatches
+            .Where(candidate => sourceDownloadService.IsDownloadAvailable(candidate.Result.Provider))
+            .Where(candidate => EvaluateDownloadCandidate(track, candidate.Result).Verdict == IdentityVerdict.Matched)
             .GroupBy(candidate => candidate.Provider)
             .Select(group => (
                 Provider: group.Key,
                 Result: PickBestCandidate(group.Select(candidate => candidate.Result), track)!))
             .ToList();
 
+        var precheckRejected = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
         var candidateTasks = bestByProvider.Select(async selection =>
         {
             var provider = selection.Provider;
@@ -1003,6 +1016,7 @@ public sealed partial class PlaylistImportService(
             try
             {
                 var canDownload = await provider.CanDownloadAsync(best.ProviderTrackId, checkCts.Token);
+                if (!canDownload) precheckRejected.TryAdd(providerName, 0);
                 return canDownload ? best : null;
             }
             catch
@@ -1015,16 +1029,35 @@ public sealed partial class PlaylistImportService(
             .Select(result => result!)
             .ToList();
 
-        // 命中标题+艺人、但被可下载预判过滤掉的源，诊断改为 unavailable（区别于"没搜到"）。
+        // Only an actual negative download precheck is unavailable. Identity/album filtering
+        // must never claim that a platform was contacted and declared the song undownloadable.
         var keptProviders = selected.Select(item => item.Provider).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var finalDiagnostics = diagnostics
-            .Select(diagnostic => diagnostic.Outcome == SearchOutcomes.Matched
-                && !keptProviders.Contains(diagnostic.Provider)
-                ? diagnostic with { Outcome = SearchOutcomes.Unavailable, Message = "命中标题+艺人，但预判为不可下载，未进入候选" }
-                : diagnostic)
+            .Select(diagnostic =>
+            {
+                if (diagnostic.Outcome != SearchOutcomes.Matched || keptProviders.Contains(diagnostic.Provider))
+                    return diagnostic;
+                if (precheckRejected.ContainsKey(diagnostic.Provider))
+                    return diagnostic with { Outcome = SearchOutcomes.Unavailable,
+                        Message = "可下载性预判明确返回不可下载，未进入候选", ReasonCode = "download_precheck_rejected", Stage = "download_precheck" };
+                var rejected = providerResults.Where(outcome => string.Equals(outcome.ProviderName, diagnostic.Provider, StringComparison.OrdinalIgnoreCase))
+                    .SelectMany(outcome => outcome.Results).Where(result => MatchesSongAndArtist(track, result)
+                        || selectedMatches.Any(match => ReferenceEquals(match.Result, result)))
+                    .Select(result => EvaluateDownloadCandidate(track, result))
+                    .FirstOrDefault(decision => decision.Verdict != IdentityVerdict.Matched);
+                return diagnostic with { Outcome = SearchOutcomes.NoMatch,
+                    Message = rejected is null ? "搜索命中未被候选选择策略保留" : $"候选未通过严格身份校验（{rejected.ReasonCode}）",
+                    ReasonCode = rejected?.ReasonCode ?? "candidate_not_selected", Stage = "identity_filter" };
+            })
             .ToList();
         return (selected, finalDiagnostics);
     }
+
+    internal static IdentityDecision EvaluateDownloadCandidate(ParsedPlaylistTrack track, SourceSearchResult candidate) =>
+        SourceDownloadService.EvaluateFallback(new TrackIdentity(track.Title, track.Artists, track.DurationMs, track.AlbumTitle),
+            new SourceSearchItemDto(candidate.Provider, candidate.ProviderTrackId, candidate.Title, candidate.Artists,
+                candidate.AlbumTitle, candidate.DurationMs, candidate.Genres, candidate.CoverUrl, candidate.SourcePageUrl,
+                candidate.License, candidate.Quality, candidate.IsLosslessAvailable, candidate.ReleaseYear));
 
     /// <summary>序列化搜索诊断；无诊断时返回 null（历史数据无该字段）。</summary>
     private static string? SerializeDiagnostics(IReadOnlyList<ProviderSearchDiagnostic> diagnostics)

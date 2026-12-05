@@ -105,7 +105,8 @@ public sealed record SongRequestMatchDto(
 /// <param name="SongRequestMatch">与关联需求的匹配结果；未关联或元数据未解析时为 null。</param>
 /// <param name="AutoScore">自动评分总分（0-100）；未评分或评分机制未启用时为 null。</param>
 /// <param name="AutoPublished">是否由评分闸门自动发布；false 表示人工审核后发布或尚未发布。</param>
-/// <param name="ScoreBreakdown">歌曲名、歌手、专辑、时长、地区、歌词六项评分明细；旧版或无效 JSON 时为 null。</param>
+/// <param name="ScoreBreakdown">带规则版本的资料与匹配评分明细；历史六维记录兼容读取。</param>
+/// <param name="PublicationRetry">自动发布的受控失败诊断，与音频处理/转码状态分别展示。</param>
 public sealed record LibraryImportItemDto(
     Guid Id,
     string Status,
@@ -119,9 +120,20 @@ public sealed record LibraryImportItemDto(
     SongRequestMatchDto? SongRequestMatch,
     double? AutoScore,
     bool AutoPublished,
-    ImportScoreBreakdownDto? ScoreBreakdown);
+    ImportScoreBreakdownDto? ScoreBreakdown,
+    ImportPublicationRetryDto? PublicationRetry = null);
 
-/// <summary>自动评分六项明细（歌曲名/歌手/专辑/时长/地区/歌词）。旧版评分记录缺少维度时整体返回 null。</summary>
+/// <summary>自动发布重试诊断；不包含内部异常、文件路径或输入指纹。</summary>
+/// <param name="Attempts">已经执行的自动发布次数。</param>
+/// <param name="MaxAttempts">自动发布的最大尝试次数。</param>
+/// <param name="Disposition">scheduled / manual_review / exhausted。</param>
+/// <param name="Reason">发布失败的机器可读原因。</param>
+/// <param name="Message">受控的可读失败原因。</param>
+/// <param name="NextRetryAtUtc">下次执行时间（UTC），停止自动重试时为空。</param>
+public sealed record ImportPublicationRetryDto(int Attempts, int MaxAttempts, string Disposition,
+    string Reason, string Message, DateTime? NextRetryAtUtc);
+
+/// <summary>资料与匹配评分；V2 增加发行年、封面和核验状态，历史六维记录按 V1 展示。</summary>
 public sealed record ImportScoreBreakdownDto(
     double Total,
     ScoreSegmentDto Title,
@@ -129,9 +141,36 @@ public sealed record ImportScoreBreakdownDto(
     ScoreSegmentDto Album,
     ScoreSegmentDto Duration,
     ScoreSegmentDto Region,
-    ScoreSegmentDto Lyrics);
+    ScoreSegmentDto Lyrics,
+    ScoreSegmentDto? ReleaseYear = null,
+    ScoreSegmentDto? Artwork = null,
+    int PolicyVersion = 1,
+    string? PolicyId = null,
+    string? VerificationStatus = null,
+    DateTime? ScoredAt = null,
+    bool IsCurrent = false,
+    ImportAudioCheckDto? AudioCheck = null);
 
-public sealed record ScoreSegmentDto(double Score, double MaxScore, string Reason);
+/// <summary>单项评分和证据状态；历史记录没有 Status。</summary>
+public sealed record ScoreSegmentDto(double Score, double MaxScore, string Reason, string? Status = null);
+
+/// <summary>独立音频检查结果；仅公开受控原因与提示，不包含存储键、文件路径或内部异常。</summary>
+public sealed record ImportAudioCheckDto(string Status, string? Reason, IReadOnlyList<string> Messages);
+
+/// <summary>分页预览或应用新版评分；默认只试算且不包含已发布条目。</summary>
+public sealed record RescoreImportItemsRequest(bool DryRun = true, int Page = 1, int PageSize = 100,
+    bool IncludePublished = false, IReadOnlyList<Guid>? ItemIds = null);
+
+/// <summary>单条评分变化；Reasons 为分项扣分与核验说明。</summary>
+public sealed record ImportRescoreItemDto(Guid Id, double? OldScore, int NewScore, int PolicyVersion,
+    string VerificationStatus, bool Changed, IReadOnlyList<string> Reasons);
+
+/// <summary>可续跑的分页评分处理结果。</summary>
+public sealed record ImportRescoreResultDto(IReadOnlyList<ImportRescoreItemDto> Items, int Page, int PageSize,
+    int Total, int Updated, int Skipped, bool HasMore);
+
+/// <summary>管理员明确核对指定字段；填写字段与核验字段分别记录。</summary>
+public sealed record VerifyImportScoreRequest(IReadOnlyList<string> Fields, string? Reason = null, DateTime? ExpectedUpdatedAt = null);
 
 /// <summary>
 /// 一次批量上传形成的导入批次，包含批次内全部导入项。

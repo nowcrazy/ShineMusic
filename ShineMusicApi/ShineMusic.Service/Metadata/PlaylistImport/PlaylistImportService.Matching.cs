@@ -47,13 +47,13 @@ public sealed partial class PlaylistImportService
         {
             cancellationToken.ThrowIfCancellationRequested();
             candidateTracks.AddRange(await db.Queryable<Track>()
-                .Where(track => track.PublishedAt != null && titleBatch.Contains(track.Title.ToLower()))
+                .Where(track => track.PublishedAt != null && titleBatch.Contains(SqlFunc.ToLower(track.Title)))
                 .Select(track => new LibraryMatchTrackRow
                 {
                     Id = track.Id,
                     DurationMs = track.DurationMs,
                     AlbumId = track.AlbumId,
-                    NormalizedTitle = track.Title.ToLower()
+                    NormalizedTitle = SqlFunc.ToLower(track.Title)
                 })
                 .ToListAsync(cancellationToken));
         }

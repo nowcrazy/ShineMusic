@@ -7,6 +7,7 @@
 // 注意：两个消费端必须是不同的具体类型注册（TryAddEnumerable 按具体类型去重），
 // 工厂方式注册两个同类型实例只会启动第一个。
 
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -51,7 +52,14 @@ public abstract class RabbitQueueConsumerService(
                         async (id, token) =>
                         {
                             await using var scope = scopeFactory.CreateAsyncScope();
-                            await ProcessAsync(id, scope.ServiceProvider, token);
+                            var started = Stopwatch.GetTimestamp();
+                            logger.LogDebug("Media delivery processing started: queue={Queue}, taskId={TaskId}.", Queue, id);
+                            try { await ProcessAsync(id, scope.ServiceProvider, token); }
+                            finally
+                            {
+                                logger.LogDebug("Media delivery processing finished: queue={Queue}, taskId={TaskId}, elapsedMs={ElapsedMs}.",
+                                    Queue, id, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                            }
                         },
                         RetainAsync,
                         async (tag, token) => await channel.BasicAckAsync(tag, multiple: false, token),

@@ -122,6 +122,13 @@ public sealed class SourceDownloadSafeDefaultsTests
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "ShineMusic.Api", "appsettings.json")))
             directory = directory.Parent;
+        if (directory is null)
+        {
+            directory = new DirectoryInfo(Directory.GetCurrentDirectory());
+            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "ShineMusicApi", "ShineMusic.Api", "appsettings.json")))
+                directory = directory.Parent;
+            if (directory is not null) directory = new DirectoryInfo(Path.Combine(directory.FullName, "ShineMusicApi"));
+        }
         Assert.NotNull(directory);
         var configuration = new ConfigurationBuilder()
             .AddJsonFile(Path.Combine(directory!.FullName, "ShineMusic.Api", "appsettings.json"))

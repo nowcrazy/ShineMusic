@@ -2,6 +2,9 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh, Headset } from '@element-plus/icons-vue'
+import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
+import AdminPagination from '@/components/common/AdminPagination.vue'
+import AdminStatusTag from '@/components/common/AdminStatusTag.vue'
 import type { ApiLibraryWorkflowReview, ApiLibraryWorkflowSettings } from '@/types/api.generated'
 import { describeError } from '@/services/errors'
 import { fetchAdminLibraryCandidateAudio, getAdminLibraryCandidateSettings, getAdminLibraryCandidates, resolveAdminLibraryCandidate } from '@/services/library-workflow'
@@ -130,10 +133,11 @@ onBeforeUnmount(() => { disposed = true; listGeneration++; stopPreview() })
 
 <template>
   <div class="candidates-page">
-    <div class="heading">
-      <div><h2>公共曲库待选</h2><p>仅显示上传者主动参与公开审核、且达到候选条件的原件。通过后公共库同一歌曲只保留最高质量版本。</p></div>
-      <el-button :icon="Refresh" :loading="loading" @click="loadRows">刷新</el-button>
-    </div>
+    <AdminPageHeader class="heading" title="公共收录审核" description="仅显示上传者主动参与公开审核、且达到候选条件的原件。通过后公共库同一歌曲只保留最高质量版本。">
+      <template #actions>
+        <el-button :icon="Refresh" :loading="loading" @click="loadRows">刷新</el-button>
+      </template>
+    </AdminPageHeader>
     <el-alert title="审核只决定公共收录。拒绝或到期均不删除上传者的私人歌曲。到期时间采用服务器当前配置。" type="info" :closable="false" show-icon />
     <el-alert v-if="settingsError" class="settings-error" :title="settingsError" type="error" :closable="false" show-icon />
     <div v-if="settings" class="settings-strip" aria-label="服务器审核配置">
@@ -156,19 +160,19 @@ onBeforeUnmount(() => { disposed = true; listGeneration++; stopPreview() })
         <el-table-column label="歌曲 / 艺人" min-width="210"><template #default="{ row }"><div class="track-copy"><strong>{{ row.title || '未命名' }}</strong><span>{{ row.artists.join(' / ') || '—' }}</span><small>{{ row.albumTitle || '—' }}</small></div></template></el-table-column>
         <el-table-column label="原件音质" min-width="240"><template #default="{ row }"><div class="track-copy"><strong>{{ row.originalCodec || '未知编码' }} <span>{{ row.codecProfile || '' }}</span></strong><span>{{ row.originalContainer || '—' }} · {{ row.originalBitrateKbps ?? '—' }} kbps</span><span>{{ row.sampleRateHz ?? '—' }} Hz · {{ row.bitsPerSample ?? '—' }} bit · {{ row.channels ?? '—' }} 声道</span></div></template></el-table-column>
         <el-table-column label="公共库对比" min-width="230"><template #default="{ row }"><div v-if="row.existingTrackId" class="track-copy"><strong>{{ row.existingTrackTitle }}</strong><span>{{ row.existingTrackArtists?.join(' / ') || '—' }}</span><span>{{ row.existingCodec || '未知编码' }} · {{ row.existingBitrateKbps ?? '—' }} kbps</span><small>已收录；通过时由服务器重新校验升级条件</small></div><span v-else class="text-muted">公共库尚无匹配版本</span></template></el-table-column>
-        <el-table-column label="状态 / 到期" min-width="190"><template #default="{ row }"><div class="track-copy"><el-tag :type="statusTone[row.status] || 'info'">{{ statusText[row.status] || row.status }}</el-tag><span>{{ dateText(row.expiresAtUtc) }}</span></div></template></el-table-column>
+        <el-table-column label="状态 / 到期" min-width="190"><template #default="{ row }"><div class="track-copy"><AdminStatusTag :status="row.status" :labels="statusText" :tones="statusTone" /><span>{{ dateText(row.expiresAtUtc) }}</span></div></template></el-table-column>
         <el-table-column label="操作" fixed="right" min-width="220"><template #default="{ row }"><template v-if="row.status === 'pending'"><el-button link :icon="Headset" type="primary" :loading="previewId === row.id && previewLoading" @click="audition(row)">试听</el-button><el-button link type="success" :disabled="!!resolvingId" @click="resolve(row, 'approve')">通过</el-button><el-button v-if="row.reviewReason === 'public_comparison'" link :disabled="!!resolvingId" @click="resolve(row, 'separate')">确认不同录音</el-button><el-button link type="danger" :disabled="!!resolvingId" @click="resolve(row, 'reject')">拒绝</el-button></template><span v-else class="text-muted">{{ statusText[row.status] || row.status }}</span></template></el-table-column>
       </el-table>
       <div v-if="previewId" class="audition-bar"><strong>候选试听</strong><span v-if="previewLoading">正在安全加载…</span><audio v-if="previewUrl" :src="previewUrl" controls preload="metadata" @error="previewError = '音频播放失败，请重新加载试听'" /><span v-if="previewError" class="preview-error" role="alert">{{ previewError }}</span><el-button @click="stopPreview">关闭试听</el-button></div>
-      <div class="pagination"><el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[20, 50, 100]" layout="total, sizes, prev, pager, next" @current-change="loadRows" @size-change="changeFilter" /></div>
+      <AdminPagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[20, 50, 100]" @current-change="loadRows" @size-change="changeFilter" />
     </div>
   </div>
 </template>
 
 <style scoped>
-.heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 18px; }
-.heading h2 { margin: 0 0 8px; color: var(--adm-text); font-size: 24px; }
-.heading p { margin: 0; color: var(--adm-text-2); max-width: 850px; line-height: 1.6; }
+.heading { display: flex; flex-direction: row; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 18px; }
+.heading :deep(h2) { margin: 0 0 8px; color: var(--adm-text); font-size: 24px; font-weight: bold; line-height: normal; }
+.heading :deep(p) { margin: 0; color: var(--adm-text-2); max-width: 850px; font-size: inherit; line-height: 1.6; }
 .toolbar { margin: 22px 0 16px; overflow-x: auto; }
 .settings-error { margin-top: 12px; }
 .settings-strip { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 12px 0; color: var(--adm-text-2); font-size: 12px; line-height: 1.5; }

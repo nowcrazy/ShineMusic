@@ -1,5 +1,9 @@
 <script setup lang="ts">
+import { watch } from 'vue'
+import { clearPlayer } from '@/services/player'
 import { isAuthenticated, sessionGeneration } from '@/services/session'
+
+watch([sessionGeneration, isAuthenticated], clearPlayer, { flush: 'sync' })
 </script>
 
 <template>

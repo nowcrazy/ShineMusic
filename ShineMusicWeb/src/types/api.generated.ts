@@ -26,6 +26,27 @@ export interface ApiAddToLibraryRequest {
   trackIds: readonly string[]
 }
 
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/AdminCollectionDtos.cs` */
+export interface ApiAdminCollectionDetail {
+  id: string
+  title: string
+  description?: string | null
+  artworkUrl?: string | null
+  artworkId?: string | null
+  isPublished: boolean
+  tracks: readonly ApiTrack[]
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/AdminCollectionDtos.cs` */
+export interface ApiAdminCollectionSummary {
+  id: string
+  title: string
+  description?: string | null
+  artworkUrl?: string | null
+  trackCount: number
+  isPublished: boolean
+}
+
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/AdminUserDtos.cs` */
 export interface ApiAdminCreateUser {
   email: string
@@ -33,6 +54,29 @@ export interface ApiAdminCreateUser {
   displayName: string
   password: string
   role: string
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/AdminPlaylistDtos.cs` */
+export interface ApiAdminPlaylistDetail {
+  playlist: ApiAdminPlaylistSummary
+  tracks: readonly ApiTrack[]
+  pendingTracks: readonly ApiPlaylistPendingTrack[]
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/AdminPlaylistDtos.cs` */
+export interface ApiAdminPlaylistSummary {
+  id: string
+  name: string
+  description?: string | null
+  userId: string
+  ownerDisplayName: string
+  ownerUserName?: string | null
+  ownerEmail?: string | null
+  trackCount: number
+  pendingTrackCount: number
+  createdAtUtc: string
+  updatedAtUtc: string
+  artworkUrl?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/AdminUserDtos.cs` */
@@ -346,6 +390,13 @@ export interface ApiFollowStatus {
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export interface ApiImportAudioCheck {
+  status: string
+  reason?: string | null
+  messages: readonly string[]
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
 export interface ApiImportMetadata {
   title?: string | null
   artists: readonly string[]
@@ -374,6 +425,38 @@ export interface ApiImportMetadata {
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export interface ApiImportPublicationRetry {
+  attempts: number
+  maxAttempts: number
+  disposition: string
+  reason: string
+  message: string
+  nextRetryAtUtc?: string | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export interface ApiImportRescoreItem {
+  id: string
+  oldScore?: number | null
+  newScore: number
+  policyVersion: number
+  verificationStatus: string
+  changed: boolean
+  reasons: readonly string[]
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export interface ApiImportRescoreResult {
+  items: readonly ApiImportRescoreItem[]
+  page: number
+  pageSize: number
+  total: number
+  updated: number
+  skipped: number
+  hasMore: boolean
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
 export interface ApiImportScoreBreakdown {
   total: number
   title: ApiScoreSegment
@@ -382,6 +465,14 @@ export interface ApiImportScoreBreakdown {
   duration: ApiScoreSegment
   region: ApiScoreSegment
   lyrics: ApiScoreSegment
+  releaseYear?: ApiScoreSegment | null
+  artwork?: ApiScoreSegment | null
+  policyVersion: number
+  policyId?: string | null
+  verificationStatus?: string | null
+  scoredAt?: string | null
+  isCurrent: boolean
+  audioCheck?: ApiImportAudioCheck | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
@@ -448,6 +539,7 @@ export interface ApiLibraryImportItem {
   autoScore?: number | null
   autoPublished: boolean
   scoreBreakdown?: ApiImportScoreBreakdown | null
+  publicationRetry?: ApiImportPublicationRetry | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
@@ -540,6 +632,14 @@ export interface ApiLoginAuditItem {
   clientPlatform?: string | null
   publicIpv4?: string | null
   localIpv4?: string | null
+  directIp?: string | null
+  directIpStatus?: string | null
+  directIpCheckedAtUtc?: string | null
+  directIpReason?: string | null
+  localIpv4Status?: string | null
+  localIpv4CheckedAtUtc?: string | null
+  localIpv4Reason?: string | null
+  localIpv4Source?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AuthController.cs` */
@@ -688,6 +788,14 @@ export interface ApiOperationAuditItem {
   clientPlatform?: string | null
   publicIpv4?: string | null
   localIpv4?: string | null
+  directIp?: string | null
+  directIpStatus?: string | null
+  directIpCheckedAtUtc?: string | null
+  directIpReason?: string | null
+  localIpv4Status?: string | null
+  localIpv4CheckedAtUtc?: string | null
+  localIpv4Reason?: string | null
+  localIpv4Source?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogDtos.cs` */
@@ -913,10 +1021,20 @@ export interface ApiReplaceCollectionTracks {
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export interface ApiRescoreImportItems {
+  dryRun: boolean
+  page: number
+  pageSize: number
+  includePublished: boolean
+  itemIds?: readonly string[] | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
 export interface ApiScoreSegment {
   score: number
   maxScore: number
   reason: string
+  status?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/UserLibraryDtos.cs` */
@@ -1174,6 +1292,7 @@ export interface ApiTrack {
   originalGenres?: readonly string[] | null
   extensionMetadata?: Record<string, unknown> | null
   regionCategory?: string | null
+  missingCoreMetadata?: readonly string[] | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/SourceDownloadDtos.cs` */
@@ -1217,6 +1336,12 @@ export interface ApiUpdateAdminAlbum {
 export interface ApiUpdateAdminArtist {
   name?: string | null
   biography?: string | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/AdminPlaylistDtos.cs` */
+export interface ApiUpdateAdminPlaylist {
+  name?: string | null
+  description?: string | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/CatalogManagementController.cs` */
@@ -1395,4 +1520,11 @@ export interface ApiUserUploadResponse {
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AuthController.cs` */
 export interface ApiValidateInvitation {
   invitationToken?: string | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export interface ApiVerifyImportScore {
+  fields: readonly string[]
+  reason?: string | null
+  expectedUpdatedAt?: string | null
 }

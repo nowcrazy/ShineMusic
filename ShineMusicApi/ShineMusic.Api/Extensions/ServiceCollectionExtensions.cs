@@ -122,6 +122,11 @@ public static class ServiceCollectionExtensions
         IConfiguration configuration)
     {
         services.AddHttpClient();
+        // 固定应用隔离名：同一密钥环的专用探测部署与业务部署可互验 token。
+        Microsoft.AspNetCore.DataProtection.DataProtectionBuilderExtensions.SetApplicationName(
+            services.AddDataProtection(), "ShineMusic");
+        Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton<TimeProvider>(services, TimeProvider.System);
+        services.AddSingleton<ShineMusic.Common.ClientNetworkProbeTokens>();
         // 反向代理头：让 HttpContext.Connection.RemoteIpAddress / Request.Scheme 反映真实客户端地址与协议。
         services.Configure<ForwardedHeadersOptions>(options =>
         {
@@ -153,6 +158,16 @@ public static class ServiceCollectionExtensions
                     factory: _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
                     {
                         PermitLimit = 120,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            // 独立按可信请求来源限流，匿名与登录用户使用相同预算。
+            options.AddPolicy("client-network-probe", httpContext =>
+                System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey: ClientInfo.ResolveIp(httpContext),
+                    factory: _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 30,
                         Window = TimeSpan.FromMinutes(1),
                         QueueLimit = 0
                     }));
@@ -331,10 +346,10 @@ public static class ServiceCollectionExtensions
                 "SourceDownload:Jamendo:ClientId is required when Jamendo is enabled.")
             .Validate(options => options.AutoPublishThreshold is >= 0 and <= 100,
                 "SourceDownload:AutoPublishThreshold must be between 0 and 100.")
-            // 评分权重逐项配置化：六项必须非负且合计 100，
+            // 评分权重逐项配置化：八项必须非负且合计 100，
             // 否则「总分 100」与阈值 90 的语义会漂移，启动即拒绝。
             .Validate(options => options.ScoreWeights.AllNonNegative && options.ScoreWeights.Total == 100,
-                "SourceDownload:ScoreWeights 的六项分值必须非负且合计 100（Title/Artists/Album/Duration/Region/Lyrics）。")
+                "SourceDownload:ScoreWeights 的八项分值必须非负且合计 100（Title/Artists/Album/Duration/ReleaseYear/Artwork/Region/Lyrics）；旧六维配置需要显式迁移。")
             // 咪咕档位只允许 PQ/HQ/SQ；拼错时原实现会静默按 PQ 取流，属于典型的「配置漂移」。
             .Validate(options => !options.Migu.Enabled
                 || new[] { "PQ", "HQ", "SQ" }.Contains(options.Migu.ToneFlag, StringComparer.OrdinalIgnoreCase),

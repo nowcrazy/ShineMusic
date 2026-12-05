@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <!-- The probe and its tests share this directory; keep NuGet assets and build outputs separate. -->
+    <BaseIntermediateOutputPath>obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <BaseOutputPath>bin/$(MSBuildProjectName)/</BaseOutputPath>
+    <!-- Exclude all generated sources, including files left by the previous shared output paths. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);$(MSBuildProjectDirectory)/obj/**;$(MSBuildProjectDirectory)/bin/**</DefaultItemExcludes>
+  </PropertyGroup>
+</Project>

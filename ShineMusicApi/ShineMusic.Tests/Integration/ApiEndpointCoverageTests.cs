@@ -17,7 +17,7 @@ namespace ShineMusic.Tests.Integration;
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
 {
-    private const int ExpectedOperationCount = 166;
+    private const int ExpectedOperationCount = 178;
     private static readonly Guid MissingId = Guid.Parse("77777777-7777-7777-7777-777777777777");
     private readonly ApiTestHost _host;
 
@@ -59,7 +59,7 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
             .SelectMany(endpoint => endpoint.Metadata.GetMetadata<HttpMethodMetadata>()?.HttpMethods
                 .Select(method => ApiRouteCatalog.Key(method, ApiRouteCatalog.NormalizeRuntimePath(endpoint.RoutePattern.RawText)))
                 ?? [])
-            .Where(key => key.Contains("/api/v1/", StringComparison.OrdinalIgnoreCase) || key.EndsWith(" /health", StringComparison.OrdinalIgnoreCase))
+            .Where(key => key.Contains(" /api/", StringComparison.OrdinalIgnoreCase) || key.EndsWith(" /health", StringComparison.OrdinalIgnoreCase))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.True(expected.SetEquals(runtime), DescribeSetDifference("runtime endpoint data source", expected, runtime));
     }

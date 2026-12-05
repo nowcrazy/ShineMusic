@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Entities;
+using ShineMusic.Repository.Data;
 using ShineMusic.Service;
 using SqlSugar;
 
@@ -33,6 +34,91 @@ public sealed class CollectionManagementController : ControllerBase
 {
     // 单个歌单曲目数量上限（与用户歌单上限保持一致）。
     private const int MaxTracksPerCollection = 200;
+
+    // Match public artwork reads; never serve active content from an untrusted MIME declaration.
+    private static readonly HashSet<string> AllowedArtworkContentTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/jpeg", "image/png", "image/webp", "image/gif"
+    };
+
+    /// <summary>管理端分页查询全部精选歌单，包括未发布和没有曲目的歌单。</summary>
+    [HttpGet(Name = "GetAdminCollections")]
+    [ProducesResponseType(typeof(PageResult<AdminCollectionSummaryDto>), StatusCodes.Status200OK)]
+    public async Task<IResult> GetCollections(
+        ISqlSugarClient db, CancellationToken cancellationToken,
+        string? q = null, bool? isPublished = null, int page = 1, int pageSize = 20)
+    {
+        if (page < 1 || (long)(page - 1) * pageSize > int.MaxValue)
+            return ApiResults.ValidationError(HttpContext, "page", "page must be at least 1 and within the supported offset range.");
+        if (pageSize is < 1 or > 1000)
+            return ApiResults.ValidationError(HttpContext, "pageSize", "pageSize must be between 1 and 1000.");
+
+        var query = db.Queryable<EditorialCollection>();
+        if (!string.IsNullOrWhiteSpace(q))
+        {
+            var term = q.Trim();
+            query = query.Where(item => item.Title.Contains(term));
+        }
+        if (isPublished.HasValue)
+            query = query.Where(item => item.IsPublished == isPublished.Value);
+        var total = await query.CountAsync(cancellationToken);
+        var collections = await query.OrderBy(item => item.SortOrder).OrderBy(item => item.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(cancellationToken);
+        var ids = collections.Select(item => item.Id).ToList();
+        var links = ids.Count == 0 ? [] : await db.Queryable<CollectionTrack>()
+            .Where(link => ids.Contains(link.CollectionId))
+            .Where(link => SqlFunc.Subqueryable<Track>()
+                .Where(track => track.Id == link.TrackId && track.PublishedAt.HasValue).Any())
+            .ToListAsync(cancellationToken);
+        var counts = links.GroupBy(link => link.CollectionId).ToDictionary(group => group.Key, group => group.Count());
+        var items = collections.Select(item => new AdminCollectionSummaryDto(item.Id, item.Title,
+            item.Description, item.ArtworkId.HasValue ? $"/api/v1/admin/collections/{item.Id}/artwork" : null,
+            counts.GetValueOrDefault(item.Id), item.IsPublished)).ToArray();
+        return Results.Ok(new PageResult<AdminCollectionSummaryDto>(items, page, pageSize, total));
+    }
+
+    /// <summary>读取精选歌单详情，允许管理员继续编辑草稿和空歌单。</summary>
+    [HttpGet("{collectionId:guid}", Name = "GetAdminCollection")]
+    [ProducesResponseType(typeof(AdminCollectionDetailDto), StatusCodes.Status200OK)]
+    public async Task<IResult> GetCollection(Guid collectionId, ISqlSugarClient db, CancellationToken cancellationToken)
+    {
+        var collection = await db.Queryable<EditorialCollection>()
+            .FirstAsync(item => item.Id == collectionId, cancellationToken);
+        if (collection is null) return ApiResults.NotFound(HttpContext);
+        var links = await db.Queryable<CollectionTrack>().Where(link => link.CollectionId == collectionId)
+            .OrderBy(link => link.SortOrder).OrderBy(link => link.TrackId).ToListAsync(cancellationToken);
+        var trackIds = links.Select(link => link.TrackId).ToList();
+        var tracks = trackIds.Count == 0 ? [] : await CatalogQueries.PublishedTracks(db)
+            .Where(track => trackIds.Contains(track.Id)).ToListAsync(cancellationToken);
+        await CatalogQueries.HydrateTracksAsync(db, tracks, cancellationToken);
+        var trackMap = tracks.ToDictionary(track => track.Id);
+        var ordered = links.Where(link => trackMap.ContainsKey(link.TrackId))
+            .Select(link => CatalogController.ToDto(trackMap[link.TrackId])).ToArray();
+        return Results.Ok(new AdminCollectionDetailDto(collection.Id, collection.Title, collection.Description,
+            collection.ArtworkId.HasValue ? $"/api/v1/admin/collections/{collection.Id}/artwork" : null,
+            collection.ArtworkId, collection.IsPublished, ordered));
+    }
+
+    /// <summary>读取精选歌单关联的封面，允许管理员预览仅被草稿引用的图片；不改变公共封面的可见性。</summary>
+    [HttpGet("{collectionId:guid}/artwork", Name = "GetAdminCollectionArtwork")]
+    [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK)]
+    public async Task<IResult> GetArtwork(Guid collectionId, ISqlSugarClient db,
+        LibraryStoragePaths storagePaths, CancellationToken cancellationToken)
+    {
+        var collection = await db.Queryable<EditorialCollection>()
+            .FirstAsync(item => item.Id == collectionId, cancellationToken);
+        if (collection?.ArtworkId is not { } artworkId)
+            return ApiResults.NotFound(HttpContext);
+        var artwork = await db.Queryable<Artwork>()
+            .FirstAsync(item => item.Id == artworkId, cancellationToken);
+        if (artwork is null || !AllowedArtworkContentTypes.Contains(artwork.ContentType)
+            || !storagePaths.TryResolve(artwork.StorageKey, out var filePath) || !System.IO.File.Exists(filePath))
+            return ApiResults.NotFound(HttpContext);
+
+        Response.Headers.CacheControl = "private, no-store";
+        Response.Headers.XContentTypeOptions = "nosniff";
+        return Results.File(filePath, artwork.ContentType);
+    }
 
     // 【POST /api/v1/admin/collections】创建歌单（标题 + 曲目数组 + 可选封面/描述）。
     // 返回：201 新建歌单摘要；400 标题为空/超长、曲目含未发布或不存在曲目、封面不存在；

@@ -16,7 +16,12 @@ import type { ApiPageResult } from '@/types/music'
 import type {
   ApiBulkPublishResult,
   ApiImportScoreBreakdown,
+  ApiImportPublicationRetry,
   ApiLibraryImportItemWithUploader,
+  ApiLibraryImportItem,
+  ApiRescoreImportItems,
+  ApiImportRescoreResult,
+  ApiVerifyImportScore,
 } from '@/types/api.generated'
 import { t } from '@/locale'
 import { getAccessToken } from './tokens'
@@ -105,6 +110,8 @@ export interface LibraryImportItem {
   autoPublished: boolean
   /** 评分分项明细（音质/元数据/歌词） */
   scoreBreakdown?: ApiImportScoreBreakdown | null
+  /** 自动发布诊断，与下载/转码完成分别展示。 */
+  publicationRetry?: ApiImportPublicationRetry | null
 }
 
 /** 导入批次 */
@@ -453,6 +460,16 @@ export async function unlinkImportItemSongRequest(itemId: string): Promise<Libra
  */
 export async function dismissImportItem(itemId: string): Promise<void> {
   return http.post<void>(`${API_PREFIX}/admin/library/import-items/${itemId}/dismiss`)
+}
+
+/** Preview or apply a bounded page of scoring updates. */
+export function rescoreImportItems(request: ApiRescoreImportItems): Promise<ApiImportRescoreResult> {
+  return http.post<ApiImportRescoreResult>(`${API_PREFIX}/admin/import-items/rescore`, request)
+}
+
+/** Record an administrator's explicit verification of selected fields. */
+export function verifyImportScore(itemId: string, request: ApiVerifyImportScore): Promise<ApiLibraryImportItem> {
+  return http.post<ApiLibraryImportItem>(`${API_PREFIX}/admin/import-items/${itemId}/verify-score`, request)
 }
 
 /** 构造鉴权头（供 uni.uploadFile 使用） */
