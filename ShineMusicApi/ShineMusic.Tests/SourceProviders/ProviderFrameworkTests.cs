@@ -177,7 +177,7 @@ public sealed class ProviderFrameworkTests
     }
 
     [Fact]
-    public void Api_module_registers_all_eleven_adapters_and_framework_core()
+    public void Api_module_registers_all_twelve_adapters_and_framework_core()
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -194,11 +194,12 @@ public sealed class ProviderFrameworkTests
         services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("jamendo"));
         services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("bilibili"));
         services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("ytmusic"));
+        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("bodian"));
         services.AddShineMusicProviderFrameworkModule();
         using var serviceProvider = services.BuildServiceProvider();
 
         var providers = serviceProvider.GetServices<IMusicProvider>().ToArray();
-        Assert.Equal(11, providers.Length);
+        Assert.Equal(12, providers.Length);
         Assert.IsType<NeteaseProvider>(providers[0]);
         Assert.IsType<MiguProvider>(providers[1]);
         Assert.IsType<KuwoProvider>(providers[2]);
@@ -210,6 +211,7 @@ public sealed class ProviderFrameworkTests
         Assert.IsType<JamendoProvider>(providers[8]);
         Assert.IsType<BilibiliProvider>(providers[9]);
         Assert.IsType<YouTubeMusicProvider>(providers[10]);
+        Assert.IsType<BodianProvider>(providers[11]);
         Assert.NotNull(serviceProvider.GetRequiredService<ProviderRegistry>());
         Assert.NotNull(serviceProvider.GetRequiredService<ProviderOrchestrator>());
         Assert.Same(serviceProvider.GetRequiredService<ProviderHealthTracker>(),
