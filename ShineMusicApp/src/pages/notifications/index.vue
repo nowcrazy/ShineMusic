@@ -85,9 +85,21 @@ async function handleOpen(item: ApiNotification) {
       // 静默：已读状态以服务端为准，下次进入会重新拉取
     }
   }
+  // 公共收录审核属于独立 Web 管理后台，不能作为 uni-app 页面打开。
+  if (item.linkUrl?.split('?')[0] === '/library-candidates') {
+    uni.showModal({
+      title: item.title,
+      content: t('notifications.webReviewRequired'),
+      showCancel: false,
+    })
+    return
+  }
   if (item.linkUrl) {
     uni.navigateTo({
-      url: item.linkUrl,
+      // 兼容已保存通知中的旧私人审核地址。
+      url: item.linkUrl.split('?')[0] === '/pages/library/reviews'
+        ? '/pages/library/upload?section=reviews'
+        : item.linkUrl,
       fail: () => uni.showToast({ title: t('notifications.pageUnavailable'), icon: 'none' }),
     })
   }

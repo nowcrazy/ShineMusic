@@ -19,7 +19,7 @@
 - `ShineMusicApi/tools/ApiProbe`：C# 真实 API 冒烟与私有上传到播放检查；运行命令、环境变量和验证边界见 [工具说明](ShineMusicApi/tools/README.md)
 - `ShineMusicApi/tools/yt-dlp.exe`：YouTube Music / B 站下载桥接，路径见 `appsettings.json` 的 `SourceDownload:YtDlp`；可选本地 Cookie 不入库，空模板为 `ShineMusicApi/tools/youtube-cookies.example.txt`
 - `config/hosts.json`：前后端共用的唯一地址配置（不入库，模板 `config/hosts.example.json` 已入库）
-- `.github/workflows/ci.yml`：CI 分 `api`、`app`、`app-e2e`、`web` 四个独立 job。`api` 构建后端与 C# 工具，并运行业务及工具测试；`app` 检查契约、类型、会话、头像、文件传输、网络采集、歌词、通知栏、原件保存和 i18n 后构建 App 资源；`app-e2e` 单独运行 H5 Chromium 冒烟测试；`web` 检查契约、类型、会话、头像、播放/歌词、网络采集和原件导出后构建后台。具体步骤以工作流及分项目 README 为准
+- `.github/workflows/ci.yml`：GitHub 与本地共用 `scripts/Invoke-CI.ps1` 的检查计划和命令定义。按改动选择后端、App、Web、契约和浏览器检查，规模验证单独运行；具体入口与检查边界见下方“提交前 CI 预检”。
 
 ## 本地运行
 
@@ -177,29 +177,50 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 > **dev 代理默认指向 `server.origin`**：只要 `hosts.json` 里配了 origin，Web 与 H5 的 `/api`、`/health` 默认转发到该地址；origin 留空才回退本机 API 端口。Web 可由启动进程的 `SM_DEV_API_TARGET` 显式覆盖代理目标，App H5 不读取该变量。若本机后端与远程不同步，请先核对代理目标。
 > **Web dev 默认监听 localhost**，具体 IPv4/IPv6 地址取决于系统解析和启动参数，以终端输出为准。H5 无法验收 Android 原生后台保活、通知栏及 SAF 选文件能力，这些项目以包含目标原生能力的 HBuilderX APK/自定义基座真机结果为准。
 
-## 提交前必做
+## 提交前 CI 预检
 
-检查清单以 [.github/workflows/ci.yml](.github/workflows/ci.yml) 为准，不再按固定的“十一道闸门”计数。各命令都应检查退出码，任何检查失败都不能按通过记录。
+本地提前运行 CI 用于在推送前发现错误；GitHub 仍在 Linux 环境校验。两端通过 [Invoke-CI.ps1](scripts/Invoke-CI.ps1) 共用计划与命令定义，避免本地只跑少量测试却误报“完整 CI 通过”。计划应与实际要推送的改动一致；`preflight` 从相对基准的提交差异、暂存区、工作区和未跟踪文件选择受影响模块。未知改动路径或基准无法解析时，保守选择全部功能及规模检查；纯文档改动不启动运行测试。
 
-- **App**：`app` job 运行 `yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`node --test scripts/test-avatar.mjs`、`yarn test:requests`、`yarn test:client-public-ip`、`yarn test:client-local-ip`、`yarn test:music-notification`、`yarn test:lyrics`、`yarn test:import-lyrics`、`yarn test:original-audio`、`yarn check:i18n`、`yarn build:app`。独立的 `app-e2e` job 执行 `yarn test:e2e`；首次本机运行浏览器测试先执行 `yarn playwright install chromium`，Linux CI 使用 `--with-deps`。H5 测试覆盖浏览器行为，Android 原生能力仍须真机验证。
-- **Web**：`yarn check:contracts`、`yarn typecheck`、`yarn test:session`、`yarn test:avatar`、`yarn test:player`、`yarn test:public-ip`、`yarn test:local-ip`、`yarn test:original-audio`、`yarn build:only` 均由 `web` job 执行；头像和播放/歌词回归已经纳入 CI。`yarn test:files` 可按需本机运行，当前不在工作流中。
-- **后端**：在 `ShineMusicApi/` 运行 `dotnet restore ShineMusic.slnx`、`dotnet build ShineMusic.slnx --configuration Release --no-restore`，并按下述隔离脚本执行业务测试；工具回归另运行 `dotnet test tools/ToolTests/ToolTests.csproj --configuration Release`。CI 使用专用 PostgreSQL 服务及已安装的 FFmpeg，对整个解决方案执行 Release 测试，同时包含业务和工具测试。
-
-本地后端验证从仓库根目录执行，支持 Windows PowerShell 5.1 和 PowerShell 7：
+从仓库根目录先查看计划，再运行同一计划。统一入口使用 PowerShell 7（`pwsh`）：
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1
+# 将 origin/main 替换为实际目标分支；本地引用需先更新。
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile preflight -BaseRef origin/main -PlanOnly -OutputPath ./.artifacts/ci-plan.json
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -PlanPath ./.artifacts/ci-plan.json
 ```
 
-需要 Docker 已启动、本机已有 `postgres:16-alpine` 镜像，以及可用的 `ffmpeg` / `ffprobe`。脚本仅构建隔离的 Release 测试项目及其依赖，再运行全量测试；自动分配空闲本机端口、创建并清理独立 PostgreSQL 测试容器，TRX 报告位于忽略的 `ShineMusicApi/.artifacts/test-results/`。仅在当前源码、配置及输出目录对应的 Release 测试构建已经成功时使用 `-SkipBuild`；不确定时使用默认完整命令，避免运行旧产物。参数与环境说明见 [后端隔离测试说明](scripts/Test-Backend.README.md)。
+计划生成后若源码、锁文件或配置又发生变化，应重新生成计划，不复用过期选择。也可以省略 `-PlanOnly` 和 `-OutputPath` 直接生成并执行：
 
-API 和 Test 可独立、同时运行：API 使用 VS 的 F5/Ctrl+F5 或原来的 `dotnet run` 启动；测试可直接在 VS 测试资源管理器运行，或执行 `dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj`（也支持 `dotnet test ShineMusicApi/ShineMusic.slnx`）。测试构建使用独立输出目录，不覆盖运行中 API 的 DLL；测试 HTTP 宿主使用内存 TestServer，不占用 API 的 5180 端口。
+```powershell
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile preflight -BaseRef origin/main
+```
 
-本地直接运行数据库测试时，未设置连接变量则由测试进程自动准备独立 PostgreSQL 容器，仍需 Docker 和本机镜像可用；设置了 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 时优先使用该专用 `shinemusic_test*` 测试库，不回退开发库。CI 已提供 `shinemusic_test_ci` 专用测试库并安装 FFmpeg，可直接运行 Release 配置的 `dotnet test --no-build`。脚本不会永久修改父终端环境。
+| 模式 | 检查范围 | 使用场景 |
+|---|---|---|
+| `preflight`（默认） | 按改动选择功能模块，相关批处理、分页或数据库实现改动追加规模验证 | 日常推送前预检，与 GitHub 自动选择保持一致 |
+| `full` | 全模块功能回归，不包含 `Category=Scale` | 跨模块功能验收、发布前完整功能预检 |
+| `scale` | 单独运行 `Category=Scale` 的规模用例 | 批处理、分页、数据库优化的专项验证 |
 
+```powershell
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile full
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile scale
+```
+
+完整功能和规模验收需要分别执行 `full`、`scale`；`full` 通过不能描述为规模验证通过。执行会显示计划、当前步骤和心跳，并在 `.artifacts/ci/summary-*.json` 保存检查计划、已执行模块的结果与耗时；具体步骤的开始、完成及失败信息输出到执行日志。同一工作区的统一入口用进程锁阻止重复并发。一次定向或某个模块通过，只能报告该范围通过。Windows 本地通过仍不能保证 Ubuntu 的路径大小写、shell 与系统依赖完全一致。
+
+检查范围遵循以下边界：
+
+- **后端**：保留构建、分析器、规则、安全、架构、真实 PostgreSQL 和媒体功能回归；当前按后端模块保守选择全部非规模测试，没有宣称已实现数据库／媒体的精细改动筛选。`ToolTests` 也纳入统一后端检查。
+- **契约**：同一个生成器一次校验 App/Web 两份类型，不在两端重复执行。
+- **前端**：类型检查、Node 行为回归和生产构建保留；App 改动当前仍运行完整双设备浏览器集合，没有把它误称为已拆分的小冒烟。App 产物构建与 H5 浏览器行为检查覆盖不同，不能互相代替。后端模型、控制器和 `TokenService.cs` 中的契约源变化也会触发共享契约及前端消费者校验。
+- **规模**：旧算法全规模对照、1万／10万数据分页观测以 `Category=Scale` 独立执行，原断言保留。普通分页、事务、安全和数据隔离回归仍在功能集合中。
+
+环境要求：.NET 10、Node 22、Yarn、PowerShell 7；涉及数据库或媒体的模块还需要 FFmpeg／ffprobe。已设置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 时使用专用 `shinemusic_test*` 测试库；未设置时统一入口调用隔离脚本，需要 Docker 正在运行且本机已有 `postgres:16-alpine`，并由脚本准备和清理临时容器。入口安装锁定的前端依赖及所需 Chromium（Linux 含系统依赖）。不要同时再手动启动另一轮完整后端测试。依赖安装、数据库准备和构建也有实际成本，尚无干净的单轮基线，不承诺固定耗时。
+
+[后端隔离脚本说明](scripts/Test-Backend.README.md) 仍提供低层 `Test-Backend.ps1`，用于故障复现或单独后端验收；它默认运行整个主测试项目（包含规模测试），不等于统一入口或完整 GitHub CI。数据库夹具分阶段计时、初始化复用及浏览器冒烟拆分尚未完成。
 ## 地址配置
 
-**主要业务 API 地址在 `config/hosts.json` 的 `server.origin` 维护**：换成自己的服务器时，把这个值改成域名或 `http://服务器IP:端口`，App 默认内置地址、H5 dev 代理、Web 后台 dev 代理与生产 API 基址、后端 CORS 白名单、邀请邮件链接、Swagger 服务器地址由此派生。前端显式环境配置和运行时地址覆盖的优先级见各项目 README；公网出口查询方式见下方日志说明。配置里不需要填写随 DHCP / 网卡变化的客户端内网 IP。修改构建时地址后，需要重启开发服务或重新构建发布对应前端。
+**主要业务 API 地址在 `config/hosts.json` 的 `server.origin` 维护**：换成自己的服务器时，把这个值改成域名或 `http://服务器IP:端口`，App 默认内置地址、H5 dev 代理、Web 后台 dev 代理、后端 CORS 白名单、邀请邮件链接、Swagger 服务器地址由此派生。API 托管的 Web 生产构建默认使用当前访问来源，独立站点可用 `SM_WEB_API_BASE` 显式指定 API。前端显式环境配置和运行时地址覆盖的优先级见各项目 README；公网出口查询方式见下方日志说明。配置里不需要填写随 DHCP / 网卡变化的客户端内网 IP。修改构建时地址后，需要重启开发服务或重新构建发布对应前端。
 
 | 字段 | 作用 |
 |---|---|
@@ -243,7 +264,26 @@ HTTP 下载通过不可变前缀快照支持跨 Worker 恢复，强 ETag、资�
 
 自动发布的临时存储、数据库或处理器故障有独立的持久化重试记录。同一份输入最多记录 3 次失败，前两次按 5 分钟、10 分钟安排重试；业务条件不满足时转人工审核，耗尽后停止自动重试。相关元数据修改会使旧失败决定失效，发布重试不会混用音频处理重试计数。下载诊断按解析、候选筛选、下载和音频校验阶段记录固定错误码与计数；没有候选时不凭空认定版权或权限原因。
 
+解析服务的 429、502/503/504、HTTP 408/500 及网络超时会保留具体原因，进入持久化重试；每候选最多自动重试 3 次，按 30 秒、2 分钟、10 分钟加 0–20% 随机延迟退避。有效的 `Retry-After` 和解析端点冷却时间是最早重试期限，不会提前请求；403/401、正常空结果及音频拒绝分别保留诊断。解析端点独立使用 `SourceDownload:ProviderFramework:HealthCheck` 的失败阈值与冷却配置，冷却后只放行一个恢复探测，其他健康候选继续可用。该状态在当前单个媒体宿主内共享，多进程不共享；重试上限、租约和事务消息仍按任务执行。管理端音源任务列表及逐源诊断展示下次重试时间，手动重试保留原任务、当前候选和已有跨源历史。积压任务按 [受控恢复说明](scripts/Recover-FailedSourceDownloads.README.md) 小批执行，持续服务故障会停止后续投递。
+
 ## 日志输出
+
+后端控制台默认输出带时间的单行轻量日志：启动环境、Worker 模式、初始化耗时和日志目录，以及宿主报告的实际监听地址、就绪与正常停止提示。普通成功请求、Debug 打点和逐条 SQL 不输出到控制台；Warning / Error（包括后台任务失败与重试）仍可见。修改后需重启 API；独立 Worker 复用同一份配置，启动提示同样可见。
+
+失败请求和普通慢请求复用一条操作摘要，包含方法、安全路径、状态码、耗时和 `TraceId`，可用来关联文件日志及接口错误响应。慢请求阈值默认 2000 毫秒，可通过 `Logging:Requests:SlowRequestThresholdMs` 或环境变量 `Logging__Requests__SlowRequestThresholdMs` 设置为正整数。音视频、二进制及带下载/Range 响应头的文件传输、multipart 上传不按完整传输耗时触发慢请求告警，失败仍按状态记录。
+
+API 分类文件位于 `ShineMusicApi/ShineMusic.Api/logs/` 下的 `operations/`、`auth/`、`errors/`、`debug/` 和 `app/`，继续按日期滚动，默认保留 30 天。普通操作摘要仍写 `operations/`，异常栈聚合到 `errors/`；独立 Worker 保持原有控制台日志机制，不额外注册文件提供器。
+
+逐条 SQL 已改为 Debug，默认不写控制台或文件。需要排查时，可在启动 API 的 PowerShell 窗口临时只开启文件 SQL 日志（写入 `logs/data/`，不放开控制台）：
+
+```powershell
+$env:Logging__File__LogLevel__DataExecution = 'Debug'
+dotnet run --project ./ShineMusicApi/ShineMusic.Api
+# 排查结束后 Ctrl+C 停止，再移除开关并重新启动：
+Remove-Item Env:Logging__File__LogLevel__DataExecution
+```
+
+单独把 `DataExecution` 设为 `Information` 不会开启 SQL 明细，需显式允许 Debug。文件 SQL 日志仍只记录参数化语句和参数名，不记录参数值；不要长期打开明细日志。
 
 管理后台登录与操作日志将“访问 IP”“公网出口 IP”“本机内网地址”分列展示，并保存、展示两类采集的状态、实际采集时间及可确定的失败原因。“访问 IP”固定使用后端经可信代理处理的请求来源 `client_ip`，可能是代理出口。原有字段名 `direct_ip`、`public_ipv4` 保留兼容，公网探测不覆盖访问来源。客户端辅助信息不用于身份校验或限流。
 
@@ -263,7 +303,7 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 
 ## 接口契约与文档
 
-- 契约单一来源：`ShineMusicApi/tools/ContractGenerator` 从后端 C# `record` 生成 App/Web 两份 `src/types/api.generated.ts`。改动 DTO 后在任一前端执行 `yarn gen:contracts` 并提交两份产物；CI 用 `yarn check:contracts` 防漂移。
+- 契约单一来源：`ShineMusicApi/tools/ContractGenerator` 从后端 C# `record` 生成 App/Web 两份 `src/types/api.generated.ts`。改动 DTO 后在任一前端执行 `yarn gen:contracts` 并提交两份产物；CI 的共享契约步骤调用生成器一次，同时校验两份文件防漂移。
 - API 历史前缀 `/api/v1`；双栈兼容入口 `/admin/v1/<rest>` → `/api/v1/admin/<rest>`、`/app/v1/<rest>` → `/api/v1/<rest>`，仅在路由前重写路径，鉴权、限流、错误体与 DTO 完全共用；`GET /health` 匿名存活探针；`GET /api/v1/system/capabilities` 返回非敏感能力开关快照。Swagger 仅开发环境在 `/swagger` 暴露。
 - 鉴权三级：未标 `[Authorize]` 匿名、`[Authorize]` 需登录、`[Authorize(Roles="admin")]` 仅管理员。`capabilities` 只控制前端入口显隐，**授权始终由 API 执行**。
 - **用户上传与曲库审核**：登录用户的上传可保留为私人曲目；疑似重复或质量冲突进入私人审核，用户可查看、确认或提交公开曲库候选。曲目移出个人曲库会进入可恢复回收站，默认保留 7 天；管理员在 `/api/v1/admin/library-candidates` 审核公开候选。候选试听使用受限的临时兼容音频缓存，不改写原始音频资产。
@@ -277,7 +317,7 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 | [后端 README](ShineMusicApi/README.md) | API / Worker 启动、任务分组、租约恢复、评分及发布策略 |
 | [App README](ShineMusicApp/README.md) | App 构建、H5 调试、配置优先级、浏览器测试和原生能力边界 |
 | [Web README](ShineMusicWeb/README.md) | 管理后台功能、开发代理、同域托管、播放和回归命令 |
-| [Test-Backend.README.md](scripts/Test-Backend.README.md) | 后端隔离测试入口、环境要求、参数与 TRX 报告 |
+| [Test-Backend.README.md](scripts/Test-Backend.README.md) | 统一 CI 入口与后端隔离测试的边界、环境要求、参数与 TRX 报告 |
 | [后端验收测试说明](ShineMusicApi/ShineMusic.Tests/Acceptance/README.md) | 媒体验证、音源降级、故障隔离及测试边界 |
 | [bilingual-lyrics.md](scripts/bilingual-lyrics.md) | 中文译文来源、后台补充、双语播放与升级说明 |
 | [MetadataProbe](tools/MetadataProbe/README.md) | 独立元数据工具及测试、NuGet 还原目录隔离 |
@@ -291,7 +331,7 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 
 业务源码、正式测试、项目和 CI 配置、两份 `src/types/api.generated.ts`、前端锁文件以及不含真实凭据的示例配置需要提交。更新后端 DTO 后，应重新生成并提交两份契约。
 
-`.codex-cache/`、`.artifacts/`、`bin/`、`obj/`、Python 缓存、测试与 Playwright 报告、根目录 `.tmp-*` 脚本和本机验证页均由 [.gitignore](.gitignore) 隔离。测试报告可作为 CI artifact 保存；本机缓存及编译输出不作为源文件提交。根 `.env`、`config/hosts.json`、下载器 Cookie、运行数据和 APK 也保持本机或独立分发。
+`.codex-cache/`、`.artifacts/`、`bin/`、`obj/`、Python 缓存、测试与 Playwright 报告、根目录 `.tmp-*` 脚本和本机验证页均由 [.gitignore](.gitignore) 隔离。计划回归夹具统一位于 `.artifacts/ci/plan-tests/`，成功后自动删除，失败时保留并打印位置；日常 CI 的构建产物复用 `.artifacts/ci/build/`，不按轮次另建整套项目副本或独立 NuGet 缓存。测试报告可作为 CI artifact 保存；本机缓存及编译输出不作为源文件提交。根 `.env`、`config/hosts.json`、下载器 Cookie、运行数据和 APK 也保持本机或独立分发。
 
 修改忽略规则不会自动移除已跟踪文件；清理历史误入库产物需使用仅取消跟踪的方式，保留本机依赖。提交前分别审查暂存区和工作区，按目标文件选择性暂存。取消跟踪不抹除 Git 历史；曾公开的有效口令需要更换。
 
@@ -299,4 +339,4 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 
 - **App**：`yarn build:app` → `ShineMusicApp/dist/build/app` → HBuilderX 云打包 → 安装包**仅通过 GitHub Release 分发**，不入仓库。H5 无发版构建。
 - **Web 后台**：`yarn build:only` → `ShineMusicWeb/dist`；后端在 dist 存在时同域托管，与 API 同源，无需额外站点或跨域配置。
-- **后端**：本地使用上述 `scripts/Test-Backend.ps1` 完成 `ShineMusic.Tests` 的 Release 构建和隔离数据库测试；C# 工具回归另运行 `dotnet test ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release`。CI 在其独立 PostgreSQL 测试库环境中构建和测试整个 `ShineMusic.slnx`，同时覆盖业务测试与工具测试。`Directory.Build.props` 已开启 `TreatWarningsAsErrors` + NetAnalyzers，任何新增告警直接失败。业务测试含领域规则、路径安全、双栈路由、后台任务分组、架构约束与真实数据库启动测试；工具测试使用受控 HTTP 和契约样例，不代替真实账号的上传播放验收。
+- **后端**：使用上述统一 CI 入口进行本地预检；`full` 包含所有后端非规模功能与工具回归，规模专项使用 `scale`。独立复现可使用 `Test-Backend.ps1`，它不替代全模块 CI。`Directory.Build.props` 开启 `TreatWarningsAsErrors` + NetAnalyzers。数据库与媒体功能回归不能用纯内存测试替代；受控工具测试也不替代真实账号上传播放验收。

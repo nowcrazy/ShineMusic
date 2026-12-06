@@ -23,14 +23,18 @@ public sealed class NeteaseSourceProvider(
     ILogger<NeteaseSourceProvider> logger,
     IAudioUrlResolver? audioUrlResolver = null) : IMusicSourceProvider, IQualityLadderProvider, ILazySourceDownloadProvider
 {
+    private readonly IAudioUrlResolver _audioUrlResolver = audioUrlResolver ?? new HttpAudioUrlResolver(httpClientFactory);
+
     /// <summary>命名 HttpClient（Program.cs 注册，统一超时与 Referer/UA 头）。</summary>
     public const string HttpClientName = "netease";
 
     // Per-async-call diagnostics: fixed stages/codes only, never response text or URLs.
-    public sealed record DownloadDiagnostic(string Stage, string Code, int? HttpStatus = null, int? CandidateCount = null);
+    public sealed record DownloadDiagnostic(string Stage, string Code, int? HttpStatus = null, int? CandidateCount = null,
+        string? ResolverId = null);
     private static readonly AsyncLocal<Action<DownloadDiagnostic>?> DiagnosticSink = new();
-    private static void Report(string stage, string code, int? status = null, int? count = null)
-        => DiagnosticSink.Value?.Invoke(new(stage, code, status, count));
+    private static void Report(string stage, string code, int? status = null, int? count = null,
+        string? resolverId = "netease:official")
+        => DiagnosticSink.Value?.Invoke(new(stage, code, status, count, resolverId));
 
     public async Task<IReadOnlyList<SourceDownloadInfo>> ResolveDownloadCandidatesWithDiagnosticsAsync(
         string id, Action<DownloadDiagnostic> diagnostic, CancellationToken token)
@@ -145,6 +149,16 @@ public sealed class NeteaseSourceProvider(
     {
         var count = 0;
         var seenUrls = new HashSet<string>(StringComparer.Ordinal);
+        var failures = new List<AudioUrlResolutionException>();
+        async Task<SourceDownloadInfo?> ObserveAsync(Func<Task<SourceDownloadInfo?>> resolve)
+        {
+            try { return await resolve(); }
+            catch (AudioUrlResolutionException failure)
+            {
+                failures.Add(failure);
+                return null;
+            }
+        }
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -178,7 +192,7 @@ public sealed class NeteaseSourceProvider(
                 }
                 var requestedBitrate = RequestedBitrate(tier);
                 // 每档内官方源先行，不能越过调用方指定的更高优先级档位。
-                var official = await ResolveOfficialAsync(providerTrackId, requestedBitrate, cancellationToken);
+                var official = await ObserveAsync(() => ResolveOfficialAsync(providerTrackId, requestedBitrate, cancellationToken));
                 if (official is not null)
                 {
                     if (CandidateTier(official) != tier) DeferCandidate(official, tierIndex);
@@ -198,8 +212,8 @@ public sealed class NeteaseSourceProvider(
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (string.IsNullOrWhiteSpace(level) || TierForLevel(level) != tier) continue;
-                        var candidate = await ResolveFallbackAsync(providerTrackId, endpoint, index, level,
-                            fallback.TimeoutSeconds, cancellationToken);
+                        var candidate = await ObserveAsync(() => ResolveFallbackAsync(providerTrackId, endpoint, index, level,
+                            fallback.TimeoutSeconds, cancellationToken));
                         if (candidate is null) continue;
                         if (CandidateTier(candidate) != tier)
                         {
@@ -212,6 +226,14 @@ public sealed class NeteaseSourceProvider(
                     }
                 }
             }
+            // Exhaustion is not evidence that an unavailable resolver has no audio. Keep trying
+            // other endpoints first; only the consumer that needs another candidate sees failure.
+            var relevantFailure = failures.FirstOrDefault(failure => failure.IsTransient && failure.ReasonCode != "resolver_circuit_open")
+                ?? failures.FirstOrDefault(failure => failure.IsTransient)
+                ?? (count == 0 ? failures.FirstOrDefault() : null);
+            if (relevantFailure is not null)
+                throw new AudioUrlResolutionException(relevantFailure.ReasonCode, relevantFailure.ResolverId,
+                    relevantFailure.IsTransient, relevantFailure.StatusCode, failures.Max(failure => failure.RetryAtUtc));
         }
         finally
         {
@@ -262,7 +284,7 @@ public sealed class NeteaseSourceProvider(
     {
         var ids = JsonSerializer.Serialize(new[] { long.Parse(providerTrackId) });
         var url = $"{PlayerUrlBase()}?ids={Uri.EscapeDataString(ids)}&br={requestedBitrate}";
-        using var doc = await GetJsonAsync(url, cancellationToken);
+        using var doc = await GetJsonAsync(url, cancellationToken, forResolution: true);
         if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object
             || !doc.RootElement.TryGetProperty("data", out var data)
             || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0
@@ -361,27 +383,33 @@ public sealed class NeteaseSourceProvider(
             && string.IsNullOrEmpty(uri.UserInfo);
 
     /// <summary>
-    /// 轻量预判：调 enhance/player/url 检查官方 API 是否返回有效下载直链。
-    /// 不做 VIP 回退探测（第三方端点开销大），仅检查官方接口。
-    /// fee!=0 的 VIP 曲目官方 API 通常返回空 url → 判定不可下载（除非 VIP 回退开启）。
-    /// 超时/异常时返回 true（保守放行）。
+    /// 轻量预判：按生产质量策略的允许档位检查官方 API，不只检查单个配置码率。
+    /// 不做 VIP 回退探测（第三方端点开销大）；回退开启或官方响应异常时保守放行。
     /// </summary>
     public async Task<bool> CanDownloadAsync(string providerTrackId, CancellationToken cancellationToken)
     {
         try
         {
             var ids = JsonSerializer.Serialize(new[] { long.Parse(providerTrackId) });
-            var url = $"{PlayerUrlBase()}?ids={Uri.EscapeDataString(ids)}&br={options.Value.Netease.Bitrate}";
-            using var doc = await GetJsonAsync(url, cancellationToken);
-            if (doc is null || !doc.RootElement.TryGetProperty("data", out var data)
-                || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
-                return true; // 响应异常，保守放行
-            var downloadUrl = GetString(data[0], "url");
-            // VIP 回退开启时，官方返回空 url 不代表真的不可下载——第三方端点可能解锁，保守放行；
-            // 回退关闭时官方空 url 即判定不可下载。
-            if (string.IsNullOrWhiteSpace(downloadUrl))
-                return options.Value.Netease.VipFallback.Enabled;
-            return true;
+            var bitrates = new QualityGate(options).GetAllowedQualityChain().Select(RequestedBitrate).Distinct();
+            foreach (var bitrate in bitrates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var url = $"{PlayerUrlBase()}?ids={Uri.EscapeDataString(ids)}&br={bitrate}";
+                using var doc = await GetJsonAsync(url, cancellationToken);
+                if (doc is null || !doc.RootElement.TryGetProperty("data", out var data)
+                    || data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
+                    return true; // 响应异常，保守放行
+                if (!string.IsNullOrWhiteSpace(GetString(data[0], "url")))
+                    return true;
+                if (options.Value.Netease.VipFallback.Enabled)
+                    return true; // 官方空地址不能排除已启用的备用解析。
+            }
+            return false;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -394,14 +422,16 @@ public sealed class NeteaseSourceProvider(
         string providerTrackId, NeteaseVipFallbackEndpoint endpoint, int endpointIndex, string level,
         int timeoutSeconds, CancellationToken cancellationToken)
     {
-        var resolver = audioUrlResolver ?? new HttpAudioUrlResolver(httpClientFactory);
+        var resolver = _audioUrlResolver;
         var request = new AudioUrlResolveRequest(Provider, providerTrackId, level,
             GetResolverId(endpoint, endpointIndex), endpoint, timeoutSeconds,
-            Diagnostic: diagnostic => Report(diagnostic.Stage, diagnostic.Code, diagnostic.HttpStatus));
+            Diagnostic: diagnostic => Report(diagnostic.Stage, diagnostic.Code, diagnostic.HttpStatus,
+                resolverId: GetResolverId(endpoint, endpointIndex)));
         try
         {
             var candidate = await resolver.ResolveAsync(request, cancellationToken);
-            Report("fallback", candidate is null ? "empty_or_unavailable" : "candidate", count: candidate is null ? 0 : 1);
+            Report("fallback", candidate is null ? "empty_or_unavailable" : "candidate", count: candidate is null ? 0 : 1,
+                resolverId: request.ResolverId);
             if (candidate is null) return null;
             return candidate with
             {
@@ -413,9 +443,16 @@ public sealed class NeteaseSourceProvider(
         {
             throw;
         }
+        catch (AudioUrlResolutionException failure)
+        {
+            Report("fallback", failure.ReasonCode, failure.StatusCode is { } status ? (int)status : null,
+                resolverId: request.ResolverId);
+            throw;
+        }
         catch (Exception exception)
         {
-            Report("fallback", exception is OperationCanceledException ? "timeout" : exception.GetType().Name);
+            Report("fallback", exception is OperationCanceledException ? "timeout" : exception.GetType().Name,
+                resolverId: request.ResolverId);
             logger.LogWarning("Netease fallback failed: {ErrorType}", exception.GetType().Name);
             return null;
         }
@@ -521,8 +558,8 @@ public sealed class NeteaseSourceProvider(
                 ?? SourceReleaseYearParser.FromJson(song, "publishTime", "releaseDate"));
     }
 
-    /// <summary>GET JSON 并解析；网络/格式异常返回 null（搜索场景容忍失败，由编排层聚合多源结果）。</summary>
-    private async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken cancellationToken)
+    /// <summary>Search tolerates unavailable metadata; resolution preserves structured HTTP/transport failures.</summary>
+    private async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken cancellationToken, bool forResolution = false)
     {
         try
         {
@@ -531,12 +568,16 @@ public sealed class NeteaseSourceProvider(
             Report("official_http", response.IsSuccessStatusCode ? "http_ok" : "http_error", (int)response.StatusCode);
             if (!response.IsSuccessStatusCode)
             {
+                if (forResolution)
+                    throw AudioUrlResolutionException.FromStatus(response.StatusCode, OfficialResolverId,
+                        AudioUrlResolutionException.ReadRetryAfter(response, DateTimeOffset.UtcNow));
                 logger.LogWarning("Netease request failed: {StatusCode}", (int)response.StatusCode);
                 return null;
             }
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
             return JsonDocument.Parse(json);
         }
+        catch (AudioUrlResolutionException) { throw; }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             Report("official_http", "cancelled_or_budget_timeout");
@@ -552,6 +593,9 @@ public sealed class NeteaseSourceProvider(
                 IOException => "response_read_failed",
                 _ => "request_failed"
             });
+            if (forResolution && exception is OperationCanceledException or HttpRequestException or IOException)
+                throw new AudioUrlResolutionException(exception is OperationCanceledException ? "resolver_timeout" : "resolver_transport_failed",
+                    OfficialResolverId, true);
             logger.LogWarning("Netease request error: {ErrorType}", exception.GetType().Name);
             return null;
         }

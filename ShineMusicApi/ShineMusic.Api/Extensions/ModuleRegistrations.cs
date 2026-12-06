@@ -33,6 +33,8 @@ public static class ModuleRegistrations
         services.AddSingleton<LibraryStoragePaths>();
         services.AddSingleton<QuarantineStoragePaths>();
         services.AddSingleton<FfmpegMediaService>();
+        services.AddSingleton<IArtworkRenditionEncoder, FfmpegArtworkRenditionEncoder>();
+        services.AddSingleton<ArtworkRenditionService>();
         services.AddSingleton<AudioMetadataParser>();
         services.AddSingleton<ArtworkFetcher>();
         services.AddSingleton<ImportMetadataEnricher>();
@@ -43,12 +45,14 @@ public static class ModuleRegistrations
         services.AddScoped<ITrackPlaybackStore, SqlSugarTrackPlaybackStore>();
         services.AddScoped<IArtworkVisibilityStore, SqlSugarArtworkVisibilityStore>();
         services.AddScoped<IPlaylistStore, SqlSugarPlaylistStore>();
+        services.AddScoped<IPlaylistShareStore, SqlSugarPlaylistShareStore>();
         services.AddScoped<IUserCollectionStore, SqlSugarUserCollectionStore>();
         // Application 层用例：接口层通过它们表达用例，不再直接注入 ISqlSugarClient。
         services.AddScoped<ArtworkReadUseCase>();
         services.AddScoped<RecommendationStrategyUseCase>();
         services.AddScoped<AdminPlaylistManagementService>();
         services.AddScoped<UserCollectionService>();
+        services.AddScoped<PlaylistShareService>();
         services.AddScoped<ImportStagingService>();
         services.AddScoped<ImportPublishService>();
         services.AddScoped<ImportScoringService>();
@@ -80,6 +84,16 @@ public static class ModuleRegistrations
             if (!string.IsNullOrWhiteSpace(cookie))
                 client.DefaultRequestHeaders.Add("Cookie", cookie.Trim());
         });
+        services.AddHttpClient(NeteasePlaylistParser.ShareHttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(20);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0");
+        }).ConfigurePrimaryHttpMessageHandler(() => PublicAudioHttpTransport.CreateHandler());
+        services.AddHttpClient(PlaylistShareLink.HttpClientName, client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(20);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36");
+        }).ConfigurePrimaryHttpMessageHandler(() => PublicAudioHttpTransport.CreateHandler());
         services.AddHttpClient(QQMusicPlaylistParser.HttpClientName, client =>
         {
             client.Timeout = TimeSpan.FromSeconds(20);
@@ -101,6 +115,7 @@ public static class ModuleRegistrations
         services.AddSingleton<IPlaylistParser, YtDlpPlaylistParser>();
         // 解析结果缓存（单例）：预览与导入复用同一次平台抓取，避免导入时二次解析大歌单。
         services.AddSingleton<PlaylistParseCache>();
+        services.AddSingleton<ShineMusic.Service.Charts.ExternalChartService>();
         services.AddScoped<PlaylistImportService>();
         return services;
     }
@@ -178,6 +193,7 @@ public static class ModuleRegistrations
             client.Timeout = TimeSpan.FromSeconds(120);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("ShineMusic/1.0");
         }).ConfigurePrimaryHttpMessageHandler(() => PublicAudioHttpTransport.CreateHandler(allowAutoRedirect: true));
+        services.AddSingleton<AudioResolverEndpointHealth>();
         services.AddSingleton<IAudioUrlResolver, HttpAudioUrlResolver>();
         services.AddSingleton<IMusicSourceProvider, NeteaseSourceProvider>();
         services.AddSingleton<IQualityLadderProvider>(serviceProvider =>
@@ -237,6 +253,7 @@ public static class ModuleRegistrations
         services.AddSingleton<IMusicSourceProvider, BodianSourceProvider>();
         services.AddScoped<SourceDownloadService>();
         services.AddScoped<SourceDownloadFallbackService>();
+        services.AddScoped<SourceDownloadRecoveryService>();
 
         // ===== V2.0 Phase 1：Provider 核心架构 =====
         // 纯加法注册：只新增服务，不替换任何既有 provider / 下载链路，老链路行为完全不变。

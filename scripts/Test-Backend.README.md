@@ -1,6 +1,41 @@
 # Isolated backend verification
 
-Updated: 2026-12-05.
+Updated: 2026-12-06.
+
+## Unified CI preflight versus this low-level script
+
+For normal push-time verification, use `Invoke-CI.ps1` from the repository root
+with PowerShell 7. Local execution and GitHub share its plan and command definitions:
+
+```powershell
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile preflight -BaseRef origin/main -PlanOnly -OutputPath ./.artifacts/ci-plan.json
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -PlanPath ./.artifacts/ci-plan.json
+```
+
+Update the local target-branch reference before planning. `preflight` selects affected
+modules from committed differences and local staged, unstaged and untracked changes;
+unknown paths or an unresolved base select all functional and scale checks conservatively. Regenerate the plan after
+changing source, lockfiles or configuration. Inspect the printed selections and reasons.
+
+`-Profile full` runs every functional module, including backend tool tests, while
+excluding tests tagged `Category=Scale`. `-Profile scale` runs the scale category
+separately. Full functional success does not imply scale success. Relevant batch,
+pagination and data-access changes select scale verification in `preflight`.
+
+The unified entry point uses a process lock, step progress and heartbeat output,
+command deadlines and a result summary. Do not launch a second backend run alongside
+it. The current backend functional module conservatively retains all non-scale
+database and media integration; it does not yet classify every individual test by
+dependency. Windows success still cannot guarantee Linux-specific behavior.
+
+The commands below are the compatible **low-level backend isolation script**, useful
+for reproducing failures or explicitly checking the entire main test project. Its
+default includes scale tests. It does not run `ToolTests`, all solution builds or
+frontend checks and must not be reported as complete GitHub CI. A filtered pass is
+only a pass for the selected tests. See the repository root README's CI preflight
+section for the current check classification and remaining optimization work.
+
+## Isolated backend execution
 
 Run this script with Windows PowerShell 5.1 or PowerShell 7 from a local checkout:
 

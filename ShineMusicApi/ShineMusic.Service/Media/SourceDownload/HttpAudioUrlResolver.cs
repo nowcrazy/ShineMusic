@@ -1,18 +1,26 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using ShineMusic.Model.Options;
 
 namespace ShineMusic.Service.SourceDownload;
 
 /// <summary>有限 HTTP/JSON 音频解析适配器，兼容现有网易端点配置。</summary>
-public sealed class HttpAudioUrlResolver(IHttpClientFactory httpClientFactory) : IAudioUrlResolver
+public sealed class HttpAudioUrlResolver(
+    IHttpClientFactory httpClientFactory,
+    AudioResolverEndpointHealth? endpointHealth = null,
+    TimeProvider? timeProvider = null) : IAudioUrlResolver
 {
     /// <summary>独立命名客户端，不继承某音乐平台的 Cookie/Authorization。</summary>
     public const string HttpClientName = "audio-url-resolver";
 
     /// <summary>来自解析服务的音频链接使用的无平台凭据客户端。</summary>
     public const string DownloadHttpClientName = "audio-url-download";
+
+    private readonly AudioResolverEndpointHealth _endpointHealth = endpointHealth
+        ?? new AudioResolverEndpointHealth(Options.Create(new SourceDownloadOptions()), timeProvider);
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
 
     private const int MaximumResponseBytes = 1024 * 1024;
     private static readonly HashSet<string> AllowedHeaders = new(StringComparer.OrdinalIgnoreCase)
@@ -24,6 +32,14 @@ public sealed class HttpAudioUrlResolver(IHttpClientFactory httpClientFactory) :
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!request.Endpoint.Enabled) return null;
+        cancellationToken.ThrowIfCancellationRequested();
+        request = request with { ResolverId = AudioUrlResolutionException.SafeResolverId(request.ResolverId) };
+        if (!_endpointHealth.TryAcquire(request.ResolverId, out var endpointLease, out var retryAt))
+        {
+            Report(request, "resolution", "resolver_circuit_open");
+            throw new AudioUrlResolutionException("resolver_circuit_open", request.ResolverId, true, retryAtUtc: retryAt);
+        }
+        using var healthLease = endpointLease;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(request.TimeoutSeconds, 1, 60)));
         try
@@ -67,6 +83,7 @@ public sealed class HttpAudioUrlResolver(IHttpClientFactory httpClientFactory) :
                     endpoint.Headers, request, "fallback_http", timeout.Token);
             }
 
+            healthLease.Succeed();
             using (document)
             {
                 if (document is null || !TryReadPath(document.RootElement, urlPath, out var urlValue)
@@ -105,20 +122,33 @@ public sealed class HttpAudioUrlResolver(IHttpClientFactory httpClientFactory) :
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (AudioUrlResolutionException failure)
+        {
+            if (failure.IsTransient) healthLease.Fail(failure.RetryAtUtc);
+            else healthLease.Succeed();
+            throw;
+        }
         catch (OperationCanceledException)
         {
+            healthLease.Fail();
             Report(request, "resolution", "timeout");
-            return null;
+            throw new AudioUrlResolutionException("resolver_timeout", request.ResolverId, true);
         }
-        catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException
-            or ArgumentException or InvalidOperationException or FormatException)
+        catch (Exception exception) when (exception is HttpRequestException or IOException)
         {
+            healthLease.Fail();
+            Report(request, "resolution", "request_failed");
+            throw new AudioUrlResolutionException("resolver_transport_failed", request.ResolverId, true);
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException or FormatException)
+        {
+            healthLease.Succeed();
             Report(request, "resolution", exception is JsonException ? "invalid_json" : "request_failed");
             return null;
         }
     }
 
-    private static async Task<JsonDocument?> ResolveNextMusicAsync(HttpClient client, AudioUrlResolveRequest request, CancellationToken cancellationToken)
+    private async Task<JsonDocument?> ResolveNextMusicAsync(HttpClient client, AudioUrlResolveRequest request, CancellationToken cancellationToken)
     {
         var baseUrl = request.Endpoint.BaseUrl?.TrimEnd('/');
         if (!IsHttpUrl(baseUrl)) return null;
@@ -137,7 +167,7 @@ public sealed class HttpAudioUrlResolver(IHttpClientFactory httpClientFactory) :
             headers, request, "fallback_song_http", cancellationToken);
     }
 
-    private static async Task<JsonDocument?> SendAsync(HttpClient client, string url, string method, object? body,
+    private async Task<JsonDocument?> SendAsync(HttpClient client, string url, string method, object? body,
         IReadOnlyDictionary<string, string> headers, AudioUrlResolveRequest request, string stage, CancellationToken cancellationToken)
     {
         if (!IsHttpUrl(url))
@@ -158,7 +188,13 @@ public sealed class HttpAudioUrlResolver(IHttpClientFactory httpClientFactory) :
         if (body is not null) message.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
         using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         Report(request, stage, response.IsSuccessStatusCode ? "http_ok" : "http_error", (int)response.StatusCode);
-        if (!response.IsSuccessStatusCode) return null;
+        if (!response.IsSuccessStatusCode)
+        {
+            if ((int)response.StatusCode >= 400)
+                throw AudioUrlResolutionException.FromStatus(response.StatusCode, request.ResolverId,
+                    AudioUrlResolutionException.ReadRetryAfter(response, _clock.GetUtcNow()));
+            return null;
+        }
         if (response.Content.Headers.ContentLength > MaximumResponseBytes)
         {
             Report(request, stage, "response_too_large");

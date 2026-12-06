@@ -16,6 +16,7 @@ namespace ShineMusic.Tests.Acceptance;
 public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
 {
     [Theory]
+    [Trait("Category", "Scale")]
     [InlineData(50)]
     [InlineData(200)]
     [InlineData(1000)]

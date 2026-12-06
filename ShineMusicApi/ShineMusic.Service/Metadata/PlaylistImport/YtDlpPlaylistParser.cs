@@ -14,20 +14,20 @@ public sealed class YtDlpPlaylistParser(YtDlpBridge bridge) : IPlaylistParser
     public string Platform => "ytmusic";
 
     /// <inheritdoc />
-    public bool CanHandle(string url) =>
-        url.Contains("music.youtube.com", StringComparison.OrdinalIgnoreCase)
-        || url.Contains("open.spotify.com", StringComparison.OrdinalIgnoreCase);
+    public bool CanHandle(string url) => ExtractShareUri(url) is not null;
 
     /// <inheritdoc />
     public async Task<ParsedPlaylist> ParseAsync(string url, CancellationToken cancellationToken)
     {
-        if (url.Contains("open.spotify.com", StringComparison.OrdinalIgnoreCase))
+        var uri = ExtractShareUri(url)
+            ?? throw new PlaylistParseException("请提供包含播放列表编号的 YouTube Music 分享链接。");
+        if (PlaylistShareLink.IsHost(uri, "open.spotify.com"))
             throw new SourceUnavailableException("Spotify 歌单解析暂不支持（需官方 API 凭据），可复制到 YouTube Music 后导入。");
 
         YtDlpPlaylist playlist;
         try
         {
-            playlist = await bridge.GetPlaylistAsync(url, cancellationToken);
+            playlist = await bridge.GetPlaylistAsync(NormalizePlaylistUrl(uri), cancellationToken);
         }
         catch (SourceUnavailableException exception)
         {
@@ -55,4 +55,24 @@ public sealed class YtDlpPlaylistParser(YtDlpBridge bridge) : IPlaylistParser
             throw new PlaylistParseException("歌单解析失败，请确认链接为公开歌单后重试。");
         return new ParsedPlaylist(playlist.Title, null, null, items);
     }
+
+    private static Uri? ExtractShareUri(string text) => PlaylistShareLink.Extract(text, uri =>
+        PlaylistShareLink.IsHost(uri, "open.spotify.com") && uri.AbsolutePath.StartsWith("/playlist/", StringComparison.OrdinalIgnoreCase)
+        || PlaylistShareLink.IsHost(uri, "music.youtube.com", "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")
+            && IsPlaylistPage(uri) && GetPlaylistId(uri) is not null);
+
+    private static bool IsPlaylistPage(Uri uri) => PlaylistShareLink.IsHost(uri, "youtu.be")
+        ? uri.AbsolutePath.Length > 1
+        : uri.AbsolutePath.Equals("/playlist", StringComparison.OrdinalIgnoreCase)
+            || uri.AbsolutePath.Equals("/watch", StringComparison.OrdinalIgnoreCase);
+
+    private static string? GetPlaylistId(Uri uri)
+    {
+        var id = PlaylistShareLink.Query(uri, "list");
+        return id is { Length: > 0 and <= 200 } && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? id : null;
+    }
+
+    internal static string NormalizePlaylistUrl(Uri uri) =>
+        "https://music.youtube.com/playlist?list=" + Uri.EscapeDataString(GetPlaylistId(uri)
+            ?? throw new PlaylistParseException("YouTube Music 分享链接缺少有效的播放列表编号。"));
 }

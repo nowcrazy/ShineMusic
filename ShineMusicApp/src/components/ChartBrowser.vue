@@ -1,91 +1,149 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRight } from 'lucide-vue-next'
+import { ChevronRight, Play } from 'lucide-vue-next'
 import CoverArt from './CoverArt.vue'
-import { chartLabel, getCharts, type MusicChart } from '@/services/charts'
-import { getGenres } from '@/services/catalog'
-const { t } = useI18n()
-const charts = ref<MusicChart[]>([])
-const genres = ref<readonly string[]>([])
-const genre = ref('')
-const genresError = ref(false)
-const genresLoading = ref(true)
-const loading = ref(true)
-const error = ref(false)
-const lead = computed(() => charts.value.find(item => item.id === 'weekly-plays') ?? charts.value[0])
-const others = computed(() => charts.value.filter(item => item.id !== lead.value?.id))
+import { chartLabel, getCharts, getExternalCharts, type MusicChart, type ExternalChart, type ExternalSource } from '@/services/charts'
+import { playTrack, playQueue } from '@/services/player'
+import { resolveUrl } from '@/services/http'
+import type { Track } from '@/types/music'
+
+const { t, locale } = useI18n()
+type Source = 'site' | ExternalSource
+const sources: Source[] = ['site', 'netease', 'qq']
+const source = ref<Source>('netease')
+const siteCharts = ref<MusicChart[]>([])
+const externalCharts = ref<ExternalChart[]>([])
+const loading = ref(true), error = ref(false), showAll = ref(false)
 let sequence = 0
+const siteOrder = ['weekly-plays', 'favorites', 'new-arrivals', 'all-time-plays']
+const orderedSite = computed(() => [...siteCharts.value].sort((a, b) => siteOrder.indexOf(a.id) - siteOrder.indexOf(b.id)))
+const shownSite = computed(() => showAll.value ? orderedSite.value : orderedSite.value.filter(chart => chart.id !== 'all-time-plays'))
+const siteEmpty = computed(() => siteCharts.value.length > 0 && siteCharts.value.filter(chart => chart.id !== 'new-arrivals').every(chart => !chart.tracks.length))
 async function load() {
-  const seq = ++sequence
-  loading.value = true
-  error.value = false
-  try { const result = await getCharts(genre.value); if (seq === sequence) charts.value = result }
-  catch { if (seq === sequence) error.value = true }
+  const seq = ++sequence, selected = source.value
+  loading.value = true; error.value = false
+  try {
+    if (selected === 'site') {
+      const charts = await getCharts()
+      if (seq === sequence) siteCharts.value = charts
+    } else {
+      const charts = await getExternalCharts(selected)
+      if (seq === sequence) externalCharts.value = charts
+    }
+  } catch { if (seq === sequence) error.value = true }
   finally { if (seq === sequence) loading.value = false }
 }
-async function loadGenres() {
-  genresLoading.value = true
-  genresError.value = false
-  try { genres.value = await getGenres() } catch { genresError.value = true } finally { genresLoading.value = false }
+function select(value: Source) {
+  if (source.value === value) return
+  source.value = value; showAll.value = false
+  try { uni.setStorageSync('shine-music.chart-source', value) } catch { /* optional preference */ }
+  void load()
 }
-function select(value: string) { if (genre.value === value) return; genre.value = value; void load() }
-function open(id: string) { uni.navigateTo({ url: `/pages/charts/detail?id=${encodeURIComponent(id)}&genre=${encodeURIComponent(genre.value)}` }) }
-onMounted(() => { void load(); void loadGenres() })
+function open(id: string) { uni.navigateTo({ url: `/pages/charts/detail?id=${encodeURIComponent(id)}${source.value === 'site' ? '' : `&source=${source.value}`}` }) }
+function playable(chart: ExternalChart): Track[] { return chart.tracks.flatMap(entry => entry.track ? [entry.track] : []) }
+function cover(src: string | null | undefined) { return src ? resolveUrl(src) : '' }
+function date(value: string) {
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString(locale.value, { month: 'short', day: 'numeric' })
+}
+function count(chart: MusicChart, id: string) {
+  const entry = chart.entries?.find(row => row.trackId === id)
+  if (entry?.listenerCount != null) return t('chartsPage.listeners', { count: entry.listenerCount })
+  if (entry?.favoriteCount != null) return t('chartsPage.favorites', { count: entry.favoriteCount })
+  return ''
+}
+onMounted(() => {
+  try { const saved = uni.getStorageSync('shine-music.chart-source'); if (sources.includes(saved)) source.value = saved } catch { /* default source */ }
+  void load()
+})
+onUnmounted(() => { sequence++ })
 </script>
 
 <template>
   <view class="charts">
-    <scroll-view class="filters" scroll-x :show-scrollbar="false"><view class="filter-row"><button class="chip" :class="{ selected: !genre }" :aria-pressed="!genre" @tap="select('')">{{ t('home.genres') }}</button><button v-for="item in genres" :key="item" class="chip" :class="{ selected: genre === item }" :aria-pressed="genre === item" @tap="select(item)">{{ item }}</button></view></scroll-view>
-    <text v-if="genresLoading" class="hint" role="status">{{ t('homePage.loading') }}</text>
-    <button v-else-if="genresError" class="retry" @tap="loadGenres">{{ t('homePage.genreLoadFailed') }} · {{ t('app.retry') }}</button>
-    <text v-else-if="!genres.length" class="hint">{{ t('homePage.genresEmpty') }}</text>
-    <view v-if="loading" class="state" role="status">{{ t('homePage.loading') }}</view>
-    <button v-else-if="error" class="retry" @tap="load">{{ t('app.error') }} · {{ t('app.retry') }}</button>
-    <view v-else-if="!lead" class="state">{{ t('homePage.chartsEmpty') }}</view>
+    <view class="source-tabs" role="group" :aria-label="t('chartsPage.title')">
+      <button v-for="item in sources" :key="item" :class="{ selected: source === item }" :aria-pressed="source === item" @tap="select(item)">{{ t(`chartsPage.${item}`) }}</button>
+    </view>
+    <text class="source-intro">{{ t(source === 'site' ? 'chartsPage.siteIntro' : 'chartsPage.externalIntro') }}</text>
+    <view v-if="loading" class="loading-state" role="status"><view class="loading-line" /><text>{{ t('homePage.loading') }}</text></view>
+    <view v-else-if="error" class="state"><text>{{ t('app.error') }}</text><button class="retry" @tap="load">{{ t('chartsPage.retry') }}</button></view>
+    <template v-else-if="source === 'site'">
+      <text v-if="siteEmpty" class="empty-note">{{ t('chartsPage.emptySite') }}</text>
+      <text v-if="!siteCharts.length" class="state">{{ t('homePage.chartsEmpty') }}</text>
+      <view v-for="chart in shownSite" :key="chart.id" class="chart-section" :class="{ 'lead-section': chart.id === 'weekly-plays' }">
+        <view class="section-head"><button class="heading-link" @tap="open(chart.id)"><text class="chart-title">{{ chartLabel(chart, t) }}</text><ChevronRight :size="18" /></button><button v-if="chart.tracks.length" class="play-chart" :aria-label="t('daily.play') + ' ' + chartLabel(chart,t)" @tap="playQueue(chart.tracks)"><Play :size="15" /></button></view>
+        <text class="chart-rule">{{ chartLabel(chart, t, true) }}</text>
+        <view v-if="!chart.tracks.length" class="empty-chart">{{ t('chartsPage.emptyChart') }}</view>
+        <button v-for="(track, rank) in chart.tracks.slice(0,3)" :key="track.id" class="preview-row" :aria-label="track.title + ' ' + track.artist" @tap="playTrack(track,chart.tracks)">
+          <text class="rank" :class="{ 'top-rank': rank === 0 }">{{ String(rank + 1).padStart(2,'0') }}</text>
+          <view class="preview-cover"><CoverArt :size="96" :src="track.cover" :seed="track.title" :rounded="7" :icon-size="20" /></view>
+          <view class="track-copy"><text class="track-title">{{ track.title }}</text><text class="artist">{{ track.artist }}</text></view>
+          <text v-if="count(chart,track.id)" class="metric">{{ count(chart,track.id) }}</text><Play v-else :size="14" class="row-play" />
+        </button>
+        <button v-if="chart.tracks.length > 3" class="see-all" @tap="open(chart.id)">{{ t('chartsPage.openChart') }}<ChevronRight :size="13" /></button>
+      </view>
+      <button v-if="!showAll && orderedSite.some(chart => chart.id === 'all-time-plays')" class="more-charts" @tap="showAll = true">{{ t('chartsPage.moreCharts') }}<ChevronRight :size="15" /></button>
+    </template>
     <template v-else>
-      <button class="chart-lead" @tap="open(lead.id)">
-        <view class="chart-head"><view><text class="label">SHINE CHART / 01</text><text class="chart-title">{{ chartLabel(lead, t) }}</text></view><view class="round"><ChevronRight :size="18" /></view></view>
-        <text class="hint">{{ chartLabel(lead, t, true) }}</text>
-        <view v-for="(track, rank) in lead.tracks.slice(0, 3)" :key="track.id" class="preview-row"><text class="rank">{{ rank + 1 }}</text><view class="cover"><CoverArt :src="track.cover" :seed="track.title" :rounded="5" :icon-size="18" /></view><view class="track-copy"><text class="track-title">{{ track.title }}</text><text class="artist">{{ track.artist }}</text></view></view>
-        <text v-if="!lead.tracks.length" class="state">{{ t('homePage.chartEmpty') }}</text>
-      </button>
-      <view class="chart-grid"><button v-for="(chart, index) in others" :key="chart.id" class="chart-tile" :class="`tone-${index % 3}`" :style="{ animationDelay: `${index * 40}ms` }" @tap="open(chart.id)"><text class="label">SHINE CHART / {{ String(index + 2).padStart(2, '0') }}</text><text class="tile-title">{{ chartLabel(chart, t) }}</text><text class="hint">{{ chartLabel(chart, t, true) }}</text><text class="tile-count">{{ chart.tracks.length ? t('homePage.trackCount', { count: chart.tracks.length }) : t('homePage.chartEmpty') }}</text><ChevronRight :size="16" /></button></view>
+      <text v-if="!externalCharts.length" class="state">{{ t('chartsPage.unavailable') }}</text>
+      <view v-for="(chart, chartIndex) in externalCharts" :key="chart.id" class="chart-section external-section" :class="{ 'lead-section': chartIndex === 0 }">
+        <view class="section-head"><button class="heading-link" @tap="open(chart.id)"><text class="chart-title">{{ chart.title }}</text><ChevronRight :size="18" /></button><button v-if="playable(chart).length" class="play-chart" :aria-label="t('chartsPage.playAvailable') + ' ' + chart.title" @tap="playQueue(playable(chart))"><Play :size="15" /></button></view>
+        <view class="chart-meta"><text>{{ chart.status === 'unavailable' ? t('chartsPage.unavailable') : t('chartsPage.playableCount', { total: chart.tracks.length, count: playable(chart).length }) }}</text><text v-if="chart.updatedAt">{{ t('chartsPage.updatedAt', {time:date(chart.updatedAt)}) }}</text><text v-else-if="chart.fetchedAt">{{ t('chartsPage.fetchedAt',{time:date(chart.fetchedAt)}) }}</text></view>
+        <view v-if="chart.stale" class="sync-notice">{{ t('chartsPage.stale') }}</view>
+        <button v-if="chart.status === 'unavailable'" class="retry" @tap="load">{{ t('chartsPage.retry') }}</button>
+        <template v-else>
+          <button v-for="entry in chart.tracks.slice(0,3)" :key="`${entry.rank}-${entry.sourceTrackId}`" class="preview-row" @tap="open(chart.id)">
+            <text class="rank" :class="{ 'top-rank': entry.rank === 1 }">{{ String(entry.rank).padStart(2,'0') }}</text>
+            <view class="preview-cover"><CoverArt :size="96" :src="cover(entry.artworkUrl)" :seed="entry.title" :rounded="7" :icon-size="20" /></view>
+            <view class="track-copy"><text class="track-title">{{ entry.title }}</text><text class="artist">{{ entry.artists.join(', ') }}</text></view>
+            <text v-if="!entry.track" class="uncollected">{{ t('chartsPage.uncollected') }}</text><Play v-else :size="14" class="row-play" />
+          </button>
+          <button class="see-all" @tap="open(chart.id)">{{ t('chartsPage.openChart') }}<ChevronRight :size="13" /></button>
+        </template>
+      </view>
     </template>
   </view>
 </template>
+
 <style scoped lang="scss">
-.charts { padding: 0 24px; color: var(--sm-text); }
-button { margin: 0; line-height: 1.5; text-align: left; color: inherit; }
-button::after { border: 0; }
-button:focus-visible { outline: 2px solid var(--sm-accent); outline-offset: 3px; }
-button:hover { opacity: .88; }
-.filter-row { display: flex; gap: 8px; padding: 4px 0; }
-.filters { margin-bottom: 20px; }
-.chip { flex: none; padding: 8px 16px; border-radius: 24px; background: var(--sm-surface); color: var(--sm-text-2); font-size: 12px; }
-.chip.selected { background: var(--sm-text); color: var(--sm-bg); }
-.chart-lead { width: 100%; padding: 24px; background: var(--sm-muted-soft); border-radius: 12px; }
-.chart-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.label { display: block; font-size: 10px; letter-spacing: 1.5px; color: var(--sm-text-2); }
-.chart-title { display: block; margin-top: 8px; font-size: 24px; font-weight: 750; overflow-wrap: anywhere; }
-.round { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border: 1px solid var(--sm-border-strong); border-radius: 50%; }
-.hint { display: block; margin-top: 8px; color: var(--sm-text-2); font-size: 11px; line-height: 1.7; }
-.preview-row { display: grid; grid-template-columns: 20px 44px minmax(0,1fr); gap: 12px; align-items: center; padding: 16px 0; border-bottom: 1px solid var(--sm-border-strong); }
-.preview-row:last-child { border: 0; padding-bottom: 0; }
-.rank { color: var(--sm-accent-3); font: italic 25px Georgia, serif; }
-.cover { width: 44px; height: 44px; }
-.track-copy { min-width: 0; }
-.track-title { display: block; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-.artist { display: block; margin-top: 4px; font-size: 10px; color: var(--sm-text-2); overflow-wrap: anywhere; }
-.chart-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin-top: 16px; }
-.chart-tile { min-width: 0; width: 100%; padding: 24px 16px; border-radius: 10px; background: var(--sm-warn-soft); }
-.tone-1 { background: var(--sm-info-soft); }
-.tone-2 { background: var(--sm-accent-3-soft); }
-.tile-title { display: block; margin-top: 12px; font-size: 21px; font-weight: 750; overflow-wrap: anywhere; }
-.tile-count { display: block; margin: 16px 0 8px; font-size: 10px; color: var(--sm-text-2); }
-.state { display: block; padding: 24px 0; color: var(--sm-text-2); font-size: 13px; }
-.retry { margin: 16px 0; padding: 12px; background: var(--sm-surface); color: var(--sm-accent); font-size: 13px; }
-@media(min-width:800px) { .charts { padding: 0 32px; } .chart-grid { grid-template-columns: repeat(3,minmax(0,1fr)); } }
-@media(max-width:360px) { .charts { padding: 0 16px; } .chart-lead { padding: 20px; } }
-@media(prefers-reduced-motion:no-preference) { .chart-tile { animation: arrive 260ms cubic-bezier(.2,.85,.25,1.05) both; } @keyframes arrive { from { opacity: .4; transform: translateY(6px); } to { opacity: 1; transform: none; } } }
+.charts { padding:0 24px; color:var(--sm-text); }
+button { margin:0; padding:0; background:transparent; color:inherit; text-align:left; font:inherit; line-height:1.5; border-radius:8px; }
+button::after { border:0; }
+button:focus-visible { outline:2px solid var(--sm-accent); outline-offset:3px; }
+button:active { opacity:.7; }
+.source-tabs { display:flex; gap:6px; padding:4px; background:var(--sm-surface); border-radius:12px; }
+.source-tabs button { flex:1; min-height:42px; padding:8px 5px; text-align:center; font-size:13px; color:var(--sm-text-2); }
+.source-tabs .selected { background:var(--sm-text); color:var(--sm-bg); }
+.source-intro { display:block; margin:14px 0 24px; font-size:12px; line-height:1.7; color:var(--sm-text-2); }
+.chart-section { padding:22px 0; border-top:1px solid var(--sm-border); }
+.chart-section:first-of-type { padding-top:0; border-top:0; }
+.lead-section { padding:20px 16px 12px; margin-bottom:8px; border:0; border-radius:12px; background:var(--sm-muted-soft); }
+.section-head { display:flex; align-items:center; gap:12px; }
+.heading-link { display:flex; flex:1; align-items:center; justify-content:space-between; gap:10px; min-height:40px; min-width:0; }
+.heading-link > svg { flex:none; color:var(--sm-text-2); }
+.chart-title { font-size:19px; font-weight:650; overflow-wrap:anywhere; }
+.lead-section .chart-title { font-size:23px; }
+.play-chart { display:grid; place-items:center; width:36px; height:36px; border-radius:50%; background:var(--sm-accent); color:var(--sm-accent-ink); flex:none; }
+.chart-rule { display:block; margin:4px 0 12px; font-size:11px; line-height:1.7; color:var(--sm-text-2); max-width:65ch; }
+.chart-meta { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; margin:2px 0 12px; color:var(--sm-text-2); font-size:10px; line-height:1.7; }
+.preview-row { width:100%; display:flex; align-items:center; gap:10px; min-height:64px; padding:8px 0; box-sizing:border-box; }
+.rank { width:22px; flex:none; color:var(--sm-text-2); font:italic 19px Georgia,serif; font-variant-numeric:tabular-nums; }
+.top-rank { color:var(--sm-accent); }
+.preview-cover { width:42px; height:42px; flex:none; }
+.track-copy { min-width:0; flex:1; }
+.track-title { display:block; font-size:13px; font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.artist { display:block; margin-top:4px; color:var(--sm-text-2); font-size:10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.metric,.uncollected { max-width:82px; flex:none; color:var(--sm-text-2); font-size:10px; text-align:right; }
+.row-play { color:var(--sm-text-2); flex:none; }
+.see-all { display:flex; align-items:center; justify-content:center; gap:3px; width:100%; min-height:40px; font-size:11px; color:var(--sm-text-2); }
+.empty-chart { padding:20px 0; font-size:12px; color:var(--sm-text-2); }
+.empty-note,.sync-notice { display:block; padding:12px 14px; margin-bottom:16px; border-radius:12px; font-size:12px; line-height:1.7; background:var(--sm-surface); color:var(--sm-text-2); }
+.sync-notice { margin:10px 0; background:var(--sm-warn-soft); }
+.retry { min-height:42px; padding:10px 0; font-size:12px; color:var(--sm-accent); }
+.state,.loading-state { padding:32px 0; color:var(--sm-text-2); font-size:13px; line-height:1.7; }
+.loading-line { height:3px; width:48px; margin-bottom:16px; background:var(--sm-accent); border-radius:3px; }
+.more-charts { display:flex; align-items:center; justify-content:space-between; width:100%; padding:16px 0; border-top:1px solid var(--sm-border); color:var(--sm-text-2); font-size:12px; }
+@media(min-width:800px) { .charts { max-width:820px; margin:0 auto; padding:0 32px; } .lead-section { padding:24px; } .preview-row { min-height:72px; } }
+@media(max-width:360px) { .charts { padding:0 16px; } .source-tabs button { font-size:12px; } .metric { max-width:60px; } }
 </style>

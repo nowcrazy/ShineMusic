@@ -26,7 +26,7 @@ import {
   type SourceSearchItem,
 } from '@/services/admin-source-download'
 import { describeError } from '@/services/errors'
-import { formatTime } from '@/utils/format'
+import { formatTime, formatDateTime } from '@/utils/format'
 import type { ApiSourceProvider, ApiSourceProviderError } from '@/types/api.generated'
 
 const providerOptions: { value: SourceProviderFilter; label: string }[] = [
@@ -498,6 +498,12 @@ onMounted(loadTasks)
         </el-table-column>
         <el-table-column label="重试" prop="autoRetryCount" sortable width="70">
           <template #default="{ row }">{{ row.autoRetryCount }}</template>
+        </el-table-column>
+        <el-table-column label="下次重试（UTC+8）" prop="nextRetryAtUtc" sortable width="175">
+          <template #default="{ row }">
+            <span v-if="row.status === 'queued' && row.nextRetryAtUtc">{{ formatDateTime(row.nextRetryAtUtc) }}</span>
+            <span v-else class="text-faint">—</span>
+          </template>
         </el-table-column>
         <el-table-column label="操作" width="130" fixed="right">
           <template #default="{ row }">

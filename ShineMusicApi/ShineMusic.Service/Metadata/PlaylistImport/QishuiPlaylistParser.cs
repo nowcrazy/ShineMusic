@@ -16,37 +16,20 @@ public sealed partial class QishuiPlaylistParser(IHttpClientFactory httpClientFa
     public string Platform => "qishui";
 
     /// <inheritdoc />
-    public bool CanHandle(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            return false;
-
-        if (uri.Host.Equals(MusicHost, StringComparison.OrdinalIgnoreCase))
-            return IsSharePage(uri);
-
-        return uri.Host.Equals("qishui.douyin.com", StringComparison.OrdinalIgnoreCase)
-            && uri.AbsolutePath.StartsWith("/s/", StringComparison.OrdinalIgnoreCase);
-    }
+    public bool CanHandle(string url) => ExtractShareUri(url) is not null;
 
     /// <inheritdoc />
     public async Task<ParsedPlaylist> ParseAsync(string url, CancellationToken cancellationToken)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-            throw new PlaylistParseException("无法识别汽水音乐歌单分享链接。");
+        var uri = ExtractShareUri(url)
+            ?? throw new PlaylistParseException("无法识别汽水音乐歌单分享链接。");
+        if (IsShortLink(uri))
+            uri = await PlaylistShareLink.ResolveAsync(httpClientFactory, uri, IsAllowedShareUri,
+                IsDirectSharePage, "汽水音乐", cancellationToken);
 
         var client = httpClientFactory.CreateClient(HttpClientName);
-        if (uri.Host.Equals("qishui.douyin.com", StringComparison.OrdinalIgnoreCase))
-            uri = await ResolveShortLinkAsync(client, uri, cancellationToken);
-
-        if (!uri.Host.Equals(MusicHost, StringComparison.OrdinalIgnoreCase) || !IsSharePage(uri))
-            throw new PlaylistParseException("汽水音乐短链接未能解析到公开歌单或专辑页面。");
-
-        var isPlaylist = uri.AbsolutePath.EndsWith("/playlist", StringComparison.OrdinalIgnoreCase);
-        var shareId = ShareIdRegex().Match(uri.Query);
-        if (!shareId.Success)
-            throw new PlaylistParseException("无法从汽水音乐链接中识别歌单或专辑编号。");
-
-        var id = shareId.Groups[1].Value;
+        var isPlaylist = IsPlaylist(uri);
+        var id = GetShareId(uri)!;
         var pageUrl = isPlaylist
             ? $"https://{MusicHost}/qishui/share/playlist?playlist_id={Uri.EscapeDataString(id)}"
             : $"https://{MusicHost}/qishui/share/album?album_id={Uri.EscapeDataString(id)}";
@@ -125,40 +108,29 @@ public sealed partial class QishuiPlaylistParser(IHttpClientFactory httpClientFa
             tracks);
     }
 
-    private static async Task<Uri> ResolveShortLinkAsync(
-        HttpClient client,
-        Uri shortUri,
-        CancellationToken cancellationToken)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, shortUri);
-        using var response = await SendAsync(client, request, cancellationToken);
-        var finalUri = response.RequestMessage?.RequestUri;
-        if (!response.IsSuccessStatusCode || finalUri is null)
-            throw new PlaylistParseException("汽水音乐分享短链接解析失败，请稍后重试。");
-        return finalUri;
-    }
+    private static Uri? ExtractShareUri(string text) =>
+        PlaylistShareLink.Extract(text, uri => IsAllowedShareUri(uri) && (IsShortLink(uri) || IsDirectSharePage(uri)));
 
-    private static bool IsSharePage(Uri uri) =>
-        uri.AbsolutePath.Equals("/qishui/share/album", StringComparison.OrdinalIgnoreCase)
-        || uri.AbsolutePath.Equals("/qishui/share/playlist", StringComparison.OrdinalIgnoreCase);
+    private static bool IsAllowedShareUri(Uri uri) => PlaylistShareLink.IsWebUri(uri)
+        && PlaylistShareLink.IsHost(uri, MusicHost, "qishui.douyin.com");
 
-    private static async Task<HttpResponseMessage> SendAsync(
-        HttpClient client,
-        HttpRequestMessage request,
-        CancellationToken cancellationToken)
+    private static bool IsShortLink(Uri uri) => PlaylistShareLink.IsHost(uri, "qishui.douyin.com")
+        && uri.AbsolutePath.StartsWith("/s/", StringComparison.OrdinalIgnoreCase)
+        && uri.AbsolutePath.TrimEnd('/').Length > 3;
+
+    private static bool IsPlaylist(Uri uri) =>
+        uri.AbsolutePath.TrimEnd('/').Equals("/qishui/share/playlist", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDirectSharePage(Uri uri) => PlaylistShareLink.IsHost(uri, MusicHost)
+        && (IsPlaylist(uri) || uri.AbsolutePath.TrimEnd('/').Equals("/qishui/share/album", StringComparison.OrdinalIgnoreCase))
+        && GetShareId(uri) is not null;
+
+    private static string? GetShareId(Uri uri)
     {
-        try
-        {
-            return await client.SendAsync(request, cancellationToken);
-        }
-        catch (HttpRequestException)
-        {
-            throw new PlaylistParseException("无法连接汽水音乐，请稍后重试。");
-        }
-        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new PlaylistParseException("汽水音乐响应超时，请稍后重试。");
-        }
+        var value = PlaylistShareLink.Query(uri, IsPlaylist(uri) ? "playlist_id" : "album_id");
+        return !string.IsNullOrEmpty(value) && value.All(char.IsAsciiDigit)
+            && long.TryParse(value, out var id) && id > 0
+            ? id.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
     }
 
     private static string? ExtractRouterData(string html)
@@ -273,6 +245,4 @@ public sealed partial class QishuiPlaylistParser(IHttpClientFactory httpClientFa
     [GeneratedRegex(@"_ROUTER_DATA\s*=\s*", RegexOptions.CultureInvariant)]
     private static partial Regex RouterDataMarkerRegex();
 
-    [GeneratedRegex(@"(?:[?&])(?:album_id|playlist_id)=(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ShareIdRegex();
 }

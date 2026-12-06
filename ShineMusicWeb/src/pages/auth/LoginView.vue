@@ -1,17 +1,19 @@
 <script setup lang="ts">
 /**
- * 管理后台独立登录页：邮箱 + 密码，登录后校验 admin 角色。
- * 与 App 端 H5 无任何关系，仅面向运营/管理员。
+ * 管理后台与独立歌单分享共用登录页；普通账号仅可返回经过校验的分享路由。
+ * 使用现有会话，不改变管理后台的角色限制。
  */
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Lock, User } from '@element-plus/icons-vue'
 import { isAdmin, login, logout, restoreSession, sessionStatus } from '@/services/session'
 import { describeError } from '@/services/errors'
+import { authenticatedLoginRedirect, shareLoginRedirect } from '@/services/login-redirect'
 
 const route = useRoute()
 const router = useRouter()
+const isShareLogin = computed(() => shareLoginRedirect(route.query.redirect) !== null)
 
 const formRef = ref<FormInstance>()
 const form = reactive({ email: '', password: '' })
@@ -30,16 +32,18 @@ async function handleSubmit() {
   if (!valid) return
 
   submitting.value = true
+  // 会话恢复监听可能在 login 完成时导航，先固定本次登录的合法返回地址。
+  const redirect = route.query.redirect
+  const shareDestination = shareLoginRedirect(redirect)
   try {
     await login(form.email, form.password)
-    if (!isAdmin.value) {
+    if (!isAdmin.value && !shareDestination) {
       await logout()
       ElMessage.error('该账号没有管理员权限')
       return
     }
     ElMessage.success('登录成功')
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/dashboard'
-    await router.replace(redirect.startsWith('/') ? redirect : '/dashboard')
+    await router.replace(authenticatedLoginRedirect(redirect, isAdmin.value) ?? '/dashboard')
   } catch (error) {
     ElMessage.error(describeError(error, '登录失败，请检查邮箱与密码'))
   } finally {
@@ -56,23 +60,28 @@ async function handleSubmit() {
         <span class="name">ShineMusic</span>
       </div>
       <div class="brand-body">
-        <h1>音乐库运营管理后台</h1>
-        <p>曲库维护、导入审核、点歌处理、邀请与存储治理，一站式完成日常运营。</p>
-        <ul class="feature-list">
+        <h1>{{ isShareLogin ? '一起听见好音乐' : '音乐库运营管理后台' }}</h1>
+        <p>{{ isShareLogin ? '登录 ShineMusic，收听朋友分享的歌单，并保存一份属于自己的副本。' : '曲库维护、导入审核、点歌处理、邀请与存储治理，一站式完成日常运营。' }}</p>
+        <ul v-if="!isShareLogin" class="feature-list">
           <li><span class="dot" />曲目元数据与歌词在线编辑</li>
           <li><span class="dot" />音频导入、试听、发布与拒绝</li>
           <li><span class="dot" />点歌需求流转与外部音源抓取</li>
           <li><span class="dot" />存储审计与孤儿文件清理</li>
         </ul>
+        <ul v-if="isShareLogin" class="feature-list">
+          <li><span class="dot" />使用本系统普通账号即可查看</li>
+          <li><span class="dot" />播放已入库歌曲，查看缺失曲目补齐状态</li>
+          <li><span class="dot" />保存自己的歌单，之后独立维护</li>
+        </ul>
       </div>
-      <div class="brand-foot">ShineMusic Admin Console</div>
+      <div class="brand-foot">{{ isShareLogin ? 'ShineMusic · 歌单分享' : 'ShineMusic Admin Console' }}</div>
     </section>
 
     <section class="form-panel">
       <div class="form-card">
         <header class="form-head">
-          <h2>管理员登录</h2>
-          <p>请使用管理员账号登录后台</p>
+          <h2>{{ isShareLogin ? '登录查看歌单' : '管理员登录' }}</h2>
+          <p>{{ isShareLogin ? '请使用本系统账号登录，登录后返回分享歌单' : '请使用管理员账号登录后台' }}</p>
         </header>
 
         <el-alert v-if="sessionStatus === 'unavailable'" type="warning" :closable="false" title="暂时无法验证登录状态，登录凭据已保留。联网后会自动重试。">
@@ -116,11 +125,11 @@ async function handleSubmit() {
             :loading="submitting"
             @click="handleSubmit"
           >
-            登录后台
+            {{ isShareLogin ? '登录并查看歌单' : '登录后台' }}
           </el-button>
         </el-form>
 
-        <p class="tip">仅管理员账号可访问，如需开通请联系系统管理员。</p>
+        <p class="tip">{{ isShareLogin ? '分享歌单支持普通账号；如需账号请联系系统管理员。' : '仅管理员账号可访问，如需开通请联系系统管理员。' }}</p>
       </div>
     </section>
   </div>

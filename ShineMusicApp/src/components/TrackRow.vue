@@ -78,7 +78,7 @@ async function handleFeedback() {
   <view class="tr-row" :class="{ muted: notInterested, selected }">
     <button class="tr-main" :aria-label="t('homePage.play') + ' ' + track.title" @tap="handlePlay">
       <text v-if="index !== undefined" class="tr-index">{{ String(index + 1).padStart(2, '0') }}</text>
-      <view class="tr-cover"><CoverArt :src="track.cover" :seed="track.title" :rounded="6" :icon-size="20" /></view>
+      <view class="tr-cover"><CoverArt :size="96" :src="track.cover" :seed="track.title" :rounded="6" :icon-size="20" /></view>
       <view class="tr-copy"><text class="tr-title">{{ track.title }}</text><text class="tr-artist">{{ subtitle }}</text></view>
     </button>
     <text class="tr-duration">{{ formatTime(track.duration) }}</text>

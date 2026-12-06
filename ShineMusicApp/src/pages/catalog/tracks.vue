@@ -24,7 +24,8 @@ const loadError = ref(false)
 const page = ref(1)
 const pageSize = 20
 const total = ref(0)
-const query = ref<TrackQuery>({ page: 1, pageSize })
+const query = ref<TrackQuery>({ page: 1, pageSize, sort: 'recent' })
+let requestVersion = 0
 
 /**
  * 解析 onLoad query 组装查询条件并设置导航栏标题，随后加载第一页
@@ -49,15 +50,26 @@ onLoad((options) => {
  * 关键副作用：失败置 loadError；结束后关闭首屏 loading
  */
 async function load() {
+  const version = ++requestVersion
+  loading.value = true
+  loadError.value = false
+  page.value = 1
   try {
-    const result = await getTracks(query.value)
+    const result = await getTracks({ ...query.value, page: 1 })
+    if (version !== requestVersion) return
     tracks.value = result.items
     total.value = result.total
   } catch {
-    loadError.value = true
+    if (version === requestVersion) loadError.value = true
   } finally {
-    loading.value = false
+    if (version === requestVersion) loading.value = false
   }
+}
+
+function selectSort(sort: 'recent' | 'title') {
+  if (query.value.sort === sort || loading.value || loadingMore.value) return
+  query.value.sort = sort
+  void load()
 }
 
 /**
@@ -65,7 +77,7 @@ async function load() {
  * 关键副作用：请求失败时回滚页码（下次触底可重试同一页）
  */
 onReachBottom(async () => {
-  if (loadingMore.value || tracks.value.length >= total.value) return
+  if (loading.value || loadError.value || loadingMore.value || tracks.value.length >= total.value) return
   loadingMore.value = true
   try {
     page.value += 1
@@ -83,10 +95,17 @@ onReachBottom(async () => {
   <view class="list-page">
     <!-- 加载中 / 失败状态 -->
     <PageState v-if="loading" class="state-text" :text="$t('catalogPage.loading')" />
-    <PageState v-else-if="loadError" class="state-text" :text="$t('catalogPage.tracksUnavailable')" />
+    <view v-else-if="loadError" class="state-text">
+      <PageState :text="$t('catalogPage.tracksUnavailable')" />
+      <button class="state-retry" @tap="load">{{ $t('app.retry') }}</button>
+    </view>
     <template v-else>
       <!-- 列表头部：总数 -->
       <TrackListHeader class="list-head" variant="card" :label="$t('catalogPage.totalCount', { count: total })" />
+      <view class="list-sort" role="group" :aria-label="$t('homePage.publicLibrarySortRecent')">
+        <button :class="{ selected: query.sort === 'recent' }" :aria-pressed="query.sort === 'recent'" :disabled="loadingMore" @tap="selectSort('recent')">{{ $t('homePage.publicLibrarySortRecent') }}</button>
+        <button :class="{ selected: query.sort === 'title' }" :aria-pressed="query.sort === 'title'" :disabled="loadingMore" @tap="selectSort('title')">{{ $t('homePage.publicLibrarySortTitle') }}</button>
+      </view>
       <TrackRow
         v-for="(track, index) in tracks"
         :key="track.id"
@@ -116,4 +135,9 @@ onReachBottom(async () => {
   --list-header-font-weight: 700;
 }
 .list-end { padding: 36rpx 0 20rpx; color: var(--sm-text-3); font-size: 17rpx; text-align: center; }
+.list-sort { display: flex; gap: 12px; margin-bottom: 16px; }
+.list-sort button, .state-retry { margin: 0; padding: 8px 12px; border: 0; border-radius: 8px; background: var(--sm-surface-2); color: var(--sm-text-2); font-size: 12px; line-height: 1.5; }
+.list-sort button::after, .state-retry::after { border: 0; }
+.list-sort button.selected { color: var(--sm-accent); background: var(--sm-accent-soft); }
+.state-retry { margin: 12px auto; }
 </style>

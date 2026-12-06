@@ -234,14 +234,16 @@ test.describe('App H5 functional smoke', () => {
 
     await page.getByRole('button', { name: '曲库', exact: true }).click()
     await expect(page.getByRole('button', { name: '播放 测试曲目' })).toBeVisible()
+    await page.getByRole('button', { name: '全部歌曲', exact: true }).click()
     const favoriteButton = page.locator('.tr-row .tr-like')
     await favoriteButton.click()
     await expect(favoriteButton).toHaveAttribute('aria-pressed', 'true')
     expect(calls.some((call) => call.method === 'PUT' && call.path.endsWith('/me/favorites/track-qa-1'))).toBe(true)
 
+    await page.goto('/')
     await page.getByRole('button', { name: '我的', exact: true }).click()
     await expect(page.locator('.playlist-heading-actions')).toBeVisible()
-    await page.locator('.playlist-heading-actions').getByRole('button', { name: '新建' }).click()
+    await page.locator('.playlist-heading-actions').getByRole('button', { name: '新建歌单' }).click()
     await page.locator('.sheet-input input, input.sheet-input').fill('自动化歌单')
     await page.locator('.sheet-btn.primary').click()
     await expect(page.getByText('自动化歌单')).toBeVisible()
@@ -257,9 +259,10 @@ test.describe('App H5 functional smoke', () => {
     await openHome(page)
 
     await page.getByRole('button', { name: '曲库', exact: true }).click()
-    const retryButton = page.locator('.state-retry').filter({ hasText: '加载失败，请稍后再试' })
-    await expect(retryButton).toBeVisible()
-    await retryButton.click()
+    await page.getByRole('button', { name: '全部歌曲', exact: true }).click()
+    const retry = page.locator('.state-retry').filter({ hasText: '重试' })
+    await expect(retry).toBeVisible()
+    await retry.click()
 
     await expect(page.getByRole('button', { name: '播放 测试曲目' })).toBeVisible()
   })

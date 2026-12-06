@@ -29,9 +29,8 @@ public sealed class SourceDownloadDiagnosticsAcceptanceTests
 
         var failed = f.Reload(task.Id);
         Assert.Equal(ExternalDownloadTaskStatuses.Failed, failed.Status);
-        // The public task code summarizes exhaustion across providers; each attempt must retain
-        // its actual transport failure rather than being flattened into source_unavailable/internal_error.
-        Assert.Equal(ErrorCodes.SourceUnavailable, failed.ErrorCode);
+        // The final task and each attempt retain the actual transport failure.
+        Assert.Equal(ErrorCodes.SourceDownloadFailed, failed.ErrorCode);
         using var errors = JsonDocument.Parse(failed.AttemptErrorsJson!);
         var attempt = errors.RootElement[0];
         Assert.Equal(ErrorCodes.SourceDownloadFailed, attempt.GetProperty("ErrorCode").GetString());
@@ -57,7 +56,7 @@ public sealed class SourceDownloadDiagnosticsAcceptanceTests
 
         var failed = f.Reload(task.Id);
         Assert.Equal(ExternalDownloadTaskStatuses.Failed, failed.Status);
-        Assert.Equal(ErrorCodes.SourceUnavailable, failed.ErrorCode);
+        Assert.Equal(ErrorCodes.SourceDownloadFailed, failed.ErrorCode);
         using var errors = JsonDocument.Parse(failed.AttemptErrorsJson!);
         var attempt = errors.RootElement[0];
         Assert.Equal(ErrorCodes.SourceDownloadFailed, attempt.GetProperty("ErrorCode").GetString());

@@ -5,11 +5,11 @@
 // 同时以 Debug.Request 打点“请求进入”，供 logs/debug 排查请求是否到达、来自哪个 IP/UA。
 // 即便下游抛异常（被异常处理中间件兜底），这里的 finally 仍会记录一次操作结果。
 
-using System.Diagnostics;
 using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using ShineMusic.Common.Logging;
 
@@ -21,9 +21,16 @@ public sealed class OperationLoggingMiddleware
     private readonly ILogger _logger;
     private readonly ILogger _debugLogger;
 
-    public OperationLoggingMiddleware(RequestDelegate next, ILoggerFactory loggerFactory)
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _slowRequestThreshold;
+
+    public OperationLoggingMiddleware(RequestDelegate next, ILoggerFactory loggerFactory,
+        IOptions<RequestLoggingOptions>? options = null, TimeProvider? timeProvider = null)
     {
         _next = next;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _slowRequestThreshold = TimeSpan.FromMilliseconds(
+            (options?.Value ?? new RequestLoggingOptions()).SlowRequestThresholdMs);
         // category 以 "Operations" 开头 → 文件日志提供器落入 operations 目录。
         _logger = loggerFactory.CreateLogger("Operations");
         // category 以 "Debug" 开头 → 落入 debug 目录，仅在显式开启 Debug 级别时输出。
@@ -34,7 +41,7 @@ public sealed class OperationLoggingMiddleware
     {
         // 生产管道由外层上下文中间件覆盖异常处理；这里的嵌套作用域也兼容独立使用。
         using var requestContext = CorrelationContext.BeginRequest(context);
-        var stopwatch = Stopwatch.StartNew();
+        var startedAt = _timeProvider.GetTimestamp();
         var method = context.Request.Method;
         var path = BuildLogPath(context.Request);
         var clientIp = ShineMusic.Common.ClientIp.Resolve(context);
@@ -59,23 +66,34 @@ public sealed class OperationLoggingMiddleware
         }
         finally
         {
-            stopwatch.Stop();
+            var elapsed = _timeProvider.GetElapsedTime(startedAt);
             var status = unhandled is not null && context.Response.StatusCode < 400
                 ? 500
                 : context.Response.StatusCode;
             // 关键：本中间件注册在认证之前，必须在 _next 执行完之后再取 User，
             // 否则永远拿不到 JWT 解析出的用户（历史日志里 User=anonymous 即此原因）。
             var userId = ResolveUserId(context.User);
-            // 日志级别按结果分流：2xx/3xx 记信息，4xx（客户端/业务错误）记警告，5xx（服务端错误）记错误，
-            // 这样在 operations 日志里一眼就能定位异常请求。
+            // 失败保持原有级别；普通慢请求复用这一条摘要，传输类请求不按总耗时告警。
+            var slow = elapsed > _slowRequestThreshold && !IsTransfer(context);
             var level = status >= 500 ? LogLevel.Error
-                      : status >= 400 ? LogLevel.Warning
+                      : status >= 400 || slow ? LogLevel.Warning
                       : LogLevel.Information;
             _logger.Log(level,
-                "Operation | {Method} {Path} | User={User} | Ip={Ip} | ClientType={ClientType} | ClientPlatform={ClientPlatform} | DeviceInfo={DeviceInfo} | Status={Status} | {ElapsedMs}ms",
+                "Operation | {Method} {Path} | User={User} | Ip={Ip} | ClientType={ClientType} | ClientPlatform={ClientPlatform} | DeviceInfo={DeviceInfo} | Status={Status} | {ElapsedMs}ms | TraceId={TraceId} | Slow={Slow}",
                 method, path, userId, clientIp, client.ClientType, client.ClientPlatform, client.DeviceInfo,
-                status, stopwatch.ElapsedMilliseconds);
+                status, (long)elapsed.TotalMilliseconds, context.TraceIdentifier, slow);
         }
+    }
+
+    private static bool IsTransfer(HttpContext context)
+    {
+        var contentType = context.Response.ContentType;
+        return context.Request.ContentType?.StartsWith("multipart/form-data", StringComparison.OrdinalIgnoreCase) == true
+            || contentType?.StartsWith("audio/", StringComparison.OrdinalIgnoreCase) == true
+            || contentType?.StartsWith("video/", StringComparison.OrdinalIgnoreCase) == true
+            || contentType?.StartsWith("application/octet-stream", StringComparison.OrdinalIgnoreCase) == true
+            || context.Response.Headers.ContainsKey("Content-Disposition")
+            || context.Response.Headers.ContainsKey("Content-Range");
     }
 
     /// <summary>只记录路径和有效的数字分页值，其余查询参数不进入操作或调试日志。</summary>

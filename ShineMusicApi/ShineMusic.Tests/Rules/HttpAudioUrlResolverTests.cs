@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using ShineMusic.Model.Options;
 using ShineMusic.Service.SourceDownload;
 using Xunit;
@@ -337,6 +338,80 @@ public sealed class HttpAudioUrlResolverTests
         Assert.NotNull(result);
         Assert.Equal(256, result.BitrateKbps);
         Assert.False(result.IsLossless);
+    }
+
+    [Theory]
+    [InlineData(429, true, "resolver_rate_limited")]
+    [InlineData(503, true, "resolver_service_unavailable")]
+    [InlineData(502, true, "resolver_http_transient")]
+    [InlineData(504, true, "resolver_http_transient")]
+    [InlineData(403, false, "resolver_access_denied")]
+    [InlineData(401, false, "resolver_access_denied")]
+    public async Task Http_failure_retains_safe_status_and_retry_classification(int status, bool transient, string reason)
+    {
+        var diagnostics = new List<AudioUrlResolveDiagnostic>();
+        using var factory = new TestHttpFactory((_, _) => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
+            { Content = new StringContent("secret-response") }));
+        var error = await Assert.ThrowsAsync<AudioUrlResolutionException>(() => new HttpAudioUrlResolver(factory)
+            .ResolveAsync(Request(Generic()) with { Diagnostic = diagnostics.Add }, TestContextToken()));
+        Assert.Equal((HttpStatusCode)status, error.StatusCode);
+        Assert.Equal(transient, error.IsTransient);
+        Assert.Equal(reason, error.ReasonCode);
+        Assert.Equal("resolver-one", error.ResolverId);
+        Assert.Null(error.InnerException);
+        Assert.DoesNotContain("secret", error.Message);
+        Assert.Contains(diagnostics, diagnostic => diagnostic.HttpStatus == status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry_after_is_shared_until_a_single_recovery_probe_succeeds(bool httpDate)
+    {
+        var clock = new ResolverClock();
+        var retryAt = clock.GetUtcNow().AddSeconds(90);
+        var calls = 0;
+        using var factory = new TestHttpFactory((_, _) =>
+        {
+            calls++;
+            if (calls > 1) return Task.FromResult(Json("{\"url\":\"https://media.example/audio.mp3\"}"));
+            var response = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            response.Headers.RetryAfter = httpDate
+                ? new System.Net.Http.Headers.RetryConditionHeaderValue(retryAt)
+                : new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(90));
+            return Task.FromResult(response);
+        });
+        var options = new SourceDownloadOptions();
+        var health = new AudioResolverEndpointHealth(Options.Create(options), clock);
+        var resolver = new HttpAudioUrlResolver(factory, health, clock);
+        var first = await Assert.ThrowsAsync<AudioUrlResolutionException>(() => resolver.ResolveAsync(Request(Generic()), default));
+        Assert.Equal(retryAt, first.RetryAtUtc);
+        var blocked = await Assert.ThrowsAsync<AudioUrlResolutionException>(() => resolver.ResolveAsync(Request(Generic()), default));
+        Assert.Equal("resolver_circuit_open", blocked.ReasonCode);
+        Assert.Equal(retryAt, blocked.RetryAtUtc);
+        Assert.Equal(1, calls);
+        clock.Now = retryAt;
+        Assert.NotNull(await resolver.ResolveAsync(Request(Generic()), default));
+        Assert.NotNull(await resolver.ResolveAsync(Request(Generic()), default));
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task Transport_timeout_remains_retryable_without_retaining_its_sensitive_exception()
+    {
+        using var factory = new TestHttpFactory((_, _) => throw new TaskCanceledException("secret-request-url"));
+        var failure = await Assert.ThrowsAsync<AudioUrlResolutionException>(() =>
+            new HttpAudioUrlResolver(factory).ResolveAsync(Request(Generic()), default));
+        Assert.Equal("resolver_timeout", failure.ReasonCode);
+        Assert.True(failure.IsTransient);
+        Assert.Null(failure.InnerException);
+        Assert.DoesNotContain("secret", failure.Message);
+    }
+
+    private sealed class ResolverClock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = new(2026, 12, 6, 8, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static AudioUrlResolveRequest Request(HttpAudioUrlEndpointOptions endpoint) => new("netease", "track/1", "320", "resolver-one", endpoint, 5);

@@ -414,6 +414,54 @@ public sealed class NeteaseLazyResolutionTests
         Assert.Single(resolver.Requests);
     }
 
+    [Theory]
+    [InlineData(320000, 192000)]
+    [InlineData(999000, 320000)]
+    public async Task Downloadability_precheck_does_not_hide_an_allowed_official_tier(int configuredBitrate, int availableBitrate)
+    {
+        using var factory = new FakeHttpClientFactory((request, _) =>
+            request.RequestUri!.Query.Contains($"br={availableBitrate}", StringComparison.Ordinal)
+                ? Official("https://cdn.example/available.mp3", availableBitrate)
+                : "{\"data\":[{\"url\":null}]}");
+        var resolver = new RecordingResolver((_, _) => throw new InvalidOperationException("Fallback is disabled."));
+        var options = Settings();
+        options.Netease.Bitrate = configuredBitrate;
+        options.Netease.VipFallback.Enabled = false;
+        options.ProviderFramework.QualityPolicy.MinimumQuality = "192K";
+        var gate = new QualityGate(Options.Create(options));
+        var provider = Create(factory, resolver, options);
+
+        await using var candidates = provider.ResolveDownloadCandidatesLazilyAsync(
+            "42", gate.GetAllowedQualityChain(), default).GetAsyncEnumerator();
+        Assert.True(await candidates.MoveNextAsync(), "The production download chain has an official candidate.");
+        Assert.True(gate.IsCandidateAllowed(candidates.Current.IsLossless, candidates.Current.BitrateKbps));
+        Assert.True(await provider.CanDownloadAsync("42", default),
+            "Search and recovery must retain a track that the configured download chain can resolve.");
+        Assert.Empty(resolver.Requests);
+    }
+
+    [Fact]
+    public async Task Downloadability_precheck_rejects_empty_official_tiers_when_fallback_is_disabled()
+    {
+        using var factory = new FakeHttpClientFactory((_, _) => "{\"data\":[{\"url\":null}]}");
+        var resolver = new RecordingResolver((_, _) => throw new InvalidOperationException("Fallback is disabled."));
+        var options = Settings();
+        options.Netease.VipFallback.Enabled = false;
+
+        Assert.False(await Create(factory, resolver, options).CanDownloadAsync("42", default));
+        Assert.Empty(resolver.Requests);
+    }
+
+    [Fact]
+    public async Task Downloadability_precheck_keeps_fallback_candidates_without_resolving_them()
+    {
+        using var factory = new FakeHttpClientFactory((_, _) => "{\"data\":[{\"url\":null}]}");
+        var resolver = new RecordingResolver((_, _) => throw new InvalidOperationException("Precheck must remain lightweight."));
+
+        Assert.True(await Create(factory, resolver).CanDownloadAsync("42", default));
+        Assert.Empty(resolver.Requests);
+    }
+
     private static NeteaseSourceProvider Create(FakeHttpClientFactory factory, IAudioUrlResolver resolver,
         SourceDownloadOptions? options = null)
         => new(factory, Options.Create(options ?? Settings()), NullLogger<NeteaseSourceProvider>.Instance, resolver);

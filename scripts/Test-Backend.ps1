@@ -11,6 +11,9 @@ param(
     [ValidateRange(30, 3600)]
     [int] $TestHangTimeoutSeconds = 120,
     [string] $TestFilter,
+    [ValidatePattern('^[a-fA-F0-9]{32}$')]
+    [string] $RunId = [Guid]::NewGuid().ToString('N'),
+    [string] $BuildArtifactsPath,
     [switch] $SkipBuild
 )
 
@@ -83,7 +86,7 @@ foreach ($taskTool in @('ffmpeg', 'ffprobe')) {
     }
 }
 
-$taskRunId = [Guid]::NewGuid().ToString('N')
+$taskRunId = $RunId.ToLowerInvariant()
 if ([string]::IsNullOrWhiteSpace($ResultsDirectory)) {
     $ResultsDirectory = Join-Path $taskRoot 'ShineMusicApi/.artifacts/test-results'
 }
@@ -165,16 +168,24 @@ try {
     if (-not $SkipBuild) {
         # Build only the isolated test graph. A solution build also includes the
         # normal API outputs, which may be locked by a running VS/CLI API host.
-        & $taskDotnet build $taskTestProject --configuration Release --nologo
+        $taskBuildArguments = @('build', $taskTestProject, '--configuration', 'Release', '--nologo')
+        if (-not [string]::IsNullOrWhiteSpace($BuildArtifactsPath)) {
+            $taskBuildArguments += @('--artifacts-path', $BuildArtifactsPath)
+        }
+        & $taskDotnet @taskBuildArguments
         if ($LASTEXITCODE -ne 0) { throw 'Backend Release build failed.' }
     }
     $taskTestArguments = @(
         '--configuration', 'Release', '--no-build', '--nologo',
         '--blame-hang-timeout', "${TestHangTimeoutSeconds}s", '--blame-hang-dump-type', 'none',
+        '--logger', 'console;verbosity=normal',
         '--logger', "trx;LogFileName=$taskResultName", '--results-directory', $ResultsDirectory
     )
     if (-not [string]::IsNullOrWhiteSpace($TestFilter)) {
         $taskTestArguments += @('--filter', $TestFilter)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($BuildArtifactsPath)) {
+        $taskTestArguments += @('--artifacts-path', $BuildArtifactsPath)
     }
     & $taskDotnet test $taskTestProject @taskTestArguments
     if ($LASTEXITCODE -ne 0) { throw 'Backend tests failed. See the test output above.' }

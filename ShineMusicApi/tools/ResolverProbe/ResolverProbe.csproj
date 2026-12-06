@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ShineMusic.Tests" />
     <ProjectReference Include="../../ShineMusic.Api/ShineMusic.Api.csproj" />
   </ItemGroup>
 </Project>

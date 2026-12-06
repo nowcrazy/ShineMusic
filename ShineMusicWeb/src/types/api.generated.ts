@@ -288,6 +288,35 @@ export interface ApiChangePassword {
   newPassword: string
 }
 
+/** 站内榜单，统计开始播放事件，不声称具备有效收听时长口径。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ChartDtos.cs` */
+export interface ApiChart {
+  id: string
+  title: string
+  description: string
+  source: string
+  computedAtUtc: string
+  periodStartUtc?: string | null
+  metric: string
+  entries: readonly ApiChartEntry[]
+  tracks: readonly ApiTrack[]
+}
+
+/** 与兼容的 Tracks 列表按顺序对应的排名和统计依据。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ChartDtos.cs` */
+export interface ApiChartEntry {
+  rank: number
+  trackId: string
+  listenerCount?: number | null
+  playCount?: number | null
+  favoriteCount?: number | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ChartDtos.cs` */
+export interface ApiChartsResponse {
+  items: readonly ApiChart[]
+}
+
 /** /// 合集详情，包含完整曲目列表。 /// */
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogDtos.cs` */
 export interface ApiCollectionDetail {
@@ -440,6 +469,39 @@ export interface ApiEnrichImportItemResult {
   item: ApiLibraryImportItem
   /** 本次补齐的字段标识列表（lyrics/translatedLyrics/album/genres/releaseYear/cover/trackNumber/discNumber/explicit）；空数组表示外部源均无命中。 */
   filled: readonly string[]
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ExternalChartDtos.cs` */
+export interface ApiExternalChart {
+  id: string
+  title: string
+  source: string
+  sourceUrl: string
+  updatedAt?: string | null
+  fetchedAt?: string | null
+  stale: boolean
+  status: string
+  tracks: readonly ApiExternalChartEntry[]
+}
+
+/** External ranking metadata; a missing local track must never change its official rank. */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ExternalChartDtos.cs` */
+export interface ApiExternalChartEntry {
+  rank: number
+  sourceTrackId: string
+  title: string
+  artists: readonly string[]
+  albumTitle?: string | null
+  durationMs?: number | null
+  artworkUrl?: string | null
+  sourceUrl: string
+  track?: ApiTrack | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ExternalChartDtos.cs` */
+export interface ApiExternalCharts {
+  source: string
+  items: readonly ApiExternalChart[]
 }
 
 /** 外部下载任务视图（含评分与直通标记，供任务列表/详情展示）。 */
@@ -1221,6 +1283,17 @@ export interface ApiPlaylistRematch {
   unchanged: number
 }
 
+/** 本人歌单的稳定分享入口；客户端以当前系统公开地址拼接 SharePath。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/PlaylistShareDtos.cs` */
+export interface ApiPlaylistShare {
+  /** 原歌单标识。 */
+  playlistId: string
+  /** 由服务端生成的随机分享标识。 */
+  shareToken: string
+  /** Web 分享路径，固定为 /share/playlist/&lt;token&gt;。 */
+  sharePath: string
+}
+
 /** /// 用户歌单的摘要信息，用于歌单列表等场景。 /// */
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/UserLibraryDtos.cs` */
 export interface ApiPlaylistSummary {
@@ -1421,6 +1494,20 @@ export interface ApiSongRequestTimelineItem {
   note?: string | null
   /** 事件发生时间（UTC）。 */
   createdAt: string
+}
+
+/** 经实测选择的来源身份；元数据和下载地址必须由服务器重新获取。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/SourceDownloadDtos.cs` */
+export interface ApiSourceDownloadRetryCandidate {
+  provider: string
+  providerTrackId: string
+}
+
+/** 可选的同任务候选恢复请求；空请求体保留原手动重试行为。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/SourceDownloadDtos.cs` */
+export interface ApiSourceDownloadRetry {
+  expectedUpdatedAtUtc: string
+  candidate?: ApiSourceDownloadRetryCandidate | null
 }
 
 /** 用户/原歌单要求的歌曲身份，与可变下载候选分开保存。 */
@@ -1696,6 +1783,7 @@ export interface ApiTaskResolutionDiagnostic {
   code: string
   httpStatus?: number | null
   candidateCount?: number | null
+  resolverId?: string | null
 }
 
 /** /// 曲目评论（或回复）的展示信息。顶层评论的 <paramref name="Replies"/> 内嵌其回复列表； /// 回复本身的 Replies 恒为空。 /// */

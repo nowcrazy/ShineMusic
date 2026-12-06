@@ -75,18 +75,18 @@ dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj --filter 'Cat
 本机已有 Docker 和 `postgres:16-alpine` 镜像时，可从仓库根目录运行下面的脚本，支持 Windows PowerShell 5.1 和 PowerShell 7。脚本创建独立的临时 PostgreSQL 容器和随机测试库，仅绑定本机地址；测试结束后还原进程环境并清理该容器，不读取 `.env`。镜像未准备时，先显式执行 `docker pull postgres:16-alpine`。
 
 ```powershell
-./scripts/Test-Backend.ps1
+./scripts/Test-Backend.ps1 -Full
 # 端口占用或使用其他 FFmpeg 安装时：
-./scripts/Test-Backend.ps1 -PostgresPort 45440 -FfmpegBin 'C:\path\to\ffmpeg\bin'
+./scripts/Test-Backend.ps1 -Full -PostgresPort 45440 -FfmpegBin 'C:\path\to\ffmpeg\bin'
 ```
 
-Windows 提交前预检建议用独立进程执行脚本的默认重建流程。退出码涵盖准备环境、隔离 Release 测试图构建、测试和清理失败；默认由 Docker 分配空闲 localhost 端口。
+日常验证应按改动使用 `-TestFilter`，将下面的示例测试类替换为相关场景；完整回归需显式指定 `-Full`，不作为默认提交前检查。Windows 下用独立进程执行，退出码涵盖准备环境、隔离 Release 测试图构建、测试和清理失败；默认由 Docker 分配空闲 localhost 端口。
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1
-if ($LASTEXITCODE -ne 0) { throw '后端隔离数据库全量测试未通过。' }
+powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -TestFilter 'FullyQualifiedName~ProviderOrchestratorTests'
+if ($LASTEXITCODE -ne 0) { throw '选定的后端隔离数据库测试未通过。' }
 ```
 
-只有当前源码已经用同一构建配置和同一 `ArtifactsPath` 成功构建隔离 Release 测试图时，才可加 `-SkipBuild`。普通 API/Worker 的 Release 构建或上次遗留的测试 DLL 不能作为复用依据；最稳妥的提交前入口仍是上面的默认重建流程。
+只有当前源码已经用同一构建配置和同一 `ArtifactsPath` 成功构建隔离 Release 测试图时，才可加 `-SkipBuild`。普通 API/Worker 的 Release 构建或上次遗留的测试 DLL 不能作为复用依据；不确定时为选定的测试范围保留默认重建流程。
 
 该脚本只为本次运行注入测试库连接，不会永久配置父终端；之后单独执行 `dotnet test` 或从 VS 启动测试时，会继续遵循“显式测试连接优先，否则自动临时容器”的规则。

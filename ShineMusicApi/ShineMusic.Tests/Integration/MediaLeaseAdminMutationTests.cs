@@ -250,6 +250,41 @@ public sealed class MediaLeaseAdminMutationTests
         Assert.Empty(f.Bus.Messages);
     }
 
+    [Fact]
+    public async Task Manual_retry_keeps_saved_candidate_identity_and_recovers_once_under_the_same_id()
+    {
+        using var f = new SourceDownloadAcceptanceFixture();
+        f.Db.CodeFirst.InitTables<AdminAuditEntry>();
+        var task = f.Seed(ExternalDownloadTaskStatuses.Failed);
+        task.AttemptIndex = 1;
+        task.CandidateProvidersJson = "[{\"Provider\":\"migu\",\"ProviderTrackId\":\"earlier\"},{\"Provider\":\"qq\",\"ProviderTrackId\":\"track-1\"}]";
+        task.AttemptErrorsJson = "[{\"Provider\":\"migu\",\"AttemptIndex\":0,\"ErrorCode\":\"source_unavailable\",\"Message\":\"historical\",\"FallbackDiscoveryAttempted\":true,\"FallbackDiscoveryOutcome\":\"matched\"}]";
+        task.ExpectedTitle = "晴天";
+        task.ExpectedArtistsJson = "[\"周杰伦\"]";
+        task.ExpectedDurationMs = 269000;
+        task.ExpectedAlbumTitle = "叶惠美";
+        f.Db.Updateable(task).ExecuteCommand();
+        var controller = new SourceDownloadController { ControllerContext = Context() };
+
+        Assert.Equal(200, Status(await controller.RetryTask(task.Id, f.Db, f.Bus, default)));
+
+        var queued = f.Reload(task.Id);
+        Assert.Equal(1, queued.AttemptIndex);
+        Assert.Equal("qq", queued.SourceProvider);
+        Assert.Equal(task.CandidateProvidersJson, queued.CandidateProvidersJson);
+        Assert.Equal(task.AttemptErrorsJson, queued.AttemptErrorsJson);
+        Assert.Equal(task.ExpectedTitle, queued.ExpectedTitle);
+        Assert.Equal(task.ExpectedArtistsJson, queued.ExpectedArtistsJson);
+        Assert.Equal(task.ExpectedDurationMs, queued.ExpectedDurationMs);
+        Assert.Equal(task.ExpectedAlbumTitle, queued.ExpectedAlbumTitle);
+        await f.Job().ProcessAsync(task.Id, default);
+        await f.Job().ProcessAsync(task.Id, default);
+        Assert.Equal(ExternalDownloadTaskStatuses.ImportQueued, f.Reload(task.Id).Status);
+        Assert.Equal(1, f.Db.Queryable<ExternalDownloadTask>().Count());
+        Assert.Equal(1, f.Db.Queryable<LibraryImportItem>().Count());
+        Assert.Equal(1, f.Db.Queryable<AdminAuditEntry>().Count());
+    }
+
     private static Guid ClaimOnNextUpdate(SourceDownloadAcceptanceFixture f, Guid taskId)
     {
         var attempt = Guid.NewGuid();

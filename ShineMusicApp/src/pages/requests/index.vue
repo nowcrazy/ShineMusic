@@ -8,7 +8,7 @@ import PageState from '@/components/PageState.vue'
  * voteSongRequest / createSongRequest（分页 pageSize=20）。
  */
 import { computed, ref } from 'vue'
-import { onShow } from '@dcloudio/uni-app'
+import { onShow, onUnload } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
 import { ChevronDown, ChevronUp, Clock3, Inbox, Plus, X } from 'lucide-vue-next'
 import {
@@ -49,6 +49,9 @@ const page = ref(1)
 const total = ref(0)
 const pageSize = 20
 const pendingVotes = ref(new Set<string>()) // 正在提交投票的需求 ID（防重复点击）
+let loadSeq = 0
+
+onUnload(() => { loadSeq++ })
 
 // —— 底部提交 sheet 与表单状态 ——
 const showForm = ref(false)
@@ -66,31 +69,40 @@ const hasMore = computed(() => items.value.length < total.value)
  * 关键副作用：“我的”tab 未登录时清空列表直接返回
  */
 async function load(reset = true) {
-  if (tab.value === 'mine' && !isAuthenticated.value) {
+  const seq = ++loadSeq
+  const requestedTab = tab.value
+  const requestedPage = reset ? 1 : page.value + 1
+  if (requestedTab === 'mine' && !isAuthenticated.value) {
     items.value = []
     total.value = 0
     loading.value = false
+    loadingMore.value = false
     loadError.value = false
     return
   }
   if (reset) {
     // 重置加载：回到第一页
     loading.value = true
+    loadingMore.value = false
     page.value = 1
   }
   loadError.value = false
   try {
     const result =
-      tab.value === 'mine'
-        ? await getMySongRequests({ page: page.value, pageSize })
-        : await getSongRequests({ sort: tab.value, page: page.value, pageSize })
+      requestedTab === 'mine'
+        ? await getMySongRequests({ page: requestedPage, pageSize })
+        : await getSongRequests({ sort: requestedTab, page: requestedPage, pageSize })
+    if (seq !== loadSeq) return
     items.value = reset ? result.items : [...items.value, ...result.items] // 首页覆盖 / 翻页追加
     total.value = result.total
+    page.value = requestedPage
   } catch {
-    loadError.value = true
+    if (seq === loadSeq) loadError.value = true
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -103,11 +115,10 @@ function switchTab(next: Tab) {
   void load()
 }
 
-/** 手动“加载更多”：页码 +1 后追加下一页（loadingMore/hasMore 双重防护） */
+/** 手动加载下一页：仅成功后提交页码，失败时可重试同一页。 */
 async function loadMore() {
-  if (loadingMore.value || !hasMore.value) return
+  if (loading.value || loadingMore.value || !hasMore.value) return
   loadingMore.value = true
-  page.value += 1
   await load(false)
 }
 

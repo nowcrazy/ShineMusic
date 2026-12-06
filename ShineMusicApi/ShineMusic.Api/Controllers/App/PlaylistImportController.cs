@@ -7,13 +7,14 @@ using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using ShineMusic.Service;
+using ShineMusic.Service.Application;
 using ShineMusic.Service.PlaylistImport;
 using ShineMusic.Service.SourceDownload;
 using SqlSugar;
 
 namespace ShineMusic.Api.Controllers;
 
-/// <summary>外部歌单解析导入（网易云/QQ 音乐/酷我/YouTube Music）。</summary>
+/// <summary>外部平台及当前系统分享歌单的解析导入。</summary>
 [ApiController]
 [Route("api/v1/me/playlist-imports")]
 [Authorize]
@@ -22,6 +23,7 @@ namespace ShineMusic.Api.Controllers;
 [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
 [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
 [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+[ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
 public sealed class PlaylistImportController : ControllerBase
 {
     /// <summary>解析歌单并预览（逐曲标记是否已匹配曲库）。</summary>
@@ -29,13 +31,17 @@ public sealed class PlaylistImportController : ControllerBase
     public async Task<IResult> Parse(
         PlaylistImportParseRequest request,
         PlaylistImportService importService,
+        PlaylistShareService shareService,
         CancellationToken cancellationToken)
     {
         if (!HttpContext.User.TryGetUserId(out var userId))
             return Results.Unauthorized();
         try
         {
-            var preview = await importService.ParsePreviewAsync(request.Url ?? string.Empty, userId, cancellationToken);
+            var url = request.Url ?? string.Empty;
+            var preview = shareService.TryResolveShareToken(url, $"{Request.Scheme}://{Request.Host}", out var token)
+                ? await shareService.ParsePreviewAsync(token, url, userId, cancellationToken)
+                : await importService.ParsePreviewAsync(url, userId, cancellationToken);
             return Results.Ok(new PlaylistImportParseResponse(
                 preview.Platform,
                 preview.Name,
@@ -44,6 +50,10 @@ public sealed class PlaylistImportController : ControllerBase
                 preview.Tracks.Select(track => new PlaylistImportPreviewTrackDto(
                     track.Title, track.Artists, track.AlbumTitle, track.DurationMs,
                     track.Matched, track.MatchedTrackId)).ToArray(), preview.SnapshotId));
+        }
+        catch (PlaylistShareNotFoundException)
+        {
+            return ApiResults.NotFound(HttpContext);
         }
         catch (PlaylistParseException exception)
         {
@@ -60,16 +70,23 @@ public sealed class PlaylistImportController : ControllerBase
     public async Task<IResult> QueueDownloads(
         PlaylistImportParseRequest request,
         PlaylistImportService importService,
+        PlaylistShareService shareService,
         CancellationToken cancellationToken)
     {
         if (!HttpContext.User.TryGetUserId(out var userId))
             return Results.Unauthorized();
         try
         {
-            var result = await importService.EnqueueDownloadsAsync(request.Url ?? string.Empty, userId, cancellationToken,
-                request.SelectedIndices, request.SnapshotId);
+            var url = request.Url ?? string.Empty;
+            var result = shareService.TryResolveShareToken(url, $"{Request.Scheme}://{Request.Host}", out var token)
+                ? await shareService.EnqueueDownloadsAsync(token, url, userId, request.SelectedIndices, request.SnapshotId, cancellationToken)
+                : await importService.EnqueueDownloadsAsync(url, userId, cancellationToken, request.SelectedIndices, request.SnapshotId);
             return Results.Accepted(value: new PlaylistDownloadQueueResponse(
                 result.Total, result.Matched, result.Queued));
+        }
+        catch (PlaylistShareNotFoundException)
+        {
+            return ApiResults.NotFound(HttpContext);
         }
         catch (PlaylistParseException exception)
         {
@@ -86,19 +103,22 @@ public sealed class PlaylistImportController : ControllerBase
     public async Task<IResult> Import(
         PlaylistImportRequest request,
         PlaylistImportService importService,
+        PlaylistShareService shareService,
         CancellationToken cancellationToken)
     {
         if (!HttpContext.User.TryGetUserId(out var userId))
             return Results.Unauthorized();
         try
         {
-            var result = await importService.ImportAsync(
-                request.Url ?? string.Empty,
-                request.Name,
-                userId,
-                request.DownloadMissing ?? true,
-                cancellationToken);
+            var url = request.Url ?? string.Empty;
+            var result = shareService.TryResolveShareToken(url, $"{Request.Scheme}://{Request.Host}", out var token)
+                ? await shareService.ImportAsync(token, url, request.Name, userId, request.DownloadMissing ?? true, cancellationToken)
+                : await importService.ImportAsync(url, request.Name, userId, request.DownloadMissing ?? true, cancellationToken);
             return Results.Ok(new PlaylistImportResponse(result.PlaylistId, result.Total, result.Matched, result.Pending));
+        }
+        catch (PlaylistShareNotFoundException)
+        {
+            return ApiResults.NotFound(HttpContext);
         }
         catch (PlaylistParseException exception)
         {

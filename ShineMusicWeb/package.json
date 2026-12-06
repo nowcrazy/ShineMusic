@@ -10,6 +10,8 @@
     "typecheck": "vue-tsc --noEmit",
     "test:files": "node --test scripts/test-files.mjs",
     "test:session": "node scripts/test-session.mjs",
+    "test:chunk-recovery": "node --test scripts/test-chunk-load-recovery.mjs",
+    "test:playlist-share": "node --test scripts/test-playlist-share.mjs",
     "test:avatar": "node --test scripts/test-avatar.mjs",
     "test:public-ip": "node --test scripts/test-public-ip.mjs scripts/test-client-ip.mjs scripts/test-client-info.mjs",
     "test:local-ip": "node --test scripts/test-client-local-ip.mjs scripts/test-client-direct-ip.mjs",

@@ -2,8 +2,7 @@
 // 端点：c.y.qq.com/v8/fcg-bin/fcg_v8_playlist_cp.fcg?id={disstid}&format=json&newsong=1&platform=h5
 // （Referer 必须为 y.qq.com，公开歌单免登录）；响应 cdlist[0].songlist 含
 // songname / singer[].name / albumname / interval(秒) / songmid。
-// 支持 URL 形态：y.qq.com/n/ryqq/playlist/{id}、y.qq.com/n/yqq/playlist/{id}.html、
-// playsquare 页 ?playlistid={id}。
+// 支持桌面/移动端歌单长链、c6.y.qq.com 分享短链及包含链接的分享文案。
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -22,15 +21,17 @@ public sealed class QQMusicPlaylistParser(IHttpClientFactory httpClientFactory) 
     public string Platform => "qqmusic";
 
     /// <inheritdoc />
-    public bool CanHandle(string url) =>
-        url.Contains("y.qq.com", StringComparison.OrdinalIgnoreCase)
-        || url.Contains("i.y.qq.com", StringComparison.OrdinalIgnoreCase)
-        || url.Contains("c.y.qq.com", StringComparison.OrdinalIgnoreCase);
+    public bool CanHandle(string url) => ExtractShareUri(url) is not null;
 
     /// <inheritdoc />
     public async Task<ParsedPlaylist> ParseAsync(string url, CancellationToken cancellationToken)
     {
-        var id = ExtractPlaylistId(url)
+        var uri = ExtractShareUri(url)
+            ?? throw new PlaylistParseException("无法从分享内容中识别 QQ 音乐歌单链接。");
+        if (IsShortUri(uri))
+            uri = await PlaylistShareLink.ResolveAsync(httpClientFactory, uri, IsAllowedUri,
+                candidate => ExtractPlaylistId(candidate) is not null, "QQ 音乐", cancellationToken);
+        var id = ExtractPlaylistId(uri)
             ?? throw new PlaylistParseException("无法从链接中识别 QQ 音乐歌单 ID。");
         var client = httpClientFactory.CreateClient(HttpClientName);
         var raw = await PlaylistHttpText.GetStringAsync(
@@ -99,14 +100,32 @@ public sealed class QQMusicPlaylistParser(IHttpClientFactory httpClientFactory) 
         return new ParsedPlaylist(name.Trim(), cover, description, items) { ExpectedTrackCount = expectedTrackCount };
     }
 
-    /// <summary>从 URL 中提取歌单数字 Id（支持路径段与 query 两种形态）。</summary>
-    private static string? ExtractPlaylistId(string url)
+    private static bool IsAllowedUri(Uri uri) => PlaylistShareLink.IsWebUri(uri)
+        && PlaylistShareLink.IsHost(uri, "y.qq.com", "i.y.qq.com", "i2.y.qq.com", "c.y.qq.com", "c6.y.qq.com");
+
+    private static bool IsShortUri(Uri uri) => IsAllowedUri(uri)
+        && uri.AbsolutePath.Equals("/base/fcgi-bin/u", StringComparison.OrdinalIgnoreCase)
+        && !string.IsNullOrWhiteSpace(PlaylistShareLink.Query(uri, "__"));
+
+    private static Uri? ExtractShareUri(string text) => PlaylistShareLink.Extract(text,
+        uri => IsAllowedUri(uri) && (IsShortUri(uri) || ExtractPlaylistId(uri) is not null));
+
+    /// <summary>仅在歌单页面读取 ID，避免误把单曲、专辑或用户编号当作歌单。</summary>
+    private static string? ExtractPlaylistId(Uri uri)
     {
-        var pathMatch = Regex.Match(url, @"/playlist(?:/|\.html\?id=|/detail/)(\d+)|/playlist/(\d+)\.html");
-        if (pathMatch.Success)
-            return pathMatch.Groups[1].Success ? pathMatch.Groups[1].Value : pathMatch.Groups[2].Value;
-        var queryMatch = Regex.Match(url, @"[?&#](?:playlistid|id|disstid)=(\d+)");
-        return queryMatch.Success ? queryMatch.Groups[1].Value : null;
+        if (!IsAllowedUri(uri)) return null;
+        var path = uri.AbsolutePath;
+        var pathMatch = Regex.Match(path, @"(?:^|/)playlist(?:/detail)?/(\d+)(?:\.html)?/?$",
+            RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        string? id = pathMatch.Success ? pathMatch.Groups[1].Value : null;
+        if (id is null && (path.EndsWith("/playsquare.html", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/taoge.html", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/playlist.html", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/taoge/index.html", StringComparison.OrdinalIgnoreCase)
+            || path.Equals("/playlist", StringComparison.OrdinalIgnoreCase)))
+            id = PlaylistShareLink.Query(uri, "playlistid", "disstid", "id");
+        return id is not null && id.All(char.IsAsciiDigit) && long.TryParse(id, out var number) && number > 0
+            ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
     }
 
     private static string? GetString(JsonElement element, string property) =>

@@ -71,6 +71,16 @@ public sealed class UserCollectionController(UserCollectionService service) : Co
         return result is null ? ApiResults.NotFound(HttpContext) : Results.Ok(result);
     }
 
+    /// <summary>为本人歌单生成稳定的系统内分享链接；重复请求返回同一个标识。</summary>
+    [HttpPost("playlists/{playlistId:guid}/share", Name = "SharePlaylist")]
+    [ProducesResponseType(typeof(PlaylistShareDto), StatusCodes.Status200OK)]
+    public async Task<IResult> SharePlaylist(Guid playlistId, PlaylistShareService shareService, CancellationToken cancellationToken)
+    {
+        if (!HttpContext.User.TryGetUserId(out var userId)) return Results.Unauthorized();
+        var result = await shareService.EnsureShareAsync(userId, playlistId, cancellationToken);
+        return result is null ? ApiResults.NotFound(HttpContext) : Results.Ok(result);
+    }
+
     /// <summary>删除歌单中的一条待补齐（pending）曲目。</summary>
     [HttpDelete("playlists/{playlistId:guid}/pending/{pendingId:guid}", Name = "RemovePlaylistPendingTrack")]
     public async Task<IResult> RemovePendingTrack(Guid playlistId, Guid pendingId, CancellationToken cancellationToken)

@@ -6,8 +6,10 @@
 //       ArtworkReadUseCase（端口 IArtworkVisibilityStore）。本控制器只做 HTTP 映射。
 // =============================================================================
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
 using ShineMusic.Model.Contracts;
 using ShineMusic.Service.Application;
+using ShineMusic.Service.Media;
 
 namespace ShineMusic.Api.Controllers;
 
@@ -19,18 +21,29 @@ namespace ShineMusic.Api.Controllers;
 public sealed class ArtworkController : ControllerBase
 {
     // 【GET /api/v1/artwork/{artworkId:guid}】读取封面图片（匿名）。
-    // 返回：200 图片文件流（Results.File 自动支持协商缓存/范围等静态文件语义）；
+    // 返回：200 图片文件流或重新验证后的 304；每次请求仍先检查公开可见性。
     //       404 resource_not_found：封面不存在、未被公开内容引用、类型非法、路径越界或磁盘文件缺失。
     [HttpGet("/api/v1/artwork/{artworkId:guid}", Name = "GetArtwork")]
     [Tags("Artwork")]
     public async Task<IResult> GetArtwork(
         ArtworkReadUseCase useCase,
+        ArtworkRenditionService renditions,
         Guid artworkId,
+        [FromQuery] int? size,
         CancellationToken cancellationToken)
     {
         var artwork = await useCase.ResolveAsync(artworkId, cancellationToken);
-        return artwork is null
-            ? ApiResults.NotFound(HttpContext)
-            : Results.File(artwork.FilePath, artwork.ContentType);
+        if (artwork is null)
+            return ApiResults.NotFound(HttpContext);
+
+        // Fixed list, grid and high-density card sizes; other values preserve the original.
+        artwork = await renditions.ResolveAsync(artwork, size, cancellationToken);
+
+        var file = new FileInfo(artwork.FilePath);
+        // Allow a local copy, but require validation before reuse so unpublished covers are revoked.
+        Response.Headers.CacheControl = "private, no-cache";
+        var entityTag = new EntityTagHeaderValue($"\"{file.Length:x}-{file.LastWriteTimeUtc.Ticks:x}\"", isWeak: true);
+        return Results.File(artwork.FilePath, artwork.ContentType,
+            lastModified: new DateTimeOffset(file.LastWriteTimeUtc), entityTag: entityTag);
     }
 }

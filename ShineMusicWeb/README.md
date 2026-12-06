@@ -26,9 +26,9 @@ yarn dev
 
 开发模式内置 API 基址为空，`/api` 和 `/health` 通过 Vite 代理；配置了远端 origin 后，默认请求会落到远端实例。修改 `hosts.json` 后重启 Web 开发服务器，`SM_DEV_API_TARGET` 只改变开发代理，不改变生产内置地址。
 
-生产构建把 `server.origin`（含上述旧字段兼容回退）注入 `__SM_API_BASE__`；没有服务器配置时为空，API 请求使用当前站点的相对路径。[HTTP 模块](src/services/http.ts) 还保留 `sm-server-base` 本地存储覆盖机制，已有覆盖值优先于内置地址。当前管理员登录页没有服务器设置表单，排查请求打错实例时也需检查浏览器中是否遗留这个覆盖值。
+生产构建默认把空 API 基址注入 `__SM_API_BASE__`，由 API 同域托管时请求当前访问来源的 `/api`：本机回环、局域网和 HTTPS 反代可使用同一份产物。独立部署 Web 到另一个站点时，构建前显式设置 `SM_WEB_API_BASE` 并配置 API 的 CORS 白名单。[HTTP 模块](src/services/http.ts) 仍保留 `sm-server-base` 本地存储覆盖机制，已有覆盖值优先于内置地址。当前管理员登录页没有服务器设置表单，排查请求打错实例时也需检查浏览器中是否遗留这个覆盖值。
 
-`VITE_API_BASE_URL` 仅在没有注入 `__SM_API_BASE__` 的特殊执行环境作为兜底，常规 Vite 构建不靠它覆盖 `hosts.json`。公网出口 IP 当前通过第三方 IPv4 服务查询，最多等待 10 秒，遵循浏览器当前网络路由；内网候选可能包含虚拟网卡，能力限制见根 README 的日志说明。前端 `VITE_*` 配置会进入构建，不放数据库口令、签名密钥或平台 Cookie。
+`VITE_API_BASE_URL` 仅在没有注入 `__SM_API_BASE__` 的特殊执行环境作为兜底；常规 Vite 构建的外部 API 地址由 `SM_WEB_API_BASE` 显式指定。公网出口 IP 当前通过第三方 IPv4 服务查询，最多等待 10 秒，遵循浏览器当前网络路由；内网候选可能包含虚拟网卡，能力限制见根 README 的日志说明。前端构建配置会进入产物，不放数据库口令、签名密钥或平台 Cookie。
 
 ## 构建与同域托管
 
@@ -40,7 +40,11 @@ yarn build
 
 正式部署由 API 同域托管 `ShineMusicWeb/dist/`。后端按其内容根目录定位该目录，目录存在时启用静态文件和 SPA fallback，`/api`、`/swagger`、`/health` 保留后端处理。发布时保留仓库约定的目录关系，或确认部署路径与后端代码一致；构建后启动/重启 API，再从 API 入口访问后台。
 
-同域部署时 `server.origin` 应与用户实际访问的 API/Web 公共入口一致，或留空使用相对 API 路径。若把生产构建内置地址设成另一个来源，浏览器会跨域直连，需要匹配的 API CORS 配置。`dist/` 不进入 Git，跟随发布产物部署。
+构建会保留 `dist/assets/` 中已有的带哈希文件，避免仍打开旧版本页面的用户点击菜单时遇到页面 JS 404。发布复制也应保留这些历史资源，不要在运行中的站点先清空 `dist` 或使用删除旧文件的镜像同步；先上传完整新资源，再替换入口 HTML。历史资源清理应安排在旧标签页退出或维护窗口内。API 对直接入口、默认入口和 SPA 回退返回的 `index.html` 统一设置禁止缓存。
+
+页面懒加载失败会明确提示，并由用户选择是否刷新后前往目标页面；取消时保留当前页面。刷新会丢失未保存内容和歌单解析/勾选状态，因此不会静默刷新；同一目标短时间刷新后仍失败会停止重复恢复并显示错误。已运行的旧版页面需要先手动刷新一次，才能加载这套新处理逻辑。
+
+同域部署使用相对 API 路径，`server.origin` 继续用于开发代理、App 内置地址及公开分享链接。若使用 `SM_WEB_API_BASE` 将生产 API 地址设成另一个来源，浏览器会跨域直连，需要匹配的 API CORS 配置。`dist/` 不进入 Git，跟随发布产物部署。
 
 ## 曲库播放、歌词与歌单管理
 
@@ -60,6 +64,7 @@ yarn build
 yarn check:contracts
 yarn typecheck
 yarn test:session
+yarn test:chunk-recovery
 yarn test:avatar
 yarn test:public-ip
 yarn test:local-ip

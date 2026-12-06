@@ -1,7 +1,6 @@
 // 职责：V2.0 Phase 1 调度骨架的「故障隔离 + 超时预算」测试（提案 §10.1 第一轮验收标准的前两项）。
 // 单源失败不影响其他源、单源超时不拖垮整体搜索——这里用真实 Task / 计时器验证，不用 mock 时间。
 
-using System.Diagnostics;
 using ShineMusic.Service.SourceProviders.Abstractions;
 using ShineMusic.Service.SourceProviders.Engine;
 using Xunit;
@@ -41,28 +40,32 @@ public sealed class ProviderOrchestratorTests
     [Fact]
     public async Task Uncooperative_provider_timeout_does_not_delay_other_providers()
     {
-        // 故意**忽略** CancellationToken：如果调度层依赖 provider 配合，这一条会挂满 3 秒。
-        static async Task<IReadOnlyList<MusicTrack>> Hanging(CancellationToken cancellationToken)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(3), CancellationToken.None);
-            return [FrameworkFixtures.Track("hanging")];
-        }
-
-        var hanging = new FakeV2Provider("hanging") { OnSearch = Hanging };
+        // 不配合取消，也不靠固定延时自行完成：只有测试清理时才释放源任务。
+        var hangingCompletion = new TaskCompletionSource<IReadOnlyList<MusicTrack>>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var hanging = new FakeV2Provider("hanging") { OnSearch = _ => hangingCompletion.Task };
         var (_, health, orchestrator) = FrameworkFixtures.Build(
-            FrameworkFixtures.Options(), new FakeV2Provider("fast"), hanging);
+            FrameworkFixtures.Options(configure =>
+                configure.ProviderFramework.Search.TotalBudgetSeconds = 30),
+            new FakeV2Provider("fast"), hanging);
 
-        var stopwatch = Stopwatch.StartNew();
-        var results = await orchestrator.SearchAsync("晴天");
-        stopwatch.Stop();
+        try
+        {
+            // 独立看门狗只防止回归挂死；断言的是未完成源已被隔离，而非繁忙机器的墙钟速度。
+            var results = await orchestrator.SearchAsync("晴天").WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2.5),
-            $"超时源拖住了整轮搜索：耗时 {stopwatch.ElapsedMilliseconds}ms");
-        Assert.True(results.Single(item => item.ProviderName == "fast").Success);
-        var timeout = results.Single(item => item.ProviderName == "hanging");
-        Assert.False(timeout.Success);
-        Assert.Equal(ProviderOrchestrator.ErrorProviderTimeout, timeout.ErrorCode);
-        Assert.Equal(ProviderOrchestrator.ErrorProviderTimeout, health.Snapshot("hanging", true).LastErrorCode);
+            Assert.False(hangingCompletion.Task.IsCompleted,
+                "搜索必须在不配合取消的源完成之前返回。");
+            Assert.True(results.Single(item => item.ProviderName == "fast").Success);
+            var timeout = results.Single(item => item.ProviderName == "hanging");
+            Assert.False(timeout.Success);
+            Assert.Equal(ProviderOrchestrator.ErrorProviderTimeout, timeout.ErrorCode);
+            Assert.Equal(ProviderOrchestrator.ErrorProviderTimeout, health.Snapshot("hanging", true).LastErrorCode);
+        }
+        finally
+        {
+            hangingCompletion.TrySetResult([]);
+        }
     }
 
     [Fact]
@@ -73,26 +76,29 @@ public sealed class ProviderOrchestratorTests
             configure.ProviderFramework.Search.TotalBudgetSeconds = 1;
             configure.ProviderFramework.Search.ProviderTimeoutSeconds = 5;
         });
-        var slow = new FakeV2Provider("slow")
-        {
-            OnSearch = async token =>
-            {
-                await Task.Delay(TimeSpan.FromSeconds(3), token);
-                return [FrameworkFixtures.Track("slow")];
-            },
-        };
-        var (_, _, orchestrator) = FrameworkFixtures.Build(
+        var slowCompletion = new TaskCompletionSource<IReadOnlyList<MusicTrack>>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = new FakeV2Provider("slow") { OnSearch = _ => slowCompletion.Task };
+        var (_, health, orchestrator) = FrameworkFixtures.Build(
             options, new FakeV2Provider("fast"), slow);
 
-        var stopwatch = Stopwatch.StartNew();
-        var results = await orchestrator.SearchAsync("晴天");
-        stopwatch.Stop();
+        try
+        {
+            // 预算必须隔离尚未完成的源；看门狗只防回归挂死，不断言繁忙机器的墙钟速度。
+            var results = await orchestrator.SearchAsync("晴天").WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(2.5),
-            $"总预算未封顶：耗时 {stopwatch.ElapsedMilliseconds}ms");
-        Assert.True(results.Single(item => item.ProviderName == "fast").Success);
-        Assert.Equal(ProviderOrchestrator.ErrorBudgetExhausted,
-            results.Single(item => item.ProviderName == "slow").ErrorCode);
+            Assert.False(slowCompletion.Task.IsCompleted,
+                "总预算耗尽后必须在慢源完成之前返回。");
+            Assert.True(results.Single(item => item.ProviderName == "fast").Success);
+            var exhausted = results.Single(item => item.ProviderName == "slow");
+            Assert.False(exhausted.Success);
+            Assert.Equal(ProviderOrchestrator.ErrorBudgetExhausted, exhausted.ErrorCode);
+            Assert.Equal(0, health.Snapshot("slow", true).TotalFailures);
+        }
+        finally
+        {
+            slowCompletion.TrySetResult([]);
+        }
     }
 
     [Fact]

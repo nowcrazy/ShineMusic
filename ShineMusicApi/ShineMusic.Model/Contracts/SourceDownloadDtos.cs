@@ -32,6 +32,14 @@ public sealed record SourceSearchResponse(
 public sealed record SourceExpectedTrackDto(
     string Title, IReadOnlyList<string> Artists, string? AlbumTitle, long? DurationMs);
 
+/// <summary>经实测选择的来源身份；元数据和下载地址必须由服务器重新获取。</summary>
+public sealed record SourceDownloadRetryCandidateDto(string Provider, string ProviderTrackId);
+
+/// <summary>可选的同任务候选恢复请求；空请求体保留原手动重试行为。</summary>
+public sealed record SourceDownloadRetryRequest(
+    DateTimeOffset ExpectedUpdatedAtUtc,
+    SourceDownloadRetryCandidateDto? Candidate);
+
 /// <summary>
 /// 创建下载任务请求。
 /// 两种模式互斥：
@@ -106,7 +114,8 @@ public sealed record TaskResolutionDiagnosticDto(
     string Stage,
     string Code,
     int? HttpStatus = null,
-    int? CandidateCount = null);
+    int? CandidateCount = null,
+    string? ResolverId = null);
 
 /// <summary>任务分页响应。</summary>
 public sealed record ExternalDownloadTaskListDto(

@@ -1,18 +1,22 @@
 <script setup lang="ts">
 /**
  * CoverArt：统一封面图组件。
- * 有封面 URL 时正常展示图片；无封面时显示：
+ * 自有封面按尺寸渐进加载，高清失败保留预览；无封面时显示：
  * - 若提供了 seed（如歌曲名）→ 生成确定性的彩色渐变背景 + 音符图标
  * - 否则 → 主题令牌渐变 + 音符图标
  * 用法：<CoverArt :src="track.cover" :seed="track.title" :rounded="14" />
  */
-import { computed } from 'vue'
+import { computed, reactive } from 'vue'
 import { AudioLines } from 'lucide-vue-next'
 
 const props = withDefaults(
   defineProps<{
     /** 封面图片地址；空字符串/null 表示无封面，展示占位图 */
     src?: string | null
+    /** 最终图片像素边长；0 使用原图。列表用 96，大卡默认 640。 */
+    size?: 0 | 96 | 320 | 640
+    /** 首屏主图立即加载。 */
+    eager?: boolean
     /** 圆角大小（rpx）；默认 14 */
     rounded?: number
     /** 图标大小；默认 18 */
@@ -20,11 +24,37 @@ const props = withDefaults(
     /** 占位图色彩种子（如歌曲名），相同种子产生相同渐变 */
     seed?: string
   }>(),
-  { src: '', rounded: 14, iconSize: 18, seed: '' },
+  { src: '', rounded: 14, iconSize: 18, seed: '', size: 640, eager: false },
 )
 
-/** 是否有有效封面 */
-const hasCover = computed(() => Boolean(props.src))
+// Only our artwork endpoint supports renditions; leave external/local/data URLs intact.
+function renditionUrl(src: string, size: number): string {
+  const [withoutHash, hash = ''] = src.split('#', 2)
+  const [path, query = ''] = withoutHash!.split('?', 2)
+  if (!/\/api\/v1\/artwork\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(path!)) return src
+  const params = query.split('&').filter(part => part && !/^size=/i.test(part))
+  if (size) params.push(`size=${size}`)
+  return path + (params.length ? `?${params.join('&')}` : '') + (hash ? `#${hash}` : '')
+}
+
+// Each source owns its event state. Request the sharp cover immediately so a slow
+// preview cannot hold it up; retain the preview while the sharp cover is loading.
+const images = computed(() => {
+  if (!props.src) return []
+  const original = renditionUrl(props.src, 0)
+  const target = renditionUrl(props.src, props.size)
+  const preview = renditionUrl(props.src, 96)
+  return [...new Set([preview, target, original])].map(src => reactive({
+    src, loaded: false, failed: false,
+    isTarget: src === target,
+    fallbackOnly: src === original && src !== target,
+  }))
+})
+const hasLoadedCover = computed(() => images.value.some(image => image.loaded && !image.failed))
+function shouldRequest(index: number): boolean {
+  const image = images.value[index]!
+  return !image.fallbackOnly || images.value.some(candidate => candidate.isTarget && candidate.failed)
+}
 /** 容器圆角样式 */
 const radiusStyle = computed(() => ({
   borderRadius: `${props.rounded}rpx`,
@@ -90,13 +120,26 @@ const placeholderStyle = computed(() => {
 </script>
 
 <template>
-  <image v-if="hasCover" class="cover-art" :src="props.src!" mode="aspectFill" :style="radiusStyle" lazy-load />
-  <view v-else class="cover-art cover-placeholder" :style="placeholderStyle">
-    <AudioLines :size="props.iconSize" :stroke-width="2.5" />
+  <view class="cover-art cover-placeholder" :style="placeholderStyle">
+    <AudioLines v-if="!hasLoadedCover" :size="props.iconSize" :stroke-width="2.5" />
+    <template v-for="(image, index) in images" :key="image.src">
+      <image
+        v-if="!image.failed && shouldRequest(index)"
+        class="cover-image"
+        :class="{ 'is-loaded': image.loaded }"
+        :src="image.src"
+        mode="aspectFill"
+        :lazy-load="!props.eager"
+        @load="image.loaded = true"
+        @error="image.failed = true"
+      />
+    </template>
   </view>
 </template>
 
 <style scoped>
-.cover-art { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.cover-art { position: relative; box-sizing: border-box; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .cover-placeholder { color: var(--sm-cover-ink); background-image: radial-gradient(circle at 30% 20%, var(--sm-accent-soft), transparent 70%); border: 1px solid var(--sm-border); }
+.cover-image { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+.cover-image.is-loaded { opacity: 1; }
 </style>

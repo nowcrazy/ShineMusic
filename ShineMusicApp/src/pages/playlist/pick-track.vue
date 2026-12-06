@@ -7,7 +7,7 @@ import PageState from '@/components/PageState.vue'
  * 对应后端接口：services/catalog.searchTracks（防抖搜索）、services/library.addPlaylistTrack（加入歌单）。
  */
 import { ref, watch } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onLoad, onUnload } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
 import { Check, Plus, Search } from 'lucide-vue-next'
 import PlayerBar from '@/components/PlayerBar.vue'
@@ -27,6 +27,12 @@ const pending = ref(false)
 const searched = ref(false)
 const addedIds = ref(new Set<string>())
 let timer: ReturnType<typeof setTimeout> | undefined
+let searchSeq = 0
+
+onUnload(() => {
+  searchSeq++
+  if (timer) clearTimeout(timer)
+})
 
 /** 解析 onLoad query 获取目标歌单 id */
 onLoad((options) => {
@@ -37,23 +43,30 @@ onLoad((options) => {
  * 监听搜索词：280ms 防抖请求；清空关键词立即重置结果与已搜索标记
  */
 watch(query, (value) => {
+  const seq = ++searchSeq
   if (timer) clearTimeout(timer)
   const keyword = value.trim()
+  results.value = []
+  searched.value = false
   if (!keyword) {
-    results.value = []
-    searched.value = false
+    pending.value = false
     return
   }
   pending.value = true
   // 防抖：停顿 280ms 后发起搜索
   timer = setTimeout(async () => {
     try {
-      results.value = await searchTracks(keyword)
+      const tracks = await searchTracks(keyword)
+      if (seq !== searchSeq) return
+      results.value = tracks
     } catch {
+      if (seq !== searchSeq) return
       results.value = []
     } finally {
-      pending.value = false
-      searched.value = true
+      if (seq === searchSeq) {
+        pending.value = false
+        searched.value = true
+      }
     }
   }, 280)
 })

@@ -73,6 +73,7 @@ public static class SqlSugarSchemaBootstrap
             EnsureActiveRefreshSessionIndex(db);
             EnsureMediaLeaseIndexes(db);
             EnsureMessageOutboxIndexes(db);
+            EnsurePlaylistShareColumn(db, logger);
             return;
         }
 
@@ -132,6 +133,7 @@ public static class SqlSugarSchemaBootstrap
         EnsureMessageOutboxIndexes(db);
         EnsureColumn(db, logger, "external_download_tasks", ToSnakeCase(nameof(ShineMusic.Model.Entities.ExternalDownloadTask.ReleaseYear)), "integer");
         EnsureColumn(db, logger, "external_download_tasks", "download_checkpoint_json", "text");
+        EnsureColumn(db, logger, "external_download_tasks", "retry_round_id", "uuid");
         EnsureColumn(db, logger, "user_playlist_pending_tracks", "search_diagnostics_json", "text");
         EnsureColumn(db, logger, "playlist_download_queue_items", "search_diagnostics_json", "text");
         // 元数据与导入身份升级：仅增加可空列，兼容存量数据，不重写既有列。
@@ -146,6 +148,7 @@ public static class SqlSugarSchemaBootstrap
             EnsureColumn(db, logger, table, "region_category", "varchar", 32);
         }
         EnsureColumn(db, logger, "user_playlists", "import_snapshot_json", "text");
+        EnsurePlaylistShareColumn(db, logger);
         EnsureColumn(db, logger, "external_download_tasks", "expected_title", "text");
         EnsureColumn(db, logger, "external_download_tasks", "expected_artists_json", "text");
         EnsureColumn(db, logger, "external_download_tasks", "expected_album_title", "text");
@@ -163,6 +166,14 @@ public static class SqlSugarSchemaBootstrap
         // 存量库：details_json 早期由 CodeFirst 默认建为 varchar(255)，写入完整请求快照会触发
         // PG 22001（推荐策略保存 500 的根因）。varchar→text 在 PG 中二进制兼容、不重写表，幂等升级一次。
         EnsureTextColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.DetailsJson)));
+    }
+
+    /// <summary>幂等补充可空分享标识及非空值唯一索引，不回填、不改变既有歌单。</summary>
+    public static void EnsurePlaylistShareColumn(ISqlSugarClient db, ILogger logger)
+    {
+        logger.LogInformation("SqlSugar schema patch: ensuring user_playlists.share_token.");
+        db.Ado.ExecuteCommand("ALTER TABLE user_playlists ADD COLUMN IF NOT EXISTS share_token varchar(43) NULL");
+        db.Ado.ExecuteCommand("CREATE UNIQUE INDEX IF NOT EXISTS ux_user_playlists_share_token ON user_playlists (share_token) WHERE share_token IS NOT NULL");
     }
 
     /// <summary>仅补资产保留期列；IF NOT EXISTS 支持重复启动及并发启动，不修改已有资产。</summary>

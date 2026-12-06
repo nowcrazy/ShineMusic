@@ -1,19 +1,29 @@
-import type { ApiTrack, Track } from '@/types/music'
+import type { ApiChart, ApiChartsResponse, ApiExternalChart, ApiExternalChartEntry, ApiExternalCharts } from '@/types/music'
+import type { Track } from '@/types/music'
 import { API_PREFIX, http } from './http'
 import { mapTrack } from './catalog'
 
-export interface ApiChart { id: string; title: string; description: string; tracks: ApiTrack[] }
-export interface MusicChart extends Omit<ApiChart, 'tracks'> { tracks: Track[] }
-/** Anonymous, real site statistics. Preserve server ordering and empty charts. */
+export type MusicChart = Omit<ApiChart, 'tracks'> & { tracks: Track[] }
+export type ExternalSource = 'netease' | 'qq'
+export type ExternalChartEntry = Omit<ApiExternalChartEntry, 'track'> & { track: Track | null }
+export type ExternalChart = Omit<ApiExternalChart, 'tracks'> & { tracks: ExternalChartEntry[] }
+
+/** Preserve server ranking and empty charts; never fill them with unrelated tracks. */
 export async function getCharts(genre?: string): Promise<MusicChart[]> {
-  const result = await http.get<{ items: ApiChart[] }>(`${API_PREFIX}/charts${genre ? `?genre=${encodeURIComponent(genre)}` : ''}`, false)
+  const result = await http.get<ApiChartsResponse>(`${API_PREFIX}/charts${genre ? `?genre=${encodeURIComponent(genre)}` : ''}`, false)
   return result.items.map(chart => ({ ...chart, tracks: chart.tracks.map(mapTrack) }))
 }
+export async function getExternalCharts(source: ExternalSource): Promise<ExternalChart[]> {
+  const result = await http.get<ApiExternalCharts>(`${API_PREFIX}/charts/external?source=${source}`, false, 20000)
+  return result.items.map(chart => ({ ...chart, tracks: chart.tracks.map(entry => ({
+    ...entry, track: entry.track ? mapTrack(entry.track) : null,
+  })) }))
+}
 const keys: Record<string, [string, string]> = {
-  'weekly-plays': ['homePage.weeklyTitle', 'homePage.weeklyHint'],
-  favorites: ['homePage.favoritesTitle', 'homePage.favoritesHint'],
-  'all-time-plays': ['homePage.allTimeTitle', 'homePage.allTimeHint'],
-  'new-arrivals': ['homePage.newArrivalsTitle', 'homePage.newArrivalsHint'],
+  'weekly-plays': ['chartsPage.weeklyTitle', 'chartsPage.weeklyHint'],
+  favorites: ['chartsPage.favoritesTitle', 'chartsPage.favoritesHint'],
+  'all-time-plays': ['chartsPage.allTimeTitle', 'chartsPage.allTimeHint'],
+  'new-arrivals': ['chartsPage.arrivalsTitle', 'chartsPage.arrivalsHint'],
 }
 export function chartLabel(chart: MusicChart, t: (key: string) => string, description = false): string {
   const pair = keys[chart.id]

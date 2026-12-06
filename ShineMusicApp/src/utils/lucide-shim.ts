@@ -101,6 +101,10 @@ export const ArrowDown = createShimIcon('ArrowDown', [
   ["path", { d: "M12 5v14", key: "s699le" }],
   ["path", { d: "m19 12-7 7-7-7", key: "1idqje" }]
 ] as LucideNode[])
+export const ArrowLeft = createShimIcon('ArrowLeft', [
+  ["path", { d: "m12 19-7-7 7-7", key: "1l729n" }],
+  ["path", { d: "M19 12H5", key: "x3x0zl" }]
+] as LucideNode[])
 export const ArrowUp = createShimIcon('ArrowUp', [
   ["path", { d: "m5 12 7-7 7 7", key: "hav0vg" }],
   ["path", { d: "M12 19V5", key: "x0mq9r" }]
@@ -186,6 +190,12 @@ export const Compass = createShimIcon('Compass', [
 export const CornerDownRight = createShimIcon('CornerDownRight', [
   ["polyline", { points: "15 10 20 15 15 20", key: "1q7qjw" }],
   ["path", { d: "M4 4v7a4 4 0 0 0 4 4h12", key: "z08zvw" }]
+] as LucideNode[])
+export const Disc3 = createShimIcon('Disc3', [
+  ["circle", { cx: "12", cy: "12", r: "10", key: "1mglay" }],
+  ["path", { d: "M6 12c0-1.7.7-3.2 1.8-4.2", key: "oqkarx" }],
+  ["circle", { cx: "12", cy: "12", r: "2", key: "1c9p78" }],
+  ["path", { d: "M18 12c0 1.7-.7 3.2-1.8 4.2", key: "1eah9h" }]
 ] as LucideNode[])
 export const DiscAlbum = createShimIcon('DiscAlbum', [
   ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2", key: "afitv7" }],
@@ -332,6 +342,24 @@ export const MessageCircle = createShimIcon('MessageCircle', [
 export const MessageSquare = createShimIcon('MessageSquare', [
   ["path", { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z", key: "1lielz" }]
 ] as LucideNode[])
+export const MicVocal = createShimIcon('MicVocal', [
+  [
+    "path",
+    {
+      d: "m11 7.601-5.994 8.19a1 1 0 0 0 .1 1.298l.817.818a1 1 0 0 0 1.314.087L15.09 12",
+      key: "80a601"
+    }
+  ],
+  [
+    "path",
+    {
+      d: "M16.5 21.174C15.5 20.5 14.372 20 13 20c-2.058 0-3.928 2.356-6 2-2.072-.356-2.775-3.369-1.5-4.5",
+      key: "j0ngtp"
+    }
+  ],
+  ["circle", { cx: "16", cy: "7", r: "5", key: "d08jfb" }]
+] as LucideNode[])
+export const Minus = createShimIcon('Minus', [["path", { d: "M5 12h14", key: "1ays0h" }]] as LucideNode[])
 export const MoreHorizontal = createShimIcon('MoreHorizontal', [
   ["circle", { cx: "12", cy: "12", r: "1", key: "41hilf" }],
   ["circle", { cx: "19", cy: "12", r: "1", key: "1wjl8i" }],
@@ -422,6 +450,24 @@ export const Server = createShimIcon('Server', [
   ["rect", { width: "20", height: "8", x: "2", y: "14", rx: "2", ry: "2", key: "iecqi9" }],
   ["line", { x1: "6", x2: "6.01", y1: "6", y2: "6", key: "16zg32" }],
   ["line", { x1: "6", x2: "6.01", y1: "18", y2: "18", key: "nzw8ys" }]
+] as LucideNode[])
+export const Shapes = createShimIcon('Shapes', [
+  [
+    "path",
+    {
+      d: "M8.3 10a.7.7 0 0 1-.626-1.079L11.4 3a.7.7 0 0 1 1.198-.043L16.3 8.9a.7.7 0 0 1-.572 1.1Z",
+      key: "1bo67w"
+    }
+  ],
+  ["rect", { x: "3", y: "14", width: "7", height: "7", rx: "1", key: "1bkyp8" }],
+  ["circle", { cx: "17.5", cy: "17.5", r: "3.5", key: "w3z12y" }]
+] as LucideNode[])
+export const Share2 = createShimIcon('Share2', [
+  ["circle", { cx: "18", cy: "5", r: "3", key: "gq8acd" }],
+  ["circle", { cx: "6", cy: "12", r: "3", key: "w7nqdw" }],
+  ["circle", { cx: "18", cy: "19", r: "3", key: "1xt0gg" }],
+  ["line", { x1: "8.59", x2: "15.42", y1: "13.51", y2: "17.49", key: "47mynk" }],
+  ["line", { x1: "15.41", x2: "8.59", y1: "6.51", y2: "10.49", key: "1n3mei" }]
 ] as LucideNode[])
 export const ShieldCheck = createShimIcon('ShieldCheck', [
   [

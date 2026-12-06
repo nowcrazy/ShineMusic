@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
+import PlaylistShareButton from '@/components/PlaylistShareButton.vue'
 /**
- * 歌单解析导入：粘贴外部平台（网易云/QQ 音乐/酷我/酷狗/汽水/YouTube Music）分享链接，
- * 解析预览（标记已匹配曲库的曲目）→ 独立加入下载队列，或单独导入歌单。
+ * 歌单解析导入：支持外部平台分享及本系统分享链接，
+ * 解析预览后创建整张歌单并补齐，或仅下载勾选的缺失曲目。
  *
  * 注意：导入请求本身不做音源搜索（后端只做曲库匹配 + 落库，秒级返回），
  * 真正的搜索与下载由后台 worker 分轮推进，因此大歌单也不会卡住页面。
@@ -29,15 +30,16 @@ const parsing = ref(false)
 const importing = ref(false)
 const preview = ref<PlaylistImportParseResult | null>(null)
 const parsedUrl = ref('')
+const actionError = ref('')
 const selectedIndices = ref(new Set<number>())
 function selectTrack(index: number, selected: boolean) {
+  if (importing.value || parsing.value || !preview.value?.tracks[index] || preview.value.tracks[index].matched) return
   if (selected) selectedIndices.value.add(index)
   else selectedIndices.value.delete(index)
 }
-function selectVisibleTracks() {
-  for (const row of previewTracks.value) {
-    if (!row.matched) selectedIndices.value.add(row.sourceIndex)
-  }
+function selectAllTracks(selected: boolean) {
+  if (importing.value || parsing.value) return
+  selectedIndices.value = new Set(selected ? unmatchedIndices.value : [])
 }
 
 /** 最近一次导入结果（用于展示「已加入队列」回执与跳转下载任务）。 */
@@ -47,7 +49,6 @@ const queuedResult = ref<{
   total: number
   matched: number
   pending: number
-  queued?: boolean
 } | null>(null)
 
 const playlists = ref<{ id: string; name: string; trackCount: number }[]>([])
@@ -103,7 +104,7 @@ const PENDING_STATUS_META: Record<string, PendingStatusMeta> = {
     active: false,
     hint: '音频已下载，但在「导入审核」页被拒绝，不会入库；重新下载也不会改变结果',
   },
-  skipped: { label: '未下载', type: 'info', active: false, hint: '导入时选了「仅导入歌单」，未排入下载队列' },
+  skipped: { label: '未下载', type: 'info', active: false, hint: '尚未加入下载队列，可重新补齐' },
 }
 
 const STATUS_FALLBACK: PendingStatusMeta = { label: '未知', type: 'info', active: false, hint: '' }
@@ -118,6 +119,9 @@ interface PendingRowView {
 
 const progressRows = ref<PendingRowView[]>([])
 const progressLoaded = ref(false)
+const progressLoading = ref(false)
+const progressError = ref('')
+const publishedCount = ref(0)
 const progressFilter = ref<'all' | 'active' | 'needs_review' | 'issue'>('all')
 
 const progress = computed<BackfillProgress>(() => {
@@ -165,18 +169,25 @@ const filteredRows = computed(() => {
 })
 
 let progressTimer: ReturnType<typeof setInterval> | null = null
+let progressRequest = 0
 
 /** 拉取选中歌单的待补齐明细；仍有在途任务时保持轮询，全部收敛后自动停止。 */
 async function loadProgress(playlistId = rematchPlaylistId.value) {
+  const request = ++progressRequest
   if (!playlistId) {
     progressRows.value = []
     progressLoaded.value = false
+    progressLoading.value = false
+    progressError.value = ''
     return
   }
+  progressLoading.value = true
+  progressError.value = ''
   try {
     const { detail } = await getPlaylist(playlistId)
     // 期间切换了歌单：丢弃过期响应。
-    if (playlistId !== rematchPlaylistId.value) return
+    if (request !== progressRequest || playlistId !== rematchPlaylistId.value) return
+    publishedCount.value = detail.tracks.length
     progressRows.value = (detail.pendingTracks ?? []).map((row) => ({
       id: row.id,
       title: row.title,
@@ -187,8 +198,12 @@ async function loadProgress(playlistId = rematchPlaylistId.value) {
     progressLoaded.value = true
     // 没有排队中/下载中的行了说明本轮已收敛，停掉轮询（待审核的不会自己变化，等人工发布后再刷新）。
     if (!hasActiveWork.value) stopProgressPolling()
-  } catch {
-    // 进度面板是辅助信息，失败不打断主流程。
+  } catch (error) {
+    if (request === progressRequest && playlistId === rematchPlaylistId.value) {
+      progressError.value = describeError(error, '补齐进度加载失败，请刷新重试')
+    }
+  } finally {
+    if (request === progressRequest) progressLoading.value = false
   }
 }
 
@@ -205,7 +220,12 @@ function stopProgressPolling() {
 }
 
 const matchedCount = computed(() => preview.value?.tracks.filter((track) => track.matched).length ?? 0)
-const unmatchedCount = computed(() => (preview.value ? preview.value.total - matchedCount.value : 0))
+const unmatchedIndices = computed(() => (preview.value?.tracks ?? [])
+  .flatMap((track, index) => track.matched ? [] : [index]))
+const unmatchedCount = computed(() => unmatchedIndices.value.length)
+const selectedDownloadIndices = computed(() => unmatchedIndices.value.filter((index) => selectedIndices.value.has(index)))
+const allTracksSelected = computed(() => unmatchedCount.value > 0 && selectedDownloadIndices.value.length === unmatchedCount.value)
+const partiallySelected = computed(() => selectedDownloadIndices.value.length > 0 && !allTracksSelected.value)
 
 /** 预览曲目关键词：本地匹配曲名 / 艺人 / 专辑（不必回源请求）。 */
 const previewKeyword = ref('')
@@ -241,49 +261,59 @@ async function handleParse() {
   selectedIndices.value.clear()
   previewKeyword.value = ''
   queuedResult.value = null
+  actionError.value = ''
   try {
     preview.value = await parsePlaylistImport(url)
     parsedUrl.value = url
     if (!form.name.trim()) form.name = preview.value.name
     ElMessage.success(`解析成功，共 ${preview.value.total} 首，已匹配曲库 ${matchedCount.value} 首`)
   } catch (error) {
-    ElMessage.error(describeError(error))
+    actionError.value = describeError(error)
+    ElMessage.error(actionError.value)
   } finally {
     parsing.value = false
   }
 }
 
 /**
- * 只导入歌单，不在这个操作中下载未匹配曲目。
+ * 创建整张解析歌单；已有曲目直接关联，只有缺失曲目进入后台补齐。
  */
 async function handleImport() {
   if (!preview.value || importing.value || parsing.value) return
   importing.value = true
+  actionError.value = ''
   try {
-    const result = await importPlaylist(parsedUrl.value, form.name.trim() || undefined, false)
-    queuedResult.value = { type: 'playlist', ...result, pending: result.pending }
-    ElMessage.success(`歌单已导入：${result.matched} 首已入库，${result.pending} 首未下载`)
+    const result = await importPlaylist(parsedUrl.value, form.name.trim() || undefined, true)
+    queuedResult.value = { type: 'playlist', ...result }
+    ElMessage.success(`歌单已创建：共 ${result.total} 首，已有 ${result.matched} 首，待补齐 ${result.pending} 首`)
     preview.value = null
     form.url = ''
     form.name = ''
+    selectedIndices.value.clear()
     rematchPlaylistId.value = result.playlistId
-    await loadPlaylists()
-    await loadProgress(result.playlistId)
+    progressRows.value = []
+    progressLoaded.value = false
+    startProgressPolling()
+    await Promise.all([loadPlaylists(), loadProgress(result.playlistId)])
   } catch (error) {
-    ElMessage.error(describeError(error))
+    actionError.value = describeError(error)
+    ElMessage.error(actionError.value)
   } finally {
     importing.value = false
   }
 }
 
 /** 仅将未匹配曲库的歌曲加入下载队列，不创建用户歌单。 */
-async function handleQueueDownloads(wholePlaylist = false) {
-  if (!preview.value || importing.value || parsing.value) return
-  if (!wholePlaylist && selectedIndices.value.size === 0) return
+async function handleQueueDownloads() {
+  if (!preview.value || importing.value || parsing.value || selectedDownloadIndices.value.length === 0) return
+  if (!preview.value.snapshotId) {
+    actionError.value = '预览快照不可用，请重新解析歌单后选择下载'
+    return
+  }
   importing.value = true
+  actionError.value = ''
   try {
-    const result = await queuePlaylistDownloads(parsedUrl.value,
-      wholePlaylist ? undefined : [...selectedIndices.value], preview.value.snapshotId)
+    const result = await queuePlaylistDownloads(parsedUrl.value, selectedDownloadIndices.value, preview.value.snapshotId)
     queuedResult.value = {
       type: 'queue',
       total: result.total,
@@ -294,8 +324,10 @@ async function handleQueueDownloads(wholePlaylist = false) {
     preview.value = null
     form.url = ''
     form.name = ''
+    selectedIndices.value.clear()
   } catch (error) {
-    ElMessage.error(describeError(error))
+    actionError.value = describeError(error)
+    ElMessage.error(actionError.value)
   } finally {
     importing.value = false
   }
@@ -326,11 +358,11 @@ async function handleRematch() {
   rematchResult.value = null
   try {
     rematchResult.value = await rematchPlaylist(rematchPlaylistId.value)
-    queuedResult.value = null // 重新排队后清除先前“未下载”的导入快照。
+    queuedResult.value = null // 补齐结果以最新待补齐行状态为准。
     ElMessage.success('已重新排队，后台补齐中')
     await loadPlaylists()
-    await loadProgress()
     startProgressPolling()
+    await loadProgress()
   } catch (error) {
     ElMessage.error(describeError(error, '补齐失败'))
   } finally {
@@ -339,7 +371,7 @@ async function handleRematch() {
 }
 
 onMounted(loadPlaylists)
-onUnmounted(stopProgressPolling)
+onUnmounted(() => { stopProgressPolling(); progressRequest++ })
 
 /** 跳转到导入审核页，检查评分、身份冲突及发布条件。 */
 function goReviewImport() {
@@ -348,11 +380,13 @@ function goReviewImport() {
 
 /** 切换歌单时刷新进度面板。 */
 function handlePlaylistChange() {
+  stopProgressPolling()
   rematchResult.value = null
   progressFilter.value = 'all'
-  void loadProgress().then(() => {
-    if (hasActiveWork.value) startProgressPolling()
-  })
+  progressRows.value = []
+  progressLoaded.value = false
+  if (rematchPlaylistId.value) startProgressPolling()
+  void loadProgress()
 }
 </script>
 
@@ -369,13 +403,14 @@ function handlePlaylistChange() {
         type="info"
         :closable="false"
         class="tip"
-        title="支持平台：网易云音乐、QQ 音乐、酷我音乐、酷狗音乐、汽水音乐公开歌单/专辑分享链接（含短链接）、YouTube Music（YouTube Music 需服务端配置网络代理）。粘贴分享链接后点击解析。"
+        title="支持本系统分享链接、网易云音乐、QQ 音乐、酷我音乐、酷狗音乐、汽水音乐和 YouTube Music。可粘贴歌单链接或整段分享文案；支持的平台短链接会自动展开，汽水还支持公开专辑。YouTube Music 需要服务端具备可访问网络。"
       />
 
       <div class="url-row">
         <el-input
           v-model="form.url"
-          placeholder="粘贴歌单链接，如 https://music.163.com/playlist?id=24381616"
+          placeholder="粘贴歌单链接或整段分享文案"
+          :maxlength="16384"
           clearable
           :disabled="parsing || importing"
           size="large"
@@ -390,6 +425,7 @@ function handlePlaylistChange() {
           解析
         </el-button>
       </div>
+      <el-alert v-if="actionError" type="error" :title="actionError" :closable="false" show-icon class="queue-result" />
 
       <el-alert
         v-if="queuedResult"
@@ -403,20 +439,20 @@ function handlePlaylistChange() {
             共 {{ queuedResult.total }} 首，{{ queuedResult.matched }} 首已在曲库中跳过，
             <b>{{ queuedResult.pending }} 首已加入后台下载队列</b>。后台会逐首搜索音源并下载，期间可离开本页。
           </span>
-          <span v-else-if="queuedResult.queued">
-            歌单已生成：共 {{ queuedResult.total }} 首，已入库 {{ queuedResult.matched }} 首，
-            <b>{{ queuedResult.pending }} 首已加入后台下载队列</b>。后台会逐首搜索音源并下载，期间可离开本页；
-            身份、版本和音频校验通过的曲目自动入库；其余曲目需到「导入审核」页查看原因并处理。
-          </span>
           <span v-else>
-            歌单已生成：共 {{ queuedResult.total }} 首，已入库 {{ queuedResult.matched }} 首，
-            {{ queuedResult.pending }} 首未下载。需要补齐时可在下方「重新补齐」把缺失曲目排入下载队列。
+            歌单已生成：共 {{ queuedResult.total }} 首，创建时已有 {{ queuedResult.matched }} 首，
+            待补齐 {{ queuedResult.pending }} 首。
+            <template v-if="queuedResult.pending">缺失曲目已安排后台补齐，发布入库后自动加入歌单；实际状态见下方进度。</template>
+            <template v-else>全部歌曲已在曲库，本次无需下载。</template>
           </span>
-          <el-button v-if="queuedResult.type === 'queue' || queuedResult.queued" link type="primary" class="queue-link" @click="goDownloadTasks">
+          <el-button v-if="queuedResult.pending > 0" link type="primary" class="queue-link" @click="goDownloadTasks">
             查看下载任务 →
           </el-button>
         </template>
       </el-alert>
+      <div v-if="queuedResult?.type === 'playlist' && queuedResult.playlistId" class="queue-result">
+        <PlaylistShareButton :playlist-id="queuedResult.playlistId" />
+      </div>
     </el-card>
 
     <el-card v-if="preview" shadow="never" class="result-card">
@@ -441,38 +477,42 @@ function handlePlaylistChange() {
               clearable
               class="preview-search"
             />
-            <el-input v-model="form.name" placeholder="导入歌单名称" class="name-input" maxlength="100" />
+            <el-input v-model="form.name" placeholder="导入歌单名称" class="name-input" maxlength="100" :disabled="importing" />
             <el-button
               type="primary"
               :loading="importing"
-              :disabled="selectedIndices.size === 0 || parsing"
-              title="仅下载勾选曲目；搜索不会改变已选范围"
-              @click="handleQueueDownloads(false)"
-            >
-              <el-icon v-if="!importing"><Download /></el-icon>
-              下载已选 {{ selectedIndices.size }} 首
-            </el-button>
-            <el-button :disabled="importing || parsing || unmatchedCount === 0" @click="handleQueueDownloads(true)">
-              整张歌单待下载 {{ unmatchedCount }} 首加入队列
-            </el-button>
-            <el-button
-              :disabled="importing"
-              title="创建歌单并添加已匹配的曲目；未匹配曲目可之后在歌单中重新补齐"
+              :disabled="parsing || importing"
+              title="创建整张解析歌单，已有曲目直接关联，只有缺失曲目下载"
               @click="handleImport"
             >
-              仅创建歌单（不下载）
+              创建歌单并下载
             </el-button>
+            <el-button
+              :loading="importing"
+              :disabled="selectedDownloadIndices.length === 0 || parsing || importing"
+              title="仅下载勾选的缺失曲目，不创建歌单；搜索不会改变已选范围"
+              @click="handleQueueDownloads"
+            >
+              <el-icon v-if="!importing"><Download /></el-icon>
+              仅下载
+            </el-button>
+            <span class="playlist-stats">已选 {{ selectedDownloadIndices.length }} 首</span>
           </div>
         </div>
       </template>
 
       <div class="tip">
-        已选 {{ selectedIndices.size }} 首（含搜索隐藏的选择）。搜索仅筛选显示，不改变下载范围。
-        <el-button link :disabled="importing" @click="selectVisibleTracks">选择当前显示的待下载曲目</el-button>
-        <el-button link :disabled="importing" @click="selectedIndices.clear()">清空选择</el-button>
+        勾选仅用于「仅下载」，创建歌单会处理整张歌单。已选 {{ selectedDownloadIndices.length }} 首（含搜索隐藏的选择）。
+        搜索仅筛选显示；表头全选覆盖整份解析结果中的待下载歌曲。
+        <el-button link :disabled="importing || selectedDownloadIndices.length === 0" @click="selectAllTracks(false)">清空全部选择</el-button>
       </div>
       <el-table :data="previewTracks" row-key="sourceIndex" stripe max-height="560">
         <el-table-column label="选择" width="65">
+          <template #header>
+            <el-checkbox :model-value="allTracksSelected" :indeterminate="partiallySelected"
+              :disabled="importing || unmatchedCount === 0" aria-label="全选或清空整张歌单的待下载曲目"
+              @change="(value) => selectAllTracks(!!value)" />
+          </template>
           <template #default="{ row }">
             <el-checkbox :model-value="selectedIndices.has(row.sourceIndex)" :disabled="row.matched || importing"
               :aria-label="`选择 ${row.title}`" @change="(value) => selectTrack(row.sourceIndex, !!value)" />
@@ -532,6 +572,11 @@ function handlePlaylistChange() {
           重新补齐
         </el-button>
       </div>
+      <div v-if="rematchPlaylistId" class="progress-row">
+        <el-button link type="primary" :loading="progressLoading" @click="loadProgress()">刷新进度</el-button>
+        <span v-if="progressLoaded" class="progress-label">已入库 {{ publishedCount }} 首 · 待补齐 {{ progress.total }} 首</span>
+      </div>
+      <el-alert v-if="progressError" :title="progressError" type="warning" :closable="false" show-icon class="queue-result" />
 
       <div v-if="progressLoaded" class="progress-row">
         <span class="progress-label">补齐进度：</span>

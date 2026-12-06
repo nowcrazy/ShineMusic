@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { SourceProviderLabel, type ExternalDownloadTask, type TaskAttemptError } from '@/services/admin-source-download'
+import { formatDateTime } from '@/utils/format'
 
 defineProps<{
-  task: Pick<ExternalDownloadTask, 'provider' | 'errorCode' | 'errorMessage' | 'attemptErrors'>
+  task: Pick<ExternalDownloadTask, 'provider' | 'errorCode' | 'errorMessage' | 'attemptErrors' | 'status' | 'nextRetryAtUtc'>
 }>()
 
 const { t } = useI18n()
@@ -24,6 +25,23 @@ function stageLabel(stage?: string | null): string {
     import_handoff: '移交导入',
   }
   return labels[stage] ? `${labels[stage]} (${stage})` : stage
+}
+
+function reasonLabel(code?: string | null): string {
+  const labels: Record<string, string> = {
+    resolver_rate_limited: '解析服务限流',
+    provider_rate_limited: '音源限流',
+    resolver_service_unavailable: '解析服务暂时不可用',
+    resolver_http_transient: '解析服务临时错误',
+    resolver_timeout: '解析请求超时',
+    resolver_transport_failed: '解析连接或读取失败',
+    resolver_circuit_open: '解析端点冷却中',
+    resolver_access_denied: '解析端点拒绝访问，需核对权限或配置',
+    resolver_http_error: '解析端点请求失败',
+    resolution_no_candidates: '未解析到候选，原因未知',
+  }
+  if (!code) return '未记录'
+  return labels[code] ? `${labels[code]} (${code})` : code
 }
 
 function fallbackDescription(attempt: TaskAttemptError): string {
@@ -48,6 +66,10 @@ function fallbackDescription(attempt: TaskAttemptError): string {
 
 <template>
   <div class="attempt-detail">
+    <div v-if="task.status === 'queued' && task.nextRetryAtUtc" class="attempt-summary">
+      等待自动重试：{{ formatDateTime(task.nextRetryAtUtc) }}（UTC+8）
+    </div>
+    <div v-else-if="task.status === 'failed'" class="text-faint">本轮尝试已结束，可核对原因后手动重试。</div>
     <div v-if="task.errorMessage || task.errorCode" class="attempt-summary">
       {{ task.errorCode || '' }} {{ task.errorMessage || '' }}
     </div>
@@ -60,7 +82,7 @@ function fallbackDescription(attempt: TaskAttemptError): string {
           <span class="attempt-error">{{ attempt.errorCode || '' }} {{ attempt.message || '' }}</span>
         </div>
         <div v-if="!attempt.reasonCode" class="text-faint">旧记录，需重新诊断</div>
-        <div>阶段：{{ stageLabel(attempt.stage) }}；原因码：{{ attempt.reasonCode || '未记录' }}</div>
+        <div>阶段：{{ stageLabel(attempt.stage) }}；原因：{{ reasonLabel(attempt.reasonCode) }}</div>
         <template v-if="attempt.diagnostics">
           <div class="text-faint">
             解析候选 {{ attempt.diagnostics.resolvedCandidates ?? 0 }}；音质过滤 {{ attempt.diagnostics.qualityFilteredCandidates ?? 0 }}；

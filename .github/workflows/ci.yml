@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      profile:
+        description: 'preflight 按改动、full 全功能、scale 规模专项'
+        type: choice
+        options: [preflight, full, scale]
+        default: full
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,11 +21,48 @@ permissions:
   contents: read
 
 jobs:
-  # 固定系统版本，避免 ubuntu-latest 升级后与已锁定的工具链不兼容。
-  api:
-    name: 后端（构建 + 分析器闸门）
+  plan:
+    name: 生成共享检查计划
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.plan.outputs.api }}
+      app: ${{ steps.plan.outputs.app }}
+      web: ${{ steps.plan.outputs.web }}
+      contracts: ${{ steps.plan.outputs.contracts }}
+      e2e: ${{ steps.plan.outputs.e2e }}
+      scale: ${{ steps.plan.outputs.scale }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 按统一规则生成计划
+        id: plan
+        shell: pwsh
+        env:
+          CI_PROFILE: ${{ inputs.profile || 'preflight' }}
+          CI_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+        run: |
+          $arguments = @{ Profile = $env:CI_PROFILE; PlanOnly = $true; OutputPath = 'ci-plan.json' }
+          if ($env:CI_BASE_REF -and $env:CI_BASE_REF -notmatch '^0+$') {
+            $arguments.BaseRef = $env:CI_BASE_REF
+          }
+          ./scripts/Invoke-CI.ps1 @arguments
+          $plan = Get-Content ci-plan.json -Raw | ConvertFrom-Json
+          foreach ($module in @('api', 'app', 'web', 'contracts', 'e2e', 'scale')) {
+            "$module=$(([bool]$plan.modules.$module).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-plan
+          path: ci-plan.json
+
+  api:
+    name: 后端功能与按需规模验证
+    needs: plan
+    if: needs.plan.outputs.api == 'true' || needs.plan.outputs.scale == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
     services:
       postgres:
         image: postgres:16-alpine
@@ -35,109 +78,71 @@ jobs:
           --health-timeout 5s
           --health-retries 5
           --health-start-period 10s
-    defaults:
-      run:
-        working-directory: ShineMusicApi
     steps:
       - uses: actions/checkout@v4
-
-      - name: 安装 .NET 10
-        uses: actions/setup-dotnet@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plan
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-
-      - name: 还原依赖
-        run: dotnet restore ShineMusic.slnx
-
-      # Directory.Build.props 已开启 TreatWarningsAsErrors + NetAnalyzers，
-      # 因此这一步同时是「代码质量闸门」：任何新增告警都会直接失败。
-      - name: 构建（警告即错误）
-        run: dotnet build ShineMusic.slnx --configuration Release --no-restore
-
-      - name: 安装真实媒体测试工具
+      - name: 安装真实媒体工具
         run: sudo apt-get update && sudo apt-get install --yes ffmpeg
-
-      # 架构改造安全网：领域规则 / 状态机 / 路径穿越 / 契约分层约束的自动化回归。
-      # 改了纯规则却没同步测试时，这一步直接失败。
-      - name: 运行后端单元与架构测试
+      # 一个执行方顺序运行功能/规模集合，不重复启动整套测试。
+      - name: 执行共享后端计划
+        shell: pwsh
         env:
           SHINEMUSIC_TEST_POSTGRES_CONNECTION: Host=127.0.0.1;Port=5432;Database=shinemusic_test_ci;Username=shinemusic;Password=shinemusic-dev;Pooling=false
-        run: dotnet test ShineMusic.slnx --configuration Release --no-build --nologo --blame-hang-timeout 120s --blame-hang-dump-type none
+        run: ./scripts/Invoke-CI.ps1 -PlanPath ci-plan.json -Module @('api', 'scale')
+      - name: 保存后端诊断
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-ci-results
+          path: |
+            .artifacts/ci/**
+            ShineMusicApi/.artifacts/ci/**
+          include-hidden-files: true
+          if-no-files-found: ignore
 
-  app:
-    name: App 前端（契约漂移 + i18n 残留 + 类型检查 + App 构建）
+  contracts:
+    name: App 与 Web 契约一致性（一次）
+    needs: plan
+    if: needs.plan.outputs.contracts == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    defaults:
-      run:
-        working-directory: ShineMusicApp
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plan
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: 执行共享契约计划
+        shell: pwsh
+        run: ./scripts/Invoke-CI.ps1 -PlanPath ci-plan.json -Module contracts
 
-      - name: 安装 Node 22
-        uses: actions/setup-node@v4
+  app:
+    name: App 类型、功能回归与生产构建
+    needs: plan
+    if: needs.plan.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plan
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: yarn
           cache-dependency-path: ShineMusicApp/yarn.lock
-
-      # C# 契约生成器与后端统一使用 .NET 10 SDK。
-      - name: 安装 .NET 10
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      # --frozen-lockfile：yarn.lock 与 package.json 不一致时直接失败，
-      # 防止依赖漂移悄悄溜进构建。
-      - name: 安装依赖
-        run: yarn install --frozen-lockfile
-
-      # 契约漂移检测：重新跑一遍生成器，与仓库中的 api.generated.ts 比对。
-      # 后端改了 DTO 却没重新生成/提交前端契约时，这里失败。
-      # 生成器同时校验 App 与 Web 两份契约，内容必须完全一致。
-      - name: 检查契约是否与后端一致
-        run: yarn check:contracts
-
-      - name: 类型检查（vue-tsc --noEmit）
-        run: yarn typecheck
-
-      - name: 会话离线与并发回归
-        run: yarn test:session
-
-      - name: 头像鉴权与资源释放回归
-        run: node --test scripts/test-avatar.mjs
-
-      - name: 文件传输鉴权与取消回归
-        run: yarn test:requests
-
-      - name: 客户端公网 IPv4 探测回归
-        run: yarn test:client-public-ip
-
-      - name: 客户端局域网 IPv4 获取回归
-        run: yarn test:client-local-ip
-
-      - name: 通知栏插件降级与回归
-        run: yarn test:music-notification
-
-      - name: 双语歌词配对与播放隔离回归
-        run: yarn test:lyrics
-
-      - name: 导入原译文保存回归
-        run: yarn test:import-lyrics
-
-      - name: 原件导出与 Android 保存回归
-        run: yarn test:original-audio
-
-      # i18n 防回退闸门：新增 UI 中文串必须进语言包并接线，
-      # 基线 = 有意保留的逻辑匹配值白名单（见 scripts/i18n-residual-baseline.json）。
-      - name: i18n 残留检查
-        run: yarn check:i18n
-
-      # App 工程只产 App 产物（APK 的 web 资源），不再构建 H5。
-      - name: 构建 App
-        run: yarn build:app
-
-      - name: 上传构建产物
+      - name: 执行共享 App 计划
+        shell: pwsh
+        run: ./scripts/Invoke-CI.ps1 -PlanPath ci-plan.json -Module app
+      - name: 上传 App 产物
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -145,35 +150,27 @@ jobs:
           path: ShineMusicApp/dist/build/app/**
           if-no-files-found: warn
 
-  # 浏览器安装/测试独立运行，失败时仍能获得 App 类型、回归和构建结果。
   app-e2e:
-    name: App H5（Chromium 浏览器冒烟测试）
-    # Playwright 1.51.1 支持 Ubuntu 24.04，不支持 26.04。
+    name: App H5 浏览器回归
+    needs: plan
+    if: needs.plan.outputs.e2e == 'true'
+    # 固定支持 Playwright 1.51.1 的系统版本。
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: ShineMusicApp
     steps:
       - uses: actions/checkout@v4
-
-      - name: 安装 Node 22
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plan
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: yarn
           cache-dependency-path: ShineMusicApp/yarn.lock
-
-      - name: 安装依赖
-        run: yarn install --frozen-lockfile
-
-      - name: 安装 Playwright Chromium
-        run: yarn playwright install --with-deps chromium
-
-      - name: App H5 浏览器冒烟测试
-        run: yarn test:e2e
-
-      - name: 上传 Playwright 失败报告
+      - name: 执行共享浏览器计划
+        shell: pwsh
+        run: ./scripts/Invoke-CI.ps1 -PlanPath ci-plan.json -Module e2e
+      - name: 保存 Playwright 失败报告
         if: failure()
         uses: actions/upload-artifact@v4
         with:
@@ -184,63 +181,49 @@ jobs:
           if-no-files-found: ignore
 
   web:
-    name: Web 前端（契约漂移 + 类型检查 + 构建）
+    name: Web 类型、功能回归与生产构建
+    needs: plan
+    if: needs.plan.outputs.web == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: ShineMusicWeb
     steps:
       - uses: actions/checkout@v4
-
-      - name: 安装 Node 22
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-plan
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: yarn
           cache-dependency-path: ShineMusicWeb/yarn.lock
-
-      # 与 App 共用同一个 C# 契约生成器。
-      - name: 安装 .NET 10
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
-
-      - name: 安装依赖
-        run: yarn install --frozen-lockfile
-
-      # 与 App 共用同一个契约生成器：任一前端漂移都会在这里失败。
-      - name: 检查契约是否与后端一致
-        run: yarn check:contracts
-
-      - name: 类型检查（vue-tsc --noEmit）
-        run: yarn typecheck
-
-      - name: 会话离线与并发回归
-        run: yarn test:session
-
-      - name: 头像鉴权与资源释放回归
-        run: yarn test:avatar
-
-      - name: 播放队列与歌词回归
-        run: yarn test:player
-
-      - name: 公网 IPv4 探测与日志展示回归
-        run: yarn test:public-ip
-
-      - name: 局域网 IPv4 获取回归
-        run: yarn test:local-ip
-
-      - name: 原件导出回归
-        run: yarn test:original-audio
-
-      - name: 构建（独立站点产物）
-        run: yarn build:only
-
-      - name: 上传构建产物
+      - name: 执行共享 Web 计划
+        shell: pwsh
+        run: ./scripts/Invoke-CI.ps1 -PlanPath ci-plan.json -Module web
+      - name: 上传 Web 产物
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: web-dist
           path: ShineMusicWeb/dist/**
           if-no-files-found: warn
+
+  result:
+    name: CI result
+    needs: [plan, api, contracts, app, app-e2e, web]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 汇总计划与执行结果
+        shell: pwsh
+        env:
+          CI_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          $results = $env:CI_RESULTS | ConvertFrom-Json
+          $failed = @($results.PSObject.Properties | Where-Object { $_.Value.result -in @('failure', 'cancelled') })
+          foreach ($job in $results.PSObject.Properties) {
+            Write-Host "$($job.Name): $($job.Value.result)"
+          }
+          if ($results.plan.result -ne 'success' -or $failed.Count -gt 0) {
+            throw 'CI failed or was cancelled; inspect the shared plan and failed jobs.'
+          }

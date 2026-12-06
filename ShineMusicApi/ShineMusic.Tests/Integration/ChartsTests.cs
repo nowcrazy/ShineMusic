@@ -37,6 +37,7 @@ public sealed class ChartsTests : IDisposable
         var hidden = Track(4, false);
         var zero = Track(5);
         db.Insertable(new[] { first, second, old, hidden, zero }).ExecuteCommand();
+        Media(first, second, old, hidden, zero);
         Play(first, -1); Play(first, -2);
         Play(second, -1); Play(second, -2);
         Play(old, -8); Play(old, -9); Play(old, -10);
@@ -60,6 +61,7 @@ public sealed class ChartsTests : IDisposable
     {
         var tracks = Enumerable.Range(1, 25).Select(id => Track(id)).ToArray();
         db.Insertable(tracks).ExecuteCommand();
+        Media(tracks);
         foreach (var track in tracks.Reverse())
         {
             Play(track, -1);
@@ -79,6 +81,7 @@ public sealed class ChartsTests : IDisposable
         var tracks = Enumerable.Range(1, 25).Select(id => Track(id)).ToArray();
         var hidden = Track(30, false);
         db.Insertable(tracks.Append(hidden).ToArray()).ExecuteCommand();
+        Media(tracks.Append(hidden).ToArray());
         foreach (var track in tracks.Append(hidden))
         {
             Play(track, -1); Favorite(track);
@@ -107,12 +110,63 @@ public sealed class ChartsTests : IDisposable
         newer.PublishedAt = first.PublishedAt!.Value.AddDays(1);
         var hidden = Track(3, false);
         db.Insertable(new[] { first, newer, hidden }).ExecuteCommand();
+        Media(first, newer, hidden);
         var charts = await Charts();
         Assert.Equal(new[] { newer.Id, first.Id }, charts["new-arrivals"]);
         Assert.Empty(charts["weekly-plays"]);
         Assert.Empty(charts["favorites"]);
         Assert.Empty(charts["all-time-plays"]);
     }
+
+    [Fact]
+    public async Task Independent_listeners_rank_above_repeated_starts_and_counts_are_exposed()
+    {
+        var repeated = Track(1);
+        var popular = Track(2);
+        db.Insertable(new[] { repeated, popular }).ExecuteCommand();
+        Media(repeated, popular);
+        var listener = Guid.NewGuid();
+        for (var i = 0; i < 10; i++) Play(repeated, -1, userId: listener);
+        Play(popular, -1); Play(popular, -1);
+        Play(repeated, -1, userId: Guid.Empty); // Unattributed data cannot add a listener.
+        var json = await ChartJson();
+        foreach (var id in new[] { "weekly-plays", "all-time-plays" })
+        {
+            var chart = json.GetProperty("items").EnumerateArray().Single(item => item.GetProperty("id").GetString() == id);
+            var entries = chart.GetProperty("entries").EnumerateArray().ToArray();
+            Assert.Equal(popular.Id, entries[0].GetProperty("trackId").GetGuid());
+            Assert.Equal(1, entries[0].GetProperty("rank").GetInt32());
+            Assert.Equal(2, entries[0].GetProperty("listenerCount").GetInt32());
+            Assert.Equal(1, entries[1].GetProperty("listenerCount").GetInt32());
+            Assert.Equal(10, entries[1].GetProperty("playCount").GetInt32());
+            Assert.Equal("listeners", chart.GetProperty("metric").GetString());
+            Assert.Equal("internal", chart.GetProperty("source").GetString());
+            Assert.True(chart.GetProperty("computedAtUtc").GetDateTime() <= DateTime.UtcNow);
+        }
+    }
+
+    [Fact]
+    public async Task Unplayable_and_recycled_tracks_are_excluded_before_ranking()
+    {
+        var playable = Track(1);
+        var missingMedia = Track(2);
+        var unpublishedMedia = Track(3);
+        var recycled = Track(4);
+        recycled.IsRecycled = true;
+        db.Insertable(new[] { playable, missingMedia, unpublishedMedia, recycled }).ExecuteCommand();
+        Media(playable, unpublishedMedia, recycled);
+        db.Updateable<MediaAsset>().SetColumns(asset => asset.IsPublished == false)
+            .Where(asset => asset.TrackId == unpublishedMedia.Id).ExecuteCommand();
+        foreach (var track in new[] { playable, missingMedia, unpublishedMedia, recycled })
+        { Play(track, -1); Favorite(track); }
+        Assert.All((await Charts()).Values, items => Assert.Equal(new[] { playable.Id }, items));
+    }
+
+    private void Media(params Track[] tracks) => db.Insertable(tracks.Select(track => new MediaAsset
+    {
+        TrackId = track.Id, StorageKey = $"{track.Id}.mp3", Container = "mp3", Codec = "mp3",
+        ContentHash = track.Id.ToString(), IsPublished = true
+    }).ToArray()).ExecuteCommand();
 
     private static Track Track(int id, bool published = true) => new()
     {
@@ -121,10 +175,10 @@ public sealed class ChartsTests : IDisposable
         PublishedAt = published ? new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero) : null
     };
 
-    private void Play(Track track, int days, string kind = ListeningEventTypes.Play) =>
+    private void Play(Track track, int days, string kind = ListeningEventTypes.Play, Guid? userId = null) =>
         db.Insertable(new ListeningEvent
         {
-            TrackId = track.Id, UserId = Guid.NewGuid(), ListeningEventType = kind,
+            TrackId = track.Id, UserId = userId ?? Guid.NewGuid(), ListeningEventType = kind,
             OccurredAtUtc = DateTime.UtcNow.AddDays(days)
         }).ExecuteCommand();
 
@@ -135,12 +189,17 @@ public sealed class ChartsTests : IDisposable
 
     private async Task<Dictionary<string, Guid[]>> Charts(string? genre = null)
     {
-        var result = await new ChartsController(db).GetCharts(CancellationToken.None, genre);
-        var value = Assert.IsAssignableFrom<IValueHttpResult>(result).Value;
-        var json = JsonSerializer.SerializeToElement(value, JsonSerializerOptions.Web);
+        var json = await ChartJson(genre);
         return json.GetProperty("items").EnumerateArray().ToDictionary(
             item => item.GetProperty("id").GetString()!,
             item => item.GetProperty("tracks").EnumerateArray().Select(track => track.GetProperty("id").GetGuid()).ToArray());
+    }
+
+    private async Task<JsonElement> ChartJson(string? genre = null)
+    {
+        var result = await new ChartsController(db).GetCharts(CancellationToken.None, genre);
+        var value = Assert.IsAssignableFrom<IValueHttpResult>(result).Value;
+        return JsonSerializer.SerializeToElement(value, JsonSerializerOptions.Web);
     }
 
     public void Dispose()

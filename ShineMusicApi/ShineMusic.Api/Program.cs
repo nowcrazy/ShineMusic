@@ -5,6 +5,7 @@
 //   --create-admin    创建管理员账号（可重复执行，不受“库中无用户”限制）。
 // 大块服务注册与中间件管道已提炼到 Extensions/ 与 Services/ 目录，本文件只保留调用入口。
 
+using System.Diagnostics;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
@@ -69,12 +70,13 @@ builder.Services.AddSingleton<IStartupBootstrap, StartupBootstrap>();
 
 var app = builder.Build();
 
-// 启动快照：把环境、监听地址、日志目录记到 logs/app。
-app.Logger.LogInformation(
-    "ShineMusic API starting | Environment={Environment} | ContentRoot={ContentRoot} | Urls={Urls} | LogsRoot={LogsRoot}",
+// 启动快照使用独立分类；实际监听地址、就绪和停止状态由宿主生命周期日志输出。
+var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup.Api");
+startupLogger.LogInformation(
+    "ShineMusic API starting | Environment={Environment} | WorkerMode={WorkerMode} | ContentRoot={ContentRoot} | LogsRoot={LogsRoot}",
     app.Environment.EnvironmentName,
+    hostedServiceMode,
     app.Environment.ContentRootPath,
-    builder.Configuration["Urls"] ?? "(default)",
     Path.Combine(app.Environment.ContentRootPath, "logs"));
 
 // Swagger UI 仅在开发环境暴露。
@@ -104,7 +106,8 @@ if (Directory.Exists(webDistPath))
     app.UseStaticFiles(new StaticFileOptions
     {
         FileProvider = distFileProvider,
-        RequestPath = ""
+        RequestPath = "",
+        OnPrepareResponse = WebStaticAssetCachePolicy.Apply
     });
 }
 
@@ -125,7 +128,8 @@ if (Directory.Exists(webDistPath))
             {
                 endpoints.MapFallbackToFile("index.html", new StaticFileOptions
                 {
-                    FileProvider = new PhysicalFileProvider(webDistPath)
+                    FileProvider = new PhysicalFileProvider(webDistPath),
+                    OnPrepareResponse = WebStaticAssetCachePolicy.Apply
                 });
             });
         });
@@ -156,8 +160,20 @@ if (args.Contains("--rescore-imports", StringComparer.OrdinalIgnoreCase))
 // ===== 启动引导：CodeFirst 建表 + 角色播种；媒体租约恢复由媒体组 HostedService 执行 =====
 // 抽成 IStartupBootstrap 后，WebApplicationFactory 集成测试
 // 可用 ConfigureTestServices 替换为 Noop，避免测试宿主连接真实 PostgreSQL / RabbitMQ。
-var startupBootstrap = app.Services.GetRequiredService<IStartupBootstrap>();
-await startupBootstrap.InitializeAsync(app.Services);
+var initializationTimer = Stopwatch.StartNew();
+try
+{
+    var startupBootstrap = app.Services.GetRequiredService<IStartupBootstrap>();
+    await startupBootstrap.InitializeAsync(app.Services);
+    startupLogger.LogInformation("Startup initialization completed | ElapsedMs={ElapsedMs}",
+        initializationTimer.ElapsedMilliseconds);
+}
+catch (Exception exception)
+{
+    startupLogger.LogError(exception, "Startup initialization failed | ElapsedMs={ElapsedMs}",
+        initializationTimer.ElapsedMilliseconds);
+    throw;
+}
 
 // ===== 命令行模式：--create-admin 创建管理员账号 =====
 // 可重复执行（不做“库中无用户”限制），重复的用户名/邮箱由 UserService 唯一性校验拦下。

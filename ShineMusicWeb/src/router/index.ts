@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { enforceIdleTimeout, isAdmin, isAuthenticated, restoreSession } from '@/services/session'
+import { authenticatedLoginRedirect } from '@/services/login-redirect'
 
 const routes: RouteRecordRaw[] = [
   {
@@ -7,6 +8,12 @@ const routes: RouteRecordRaw[] = [
     name: 'login',
     component: () => import('@/pages/auth/LoginView.vue'),
     meta: { title: '登录', public: true },
+  },
+  {
+    path: '/share/playlist/:token',
+    name: 'playlist-share',
+    component: () => import('@/pages/share/PlaylistShareView.vue'),
+    meta: { title: '分享歌单' },
   },
   {
     path: '/403',
@@ -18,6 +25,7 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: () => import('@/layouts/AdminLayout.vue'),
     redirect: '/dashboard',
+    meta: { requiresAdmin: true },
     children: [
       {
         path: 'dashboard',
@@ -130,14 +138,17 @@ router.beforeEach(async (to) => {
   const publicPage = to.meta.public === true
 
   if (publicPage) {
-    if (to.name === 'login' && isAuthenticated.value && isAdmin.value) return { name: 'dashboard' }
+    if (to.name === 'login' && isAuthenticated.value) {
+      const redirect = authenticatedLoginRedirect(to.query.redirect, isAdmin.value)
+      if (redirect) return redirect
+    }
     return true
   }
 
   if (!isAuthenticated.value) {
     return { name: 'login', query: { redirect: to.fullPath } }
   }
-  if (!isAdmin.value && to.name !== 'forbidden') {
+  if (to.meta.requiresAdmin === true && !isAdmin.value) {
     return { name: 'forbidden' }
   }
   return true
@@ -145,7 +156,8 @@ router.beforeEach(async (to) => {
 
 router.afterEach((to) => {
   const title = typeof to.meta.title === 'string' ? to.meta.title : ''
-  document.title = title ? `${title} · ShineMusic 管理后台` : 'ShineMusic 管理后台'
+  const brand = to.name === 'playlist-share' ? 'ShineMusic' : 'ShineMusic 管理后台'
+  document.title = title ? `${title} · ${brand}` : brand
 })
 
 export default router

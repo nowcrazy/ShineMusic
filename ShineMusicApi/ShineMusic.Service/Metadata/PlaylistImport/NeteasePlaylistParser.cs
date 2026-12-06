@@ -2,7 +2,7 @@
 // 主路径：GET 歌单页 HTML，提取 <textarea id="song-list-pre-data"> 内嵌的歌单 JSON
 // （tracks 全量含 name/artists[].name/album.name/duration(ms)/id）；
 // 兜底路径：/api/v6/playlist/detail（公开歌单免登录，tracks 字段名为 ar/al/dt）。
-// 支持 URL 形态：/playlist?id=xxx、/#/playlist?id=xxx、/playlist/xxx。
+// 支持长链接、163cn.tv 短链接及包含链接的分享文案。
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -15,6 +15,9 @@ public sealed partial class NeteasePlaylistParser(IHttpClientFactory httpClientF
     /// <summary>注册到 IHttpClientFactory 的命名客户端名称。</summary>
     public const string HttpClientName = "netease";
 
+    /// <summary>短链接使用独立、无平台凭据且禁止自动跳转的客户端。</summary>
+    public const string ShareHttpClientName = "netease-playlist-share";
+
     private const string PlaylistPageBase = "https://music.163.com/playlist";
     private const string PlaylistApiBase = "https://music.163.com/api/v6/playlist/detail";
     private const string SongDetailApiBase = "https://music.163.com/api/v3/song/detail";
@@ -26,14 +29,16 @@ public sealed partial class NeteasePlaylistParser(IHttpClientFactory httpClientF
     public string Platform => "netease";
 
     /// <inheritdoc />
-    public bool CanHandle(string url) =>
-        url.Contains("music.163.com", StringComparison.OrdinalIgnoreCase)
-        && url.Contains("playlist", StringComparison.OrdinalIgnoreCase);
+    public bool CanHandle(string url) => ExtractShareUri(url) is not null;
 
     /// <inheritdoc />
     public async Task<ParsedPlaylist> ParseAsync(string url, CancellationToken cancellationToken)
     {
-        var id = ExtractPlaylistId(url)
+        var uri = ExtractShareUri(url)
+            ?? throw new PlaylistParseException("无法从分享内容中识别网易云歌单链接。");
+        if (IsShortUri(uri))
+            uri = await ExpandShareUriAsync(uri, cancellationToken);
+        var id = ExtractPlaylistId(uri)
             ?? throw new PlaylistParseException("无法从链接中识别网易云歌单 ID。");
         var client = httpClientFactory.CreateClient(HttpClientName);
 
@@ -59,15 +64,87 @@ public sealed partial class NeteasePlaylistParser(IHttpClientFactory httpClientF
         return await ParseViaApiAsync(client, id, cancellationToken);
     }
 
-    /// <summary>从 URL 中提取歌单数字 Id（支持 ?id= 与 /playlist/{id} 两种形态）。</summary>
-    private static string? ExtractPlaylistId(string url)
+    private static bool IsShortUri(Uri uri) =>
+        string.Equals(uri.IdnHost, "163cn.tv", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAllowedShareUri(Uri uri, bool allowHttpPlaylist = false) =>
+        (uri.Scheme == Uri.UriSchemeHttps
+            || allowHttpPlaylist && uri.Scheme == Uri.UriSchemeHttp && !IsShortUri(uri))
+        && uri.IsDefaultPort && string.IsNullOrEmpty(uri.UserInfo)
+        && (IsShortUri(uri) || string.Equals(uri.IdnHost, "music.163.com", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>只从实际 URL 中识别域名，避免把文案或伪造域名当作平台链接。</summary>
+    private static Uri? ExtractShareUri(string text)
     {
-        var queryMatch = Regex.Match(url, @"[?&#]id=(\d+)");
-        if (queryMatch.Success)
-            return queryMatch.Groups[1].Value;
-        var pathMatch = Regex.Match(url, @"/playlist/(\d+)");
-        return pathMatch.Success ? pathMatch.Groups[1].Value : null;
+        foreach (Match match in ShareUrlRegex().Matches(System.Net.WebUtility.HtmlDecode(text)))
+        {
+            var value = match.Value.TrimEnd(')', ']', '}', ',', ';', '!', '。', '，', '；', '！', '、');
+            if (Uri.TryCreate(value, UriKind.Absolute, out var uri) && IsAllowedShareUri(uri, allowHttpPlaylist: true)
+                && (IsShortUri(uri) || ExtractPlaylistId(uri) is not null))
+                return uri;
+        }
+        return null;
     }
+
+    /// <summary>逐跳检查网易云分享地址；拿到歌单 ID 后仅由现有平台客户端读取歌单。</summary>
+    private async Task<Uri> ExpandShareUriAsync(Uri uri, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(20));
+        using var client = httpClientFactory.CreateClient(ShareHttpClientName);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            for (var hop = 0; hop < 5; hop++)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                if (!visited.Add(uri.AbsoluteUri))
+                    throw new PlaylistParseException("网易云分享链接跳转循环，请重新复制歌单链接。");
+                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+                if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)
+                    || response.Headers.Location is not { } location)
+                    throw new PlaylistParseException("网易云分享链接未返回有效跳转，请重新复制歌单链接。");
+                if (!Uri.TryCreate(uri, location, out var next) || !IsAllowedShareUri(next))
+                    throw new PlaylistParseException("网易云分享链接跳转目标无效，请使用网易云歌单链接。");
+                if (!IsShortUri(next))
+                {
+                    if (ExtractPlaylistId(next) is null)
+                        throw new PlaylistParseException("网易云分享链接未指向有效歌单，请确认分享的是歌单。");
+                    return next;
+                }
+                uri = next;
+            }
+            throw new PlaylistParseException("网易云分享链接跳转次数过多，请使用歌单长链接。");
+        }
+        catch (HttpRequestException)
+        {
+            throw new PlaylistParseException("无法展开网易云分享链接，请稍后重试或使用歌单长链接。");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new PlaylistParseException("网易云分享链接响应超时，请稍后重试或使用歌单长链接。");
+        }
+    }
+
+    /// <summary>从受支持的歌单路径提取正整数 ID，兼容移动端、哈希路由和路径 ID。</summary>
+    private static string? ExtractPlaylistId(Uri uri)
+    {
+        var path = uri.Fragment.StartsWith("#/", StringComparison.Ordinal) ? uri.Fragment[1..] : uri.PathAndQuery;
+        var match = PlaylistPathRegex().Match(path);
+        if (!match.Success) return null;
+        var id = match.Groups[1].Success ? match.Groups[1].Value : PlaylistIdRegex().Match(path).Groups[1].Value;
+        return long.TryParse(id, out var number) && number > 0
+            ? number.ToString(System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
+    [GeneratedRegex(@"https?://[^\s<>""'（）【】]+", RegexOptions.IgnoreCase, 1000)]
+    private static partial Regex ShareUrlRegex();
+
+    [GeneratedRegex(@"^/(?:m/)?playlist(?:/(\d+)(?:[/?#]|$)|(?:\?|$))", RegexOptions.None, 1000)]
+    private static partial Regex PlaylistPathRegex();
+
+    [GeneratedRegex(@"[?&]id=(\d+)(?:[&#]|$)", RegexOptions.None, 1000)]
+    private static partial Regex PlaylistIdRegex();
 
     /// <summary>提取歌单页中 song-list-pre-data 文本域的内容（HTML 实体解码）。</summary>
     private static string? ExtractEmbeddedJson(string html)

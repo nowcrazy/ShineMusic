@@ -22,6 +22,8 @@ yarn build:app
 
 这两个脚本先执行 `gen:icons` 生成 App 图标兼容层。`build:app` 输出 `dist/build/app/`，还需使用 HBuilderX 完成真机运行或云打包，才得到可安装 APK。命令行构建成功不代表 APK 原生能力已验收。安装包按根 README 的发布流程进入 GitHub Release，构建目录和安装包不纳入源码。
 
+如果标准调试基座在启动时出现 `WXBridge.nativeResetWXBridge` / `UnsatisfiedLinkError`，可先在仓库根目录执行 `./scripts/Start-AndroidDebugBase.ps1`。脚本通过正常应用入口启动已安装的基座，确认 `libweexcore.so` 已加载后，再从 HBuilderX 运行项目；保持基座开启。多台设备时传入 `-Device <adb设备编号>`，ADB 不在默认位置时传入 `-AdbPath <adb.exe路径>`。这是针对冷启动调试路径的绕过方式，不会清除应用数据，也不代表已修复基座原生代码；超时后应检查设备日志。
+
 ## API 地址与配置优先级
 
 首次在仓库根目录从 [config/hosts.example.json](../config/hosts.example.json) 复制 `config/hosts.json`，把 `server.origin` 改为实际 API 入口；本机配置文件不提交。手机中的 `localhost` 指向手机自身，所以真机必须使用手机可达的服务器或开发机 API 入口。

@@ -14,6 +14,9 @@ import { platformMessages } from './messages/platform'
 import { sourceDownloadMessages } from './messages/sourceDownload'
 import { playlistImportMessages } from './messages/playlistImport'
 import { editorialMessages } from './messages/editorial'
+import { homeDesignMessages } from './messages/homeDesign'
+import { catalogDirectoryMessages } from './messages/catalogDirectory'
+import { chartsMessages } from './messages/charts'
 import { loadLocale, saveLocale, isSupported } from './utils'
 import { DEFAULT_LOCALE, SUPPORTED, type Locale } from './config'
 
@@ -105,6 +108,9 @@ function buildAllMessages(): Record<string, unknown> {
     sourceDownloadMessages,
     playlistImportMessages,
     editorialMessages,
+    homeDesignMessages,
+    catalogDirectoryMessages,
+    chartsMessages,
   ]
   const out: Record<string, unknown> = {}
   for (const [locale, tree] of Object.entries(allMessages)) {

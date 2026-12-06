@@ -1,5 +1,5 @@
 // 职责：酷我音乐歌单解析器。歌单 API 使用匿名 Cookie 派生的 Secret 请求头，并按页返回曲目。
-// 支持 URL 形态：kuwo.cn/playlist_detail/{id}、kuwo.cn/playlist/{id}。
+// 支持官网、移动端 h5app 歌单长链接及包含这些链接的分享文案。
 
 using System.Globalization;
 using System.Net;
@@ -24,14 +24,14 @@ public sealed partial class KuwoPlaylistParser(IHttpClientFactory httpClientFact
     public string Platform => "kuwo";
 
     /// <inheritdoc />
-    public bool CanHandle(string url) =>
-        url.Contains("kuwo.cn", StringComparison.OrdinalIgnoreCase)
-        && url.Contains("playlist", StringComparison.OrdinalIgnoreCase);
+    public bool CanHandle(string url) => ExtractShareUri(url) is not null;
 
     /// <inheritdoc />
     public async Task<ParsedPlaylist> ParseAsync(string url, CancellationToken cancellationToken)
     {
-        var id = ExtractPlaylistId(url)
+        var uri = ExtractShareUri(url)
+            ?? throw new PlaylistParseException("无法从分享内容中识别酷我歌单链接。");
+        var id = ExtractPlaylistId(uri)
             ?? throw new PlaylistParseException("无法从链接中识别酷我歌单 ID。");
         var client = httpClientFactory.CreateClient(KuwoSourceProvider.HttpClientName);
         var pageUrl = $"{PlaylistPageBase}/{id}";
@@ -247,10 +247,16 @@ public sealed partial class KuwoPlaylistParser(IHttpClientFactory httpClientFact
         return $"{scientificMantissa}e{(scientificExponent >= 0 ? "+" : string.Empty)}{scientificExponent}";
     }
 
-    private static string? ExtractPlaylistId(string url)
+    private static Uri? ExtractShareUri(string text) => PlaylistShareLink.Extract(text, uri =>
+        PlaylistShareLink.IsWebUri(uri)
+        && PlaylistShareLink.IsHost(uri, "kuwo.cn", "www.kuwo.cn", "m.kuwo.cn")
+        && ExtractPlaylistId(uri) is not null);
+
+    private static string? ExtractPlaylistId(Uri uri)
     {
-        var match = PlaylistIdRegex().Match(url);
-        return match.Success ? match.Groups[1].Value : null;
+        var match = PlaylistIdRegex().Match(uri.AbsolutePath);
+        return match.Success && long.TryParse(match.Groups[1].Value, out var id) && id > 0
+            ? id.ToString(CultureInfo.InvariantCulture) : null;
     }
 
     private static string? GetTrackId(JsonElement song)
@@ -287,6 +293,6 @@ public sealed partial class KuwoPlaylistParser(IHttpClientFactory httpClientFact
         };
     }
 
-    [GeneratedRegex(@"/playlist(?:_detail)?/(\d+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^/(?:h5app/)?playlist(?:_detail)?/(\d+)/?$", RegexOptions.IgnoreCase, 1000)]
     private static partial Regex PlaylistIdRegex();
 }

@@ -4,13 +4,13 @@ import PageState from '@/components/PageState.vue'
 import PlayAllButton from '@/components/PlayAllButton.vue'
 /**
  * 歌单详情页：展示歌单信息与曲目，支持播放全部、添加曲目、重命名、删除歌单、移除单曲。
- * 进入参数（onLoad query）：id —— 歌单 ID（缺失时展示错误态）。
- * 对应后端接口：services/library 的 getPlaylist / renamePlaylist / deletePlaylist / removePlaylistTrack。
+ * 进入参数：id 为本人歌单；shareToken 为共享只读预览（保存副本复用整单导入）。
+ * 共享模式仅调用 playlist-shares 读取端点，不提供原歌单管理操作。
  */
-import { ref } from 'vue'
-import { onLoad, onShow, onUnload } from '@dcloudio/uni-app'
+import { computed, ref, watch } from 'vue'
+import { onHide, onLoad, onShow, onUnload } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
-import { ListMusic, Loader, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
+import { ListMusic, Loader, Pencil, Plus, Share2, Trash2, X } from 'lucide-vue-next'
 import TrackRow from '@/components/TrackRow.vue'
 import PlayerBar from '@/components/PlayerBar.vue'
 import CoverArt from '@/components/CoverArt.vue'
@@ -22,7 +22,10 @@ import {
   renamePlaylist,
 } from '@/services/library'
 import { playQueue } from '@/services/player'
-import { resolveUrl } from '@/services/http'
+import { captureApiContext, isApiContextCurrent, resolveUrl, subscribeApiContextChange } from '@/services/http'
+import { isAuthenticated, requireLogin, restoreSession, resumeSession, sessionStatus } from '@/services/session'
+import { createPlaylistShare, getPlaylistShare, playlistShareUrl } from '@/services/playlist-sharing'
+import { importPlaylist, rematchPlaylist } from '@/services/playlist-import'
 import type { ApiPlaylistDetail, ApiPlaylistPendingTrack, Track } from '@/types/music'
 
 const { t } = useI18n()
@@ -35,6 +38,17 @@ const pendings = ref<ApiPlaylistPendingTrack[]>([])
 const loading = ref(true)
 const loadError = ref(false)
 const managing = ref(false)
+const shareToken = ref('')
+const shared = computed(() => Boolean(shareToken.value))
+const sharing = ref(false)
+const savingCopy = ref(false)
+const rematching = ref(false)
+const actionBusy = computed(() => sharing.value || savingCopy.value || rematching.value)
+const pendingCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const pending of pendings.value) counts.set(pending.status, (counts.get(pending.status) ?? 0) + 1)
+  return [...counts].map(([status, count]) => ({ status, count }))
+})
 
 /** 列表行：正式曲目或待补齐条目（原歌单顺序合并渲染）。 */
 type Row = { kind: 'track'; track: Track } | { kind: 'pending'; pending: ApiPlaylistPendingTrack }
@@ -43,11 +57,30 @@ const rows = ref<Row[]>([])
 // 下载进行中的 pending 轮询定时器（8s）
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let refreshAfterPickingTracks = false
+let alive = true
+let pageActive = false
+let loadVersion = 0
+const stopContextSubscription = subscribeApiContextChange(() => {
+  loadVersion++
+  if (pollTimer) clearTimeout(pollTimer)
+  pollTimer = null
+  detail.value = null
+  tracks.value = []
+  pendings.value = []
+  rows.value = []
+  managing.value = false
+  sharing.value = savingCopy.value = rematching.value = false
+  loading.value = false
+  loadError.value = false
+})
+watch(isAuthenticated, (authenticated) => {
+  if (authenticated && pageActive && !loading.value && !detail.value && (playlistId.value || shareToken.value)) void load()
+})
 
 /** 按原歌单顺序合并正式曲目与 pending 行：pending.sortOrder 命中的槽位渲染 pending，否则顺序取下一首正式曲目。 */
 function buildRows() {
   const pendingBySlot = new Map(pendings.value.map((pending) => [pending.sortOrder, pending]))
-  const total = tracks.value.length + pendings.value.length
+  const total = pendings.value.reduce((size, pending) => Math.max(size, pending.sortOrder + 1), tracks.value.length + pendings.value.length)
   const merged: Row[] = []
   let cursor = 0
   for (let slot = 0; slot < total; slot++) {
@@ -66,22 +99,31 @@ function schedulePoll() {
     clearTimeout(pollTimer)
     pollTimer = null
   }
-  if (pendings.value.some((pending) => pending.status === 'pending' || pending.status === 'downloading')) {
+  if (pageActive && isAuthenticated.value && pendings.value.some((pending) => ['pending', 'queued', 'downloading', 'processing', 'importing', 'pending_publication'].includes(pending.status))) {
     pollTimer = setTimeout(() => void load(false), 8000)
   }
 }
 
-onUnload(() => {
+onHide(() => {
+  pageActive = false
   if (pollTimer) clearTimeout(pollTimer)
+  pollTimer = null
+})
+onUnload(() => {
+  alive = false
+  loadVersion++
+  if (pollTimer) clearTimeout(pollTimer)
+  stopContextSubscription()
 })
 
 /**
- * 解析 onLoad query：必须携带歌单 id，缺参进入错误态
- * @param options query，期望含 id
+ * 解析 onLoad query：必须携带本人歌单 id 或只读分享 token。
+ * @param options query，含 id 或 shareToken
  */
 onLoad((options) => {
   playlistId.value = options?.id ?? ''
-  if (!playlistId.value) {
+  shareToken.value = options?.shareToken ?? ''
+  if (!playlistId.value && !shareToken.value) {
     loadError.value = true
     loading.value = false
     return
@@ -91,9 +133,12 @@ onLoad((options) => {
 
 // 从添加曲目页返回时同步曲目和默认封面，首次进入仍由 onLoad 加载。
 onShow(() => {
-  if (!refreshAfterPickingTracks) return
-  refreshAfterPickingTracks = false
-  void load(false)
+  pageActive = true
+  if (refreshAfterPickingTracks || (!detail.value && !loading.value)) {
+    refreshAfterPickingTracks = false
+    void load()
+  } else if (shared.value && detail.value) void load(false)
+  else schedulePoll()
 })
 
 /**
@@ -102,10 +147,18 @@ onShow(() => {
  * 关键副作用：失败置 loadError；无论成败关闭 loading；合并 pending 行并按需排轮询
  */
 async function load(showLoading = true) {
+  if (!playlistId.value && !shareToken.value) { loading.value = false; loadError.value = true; return }
   if (showLoading) loading.value = true
   loadError.value = false
+  if (sessionStatus.value === 'unknown') await restoreSession()
+  else if (sessionStatus.value === 'unavailable') await resumeSession()
+  if (!alive) return
+  if (!isAuthenticated.value) { loading.value = false; return }
+  const context = captureApiContext()
+  const version = ++loadVersion
   try {
-    const result = await getPlaylist(playlistId.value)
+    const result = shared.value ? await getPlaylistShare(shareToken.value) : await getPlaylist(playlistId.value)
+    if (!alive || version !== loadVersion || !isApiContextCurrent(context)) return
     detail.value = result.detail
     tracks.value = result.tracks
     pendings.value = result.detail.pendingTracks ? [...result.detail.pendingTracks] : []
@@ -113,9 +166,15 @@ async function load(showLoading = true) {
     schedulePoll()
     uni.setNavigationBarTitle({ title: result.detail.name })
   } catch {
-    if (showLoading) loadError.value = true
+    if (alive && version === loadVersion && isApiContextCurrent(context)) {
+      loadError.value = true
+      detail.value = null
+      tracks.value = []
+      pendings.value = []
+      rows.value = []
+    }
   } finally {
-    loading.value = false
+    if (alive && version === loadVersion && isApiContextCurrent(context)) loading.value = false
   }
 }
 
@@ -124,17 +183,69 @@ function playAll() {
   if (tracks.value.length) playQueue(tracks.value)
 }
 
+async function handleShare() {
+  if (shared.value || actionBusy.value || !detail.value || !requireLogin()) return
+  const context = captureApiContext()
+  sharing.value = true
+  try {
+    const result = await createPlaylistShare(playlistId.value)
+    if (!alive || !isApiContextCurrent(context)) return
+    await new Promise<void>((resolve, reject) => {
+      uni.setClipboardData({ data: result.url, success: () => resolve(), fail: () => reject(new Error(t('playlistShare.shareFailed'))) })
+    })
+    if (alive && isApiContextCurrent(context)) uni.showToast({ title: t('playlistShare.shareCopied'), icon: 'none' })
+  } catch (error) {
+    if (alive && isApiContextCurrent(context)) uni.showToast({ title: error instanceof Error ? error.message : t('playlistShare.shareFailed'), icon: 'none' })
+  } finally {
+    if (alive && isApiContextCurrent(context)) sharing.value = false
+  }
+}
+
+async function handleSaveCopy() {
+  if (!shared.value || actionBusy.value || !detail.value || !requireLogin()) return
+  const context = captureApiContext()
+  savingCopy.value = true
+  try {
+    const result = await importPlaylist(playlistShareUrl(`/share/playlist/${shareToken.value}`), detail.value.name, true)
+    if (!alive || !isApiContextCurrent(context)) return
+    uni.showToast({ title: t('importPage.success', { matched: result.matched, pending: result.pending }), icon: 'none', duration: 2500 })
+    uni.navigateTo({ url: `/pages/playlist/detail?id=${encodeURIComponent(result.playlistId)}` })
+  } catch (error) {
+    if (alive && isApiContextCurrent(context)) uni.showToast({ title: error instanceof Error ? error.message : t('playlistShare.saveFailed'), icon: 'none' })
+  } finally {
+    if (alive && isApiContextCurrent(context)) savingCopy.value = false
+  }
+}
+
+async function handleRematch() {
+  if (shared.value || actionBusy.value || !pendings.value.length || !requireLogin()) return
+  const context = captureApiContext()
+  rematching.value = true
+  try {
+    const result = await rematchPlaylist(playlistId.value)
+    if (!alive || !isApiContextCurrent(context)) return
+    uni.showToast({ title: t('playlistPage.rematchSuccess', { ...result }), icon: 'none', duration: 3000 })
+    await load(false)
+  } catch (error) {
+    if (alive && isApiContextCurrent(context)) uni.showToast({ title: error instanceof Error ? error.message : t('playlistPage.rematchFailed'), icon: 'none' })
+  } finally {
+    if (alive && isApiContextCurrent(context)) rematching.value = false
+  }
+}
+
 /**
  * 重命名歌单：可编辑 Modal 弹窗，校验名称非空后提交并重新加载详情
  */
 function handleRename() {
+  if (shared.value || !detail.value || !requireLogin()) return
+  const context = captureApiContext()
   uni.showModal({
     title: t('playlistPage.renameTitle'),
     editable: true,
     content: detail.value?.name,
     placeholderText: t('playlistPage.namePlaceholder'),
     success: async ({ confirm, content }) => {
-      if (!confirm) return
+      if (!confirm || !alive || !isApiContextCurrent(context)) return
       const name = (content ?? '').trim()
       if (!name) {
         uni.showToast({ title: t('playlistPage.nameRequired'), icon: 'none' })
@@ -155,13 +266,15 @@ function handleRename() {
  * 删除歌单：危险操作二次确认（红色确认按钮），成功后延迟返回上一页
  */
 function handleDelete() {
+  if (shared.value || !detail.value || !requireLogin()) return
+  const context = captureApiContext()
   uni.showModal({
     title: t('playlistPage.deleteTitle'),
     content: t('playlistPage.deleteConfirm', { name: detail.value?.name ?? '' }),
     confirmText: t('playlistPage.delete'),
     confirmColor: '#d0553a',
     success: async ({ confirm }) => {
-      if (!confirm) return
+      if (!confirm || !alive || !isApiContextCurrent(context)) return
       try {
         await deletePlaylist(playlistId.value)
         uni.showToast({ title: t('playlistPage.deleted'), icon: 'none' })
@@ -175,6 +288,7 @@ function handleDelete() {
 
 /** 跳转“挑选歌曲”页，并透传当前歌单 id */
 function goPickTracks() {
+  if (shared.value || !requireLogin()) return
   refreshAfterPickingTracks = true
   uni.navigateTo({ url: `/pages/playlist/pick-track?id=${playlistId.value}` })
 }
@@ -185,6 +299,7 @@ function goPickTracks() {
  * 关键副作用：接口成功后移除该行，再刷新详情以同步首曲变化后的默认封面
  */
 async function handleRemove(track: Track) {
+  if (shared.value || !requireLogin()) return
   try {
     await removePlaylistTrack(playlistId.value, track.id)
     tracks.value = tracks.value.filter((item) => item.id !== track.id) // 成功后本地移除
@@ -195,13 +310,22 @@ async function handleRemove(track: Track) {
   }
 }
 
-/** 待补齐行状态文案：downloading/pending/no_source/failed。 */
+/** 未完成条目展示实际阶段；未知状态保留服务端原值。 */
 function pendingStatusText(status: string) {
   switch (status) {
     case 'downloading': return t('playlistPage.pendingDownloading')
-    case 'pending': return t('playlistPage.pendingWaiting')
+    case 'pending':
+    case 'queued': return t('playlistPage.pendingWaiting')
     case 'no_source': return t('playlistPage.pendingNoSource')
-    default: return t('playlistPage.pendingFailed')
+    case 'missing': return t('playlistPage.pendingMissing')
+    case 'needs_review':
+    case 'pending_review': return t('playlistPage.pendingNeedsReview')
+    case 'processing':
+    case 'importing':
+    case 'pending_publication': return t('playlistPage.pendingProcessing')
+    case 'skipped': return t('playlistPage.pendingSkipped')
+    case 'failed': return t('playlistPage.pendingFailed')
+    default: return status
   }
 }
 
@@ -210,6 +334,7 @@ function pendingStatusText(status: string) {
  * 关键副作用：接口成功后直接本地过滤掉该行（成功即更新，失败保留并 toast）
  */
 async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
+  if (shared.value || !requireLogin()) return
   try {
     await removePlaylistPendingTrack(playlistId.value, pending.id)
     pendings.value = pendings.value.filter((item) => item.id !== pending.id)
@@ -223,7 +348,11 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
 <template>
   <scroll-view class="detail-page" scroll-y :show-scrollbar="false">
     <!-- 加载中 / 失败或不存在 的状态提示 -->
-    <PageState v-if="loading" class="state-text" :text="t('playlistPage.loading')" />
+    <PageState v-if="!isAuthenticated" class="state-text" :text="sessionStatus === 'anonymous' ? t('playlistShare.loginRequired') : t('services.sessionUnavailable')">
+      <button v-if="sessionStatus === 'anonymous'" class="secondary-action" @tap="requireLogin">{{ t('nav.login') }}</button>
+      <button v-else class="secondary-action" @tap="load()">{{ t('app.retry') }}</button>
+    </PageState>
+    <PageState v-else-if="loading" class="state-text" :text="t('playlistPage.loading')" />
     <PageState v-else-if="loadError || !detail" class="state-text" :text="t('playlistPage.notFound')"><button class="secondary-action" @tap="load()">{{ t('app.retry') }}</button></PageState>
     <template v-else>
       <!-- 歌单头部：封面、名称、简介与操作组（播放/添加/重命名/删除） -->
@@ -234,17 +363,25 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
         <text class="detail-title">{{ detail.name }}</text>
         <text v-if="detail.description" class="detail-sub">{{ detail.description }}</text>
         <text class="detail-meta">{{ t('catalog.trackCount', { count: rows.length }) }}</text>
+        <text class="detail-meta playable-count">{{ t('playlistPage.playableCount', { count: tracks.length }) }}</text>
+        <text v-if="shared" class="detail-sub shared-notice">{{ t('playlistShare.readOnly') }}</text>
         <view class="header-actions">
           <PlayAllButton v-if="tracks.length" class="play-all" :label="t('playlistPage.playAll')" @play="playAll" />
-          <button class="secondary-action" @tap="goPickTracks"><Plus :size="18" />{{ t('playlistPage.addTracks') }}</button>
+          <button v-if="!shared" class="secondary-action" @tap="goPickTracks"><Plus :size="18" />{{ t('playlistPage.addTracks') }}</button>
+          <button v-if="!shared" class="secondary-action share-button" :disabled="actionBusy" :aria-disabled="actionBusy" @tap="handleShare"><Share2 :size="18" />{{ sharing ? t('playlistShare.sharing') : t('playlistShare.share') }}</button>
+          <button v-else class="secondary-action save-copy" :disabled="actionBusy" :aria-disabled="actionBusy" @tap="handleSaveCopy">{{ savingCopy ? t('playlistShare.saving') : t('playlistShare.saveCopy') }}</button>
         </view>
       </view>
-      <view class="management-bar">
+      <view v-if="!shared" class="management-bar">
         <button class="secondary-action" :aria-expanded="managing" @tap="managing = !managing">{{ managing ? t('wallpaper.done') : t('app.edit') }}</button>
         <template v-if="managing">
           <button class="secondary-action" @tap="handleRename"><Pencil :size="16" />{{ t('playlistPage.renameTitle') }}</button>
           <button class="secondary-action danger" @tap="handleDelete"><Trash2 :size="16" />{{ t('playlistPage.delete') }}</button>
         </template>
+      </view>
+      <view v-if="pendings.length" class="pending-summary" role="status">
+        <text v-for="item in pendingCounts" :key="item.status">{{ t('playlistPage.pendingCount', { status: pendingStatusText(item.status), count: item.count }) }}</text>
+        <button v-if="!shared" class="secondary-action" :disabled="actionBusy" :aria-disabled="actionBusy" @tap="handleRematch">{{ rematching ? t('playlistPage.rematching') : t('playlistPage.rematch') }}</button>
       </view>
       <!-- 曲目列表：正式曲目与 pending 待补齐行按原歌单顺序合并；空歌单展示空态与添加入口 -->
       <view class="detail-list">
@@ -253,7 +390,7 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
             <view class="row-main">
               <TrackRow :track="row.track" :index="index" :queue="tracks" />
             </view>
-            <button v-if="managing" class="remove-button" :aria-label="t('playlistPage.delete')" @tap.stop="handleRemove(row.track)"><X :size="15" /></button>
+            <button v-if="managing && !shared" class="remove-button" :aria-label="t('playlistPage.delete')" @tap.stop="handleRemove(row.track)"><X :size="15" /></button>
           </view>
           <!-- pending 行：灰色不可播放，展示下载状态；发布完成后轮询自动转正 -->
           <view v-else class="removable-row">
@@ -270,12 +407,12 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
                 </view>
               </view>
             </view>
-            <button v-if="managing" class="remove-button" :aria-label="t('playlistPage.delete')" @tap.stop="handleRemovePending(row.pending)"><X :size="15" /></button>
+            <button v-if="managing && !shared" class="remove-button" :aria-label="t('playlistPage.delete')" @tap.stop="handleRemovePending(row.pending)"><X :size="15" /></button>
           </view>
         </template>
         <view v-if="!rows.length" class="empty-tip">
           <text>{{ t('playlistPage.empty') }}</text>
-          <view class="add-button" @tap="goPickTracks"><Plus :size="15" /><text>{{ t('playlistPage.addTracks') }}</text></view>
+          <view v-if="!shared" class="add-button" @tap="goPickTracks"><Plus :size="15" /><text>{{ t('playlistPage.addTracks') }}</text></view>
         </view>
       </view>
       <PlayerBottomSpacer />
@@ -330,4 +467,7 @@ async function handleRemovePending(pending: ApiPlaylistPendingTrack) {
 button::after { border: 0; }
 .management-bar { margin-top: 24px; }
 @media(min-width:800px) { .detail-page { padding: 32px 32px 0; } .detail-header { grid-template-columns: 180px minmax(0,1fr); } .playlist-art { width: 180px; height: 180px; } .detail-title { font-size: 32px; } }
+.pending-summary { display: flex; align-items: center; gap: 16rpx; flex-wrap: wrap; margin-top: 24rpx; color: var(--sm-text-2); font-size: 24rpx; }
+.shared-notice, .playable-count { grid-column: 1 / -1; }
+button[disabled] { opacity: .5; }
 </style>

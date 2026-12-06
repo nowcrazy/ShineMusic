@@ -108,8 +108,9 @@ export default defineConfig(({ command, mode }) => {
     server.origin || server.apiOrigin || server.appApiOrigin || server.webOrigin || ''
   const apiTarget = process.env.SM_DEV_API_TARGET || serverOrigin || `http://127.0.0.1:${apiPort}`;
 
-  // 开发：走 Vite 代理，天然同源；生产：独立站点直连 API（CORS 白名单由后端放行）。
-  const apiBase = mode === 'production' ? serverOrigin : ''
+  // API 托管的 Web 使用当前访问来源，本机、局域网和 HTTPS 反代入口共用产物。
+  // 只有独立部署到另一站点时，才显式指定 SM_WEB_API_BASE 并配置后端 CORS。
+  const apiBase = mode === 'production' ? (process.env.SM_WEB_API_BASE || '') : ''
 
   return {
     base: '/',
@@ -147,7 +148,9 @@ export default defineConfig(({ command, mode }) => {
     },
     build: {
       outDir: 'dist',
-      emptyOutDir: true,
+      // API serves this directory directly: open tabs still reference earlier hashed chunks.
+      // Keep those immutable files when rebuilding; index.html will point new visits at the new build.
+      emptyOutDir: false,
       chunkSizeWarningLimit: 1600,
     },
     css: {

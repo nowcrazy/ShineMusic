@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using ShineMusic.Api.Extensions;
 using ShineMusic.Model.Options;
+using ShineMusic.Service.PlaylistImport;
 using ShineMusic.Service.SourceDownload;
 using Xunit;
 
@@ -11,6 +12,8 @@ public sealed class AudioHttpClientIsolationTests
     [Theory]
     [InlineData(HttpAudioUrlResolver.HttpClientName, false)]
     [InlineData(HttpAudioUrlResolver.DownloadHttpClientName, true)]
+    [InlineData(NeteasePlaylistParser.ShareHttpClientName, false)]
+    [InlineData(PlaylistShareLink.HttpClientName, false)]
     public void Audio_clients_use_the_public_transport_without_platform_credentials(string name, bool allowRedirect)
     {
         var services = new ServiceCollection();

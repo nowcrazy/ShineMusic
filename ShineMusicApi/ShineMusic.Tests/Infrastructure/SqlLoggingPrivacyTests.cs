@@ -5,9 +5,23 @@ using Xunit;
 
 namespace ShineMusic.Tests.Infrastructure;
 
-/// <summary>直接执行生产 AOP 回调验证日志隐私，不打开数据库连接。</summary>
-public sealed class SqlLoggingPrivacyTests
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class SqlLoggingPrivacyCollection
 {
+    public const string Name = "SQL logging privacy";
+}
+
+/// <summary>直接执行生产 AOP 回调验证日志隐私，不打开数据库连接。</summary>
+[Collection(SqlLoggingPrivacyCollection.Name)]
+public sealed class SqlLoggingPrivacyTests : IDisposable
+{
+    private const string LegacyTimestampSwitch = "Npgsql.EnableLegacyTimestampBehavior";
+    private readonly bool _originalLegacyTimestampBehavior =
+        AppContext.TryGetSwitch(LegacyTimestampSwitch, out var enabled) && enabled;
+
+    // AppContext cannot unset a switch; an absent switch is restored to its disabled behavior.
+    public void Dispose() => AppContext.SetSwitch(LegacyTimestampSwitch, _originalLegacyTimestampBehavior);
+
     [Fact]
     public void Sql_log_keeps_template_and_parameter_names_without_formatting_values()
     {
@@ -29,6 +43,7 @@ public sealed class SqlLoggingPrivacyTests
         db.CurrentConnectionConfig.AopEvents.OnLogExecuting(sql, parameters);
 
         var message = Assert.Single(factory.Logger.Messages);
+        Assert.Equal(LogLevel.Debug, Assert.Single(factory.Logger.Levels));
         Assert.Contains(sql, message);
         Assert.Contains("ParameterNames: @email; @token; @long_value; @opaque", message);
         Assert.DoesNotContain(email, message);
@@ -48,22 +63,31 @@ public sealed class SqlLoggingPrivacyTests
         db.CurrentConnectionConfig.AopEvents.OnLogExecuting("SELECT 1", useNull ? null! : []);
 
         var message = Assert.Single(factory.Logger.Messages);
+        Assert.Equal(LogLevel.Debug, Assert.Single(factory.Logger.Levels));
         Assert.Contains("SELECT 1", message);
         Assert.Contains("ParameterNames: (none)", message);
     }
 
-    [Fact]
-    public void Disabled_logging_does_not_emit_a_sql_record()
+    [Theory]
+    [InlineData(LogLevel.Information)]
+    [InlineData(LogLevel.None)]
+    public void Disabled_debug_logging_skips_sql_but_still_resets_legacy_timestamp_behavior(LogLevel minimumLevel)
     {
         using var factory = new CapturingLoggerFactory();
-        factory.Logger.Enabled = false;
+        factory.Logger.MinimumLevel = minimumLevel;
         using var db = CreateClient(factory);
         var opaque = new UnformattableValue();
+        Assert.False(factory.Logger.IsEnabled(LogLevel.Debug));
+        Assert.Equal(minimumLevel == LogLevel.Information, factory.Logger.IsEnabled(LogLevel.Information));
+        AppContext.SetSwitch(LegacyTimestampSwitch, true);
 
         db.CurrentConnectionConfig.AopEvents.OnLogExecuting("SELECT @value", [new SugarParameter("@value", opaque)]);
 
         Assert.Empty(factory.Logger.Messages);
+        Assert.Empty(factory.Logger.Levels);
         Assert.False(opaque.WasFormatted);
+        Assert.True(AppContext.TryGetSwitch(LegacyTimestampSwitch, out var legacyTimestampBehavior));
+        Assert.False(legacyTimestampBehavior);
     }
 
     [Fact]
@@ -103,11 +127,12 @@ public sealed class SqlLoggingPrivacyTests
     private sealed class CapturingLogger : ILogger
     {
         public List<string> Messages { get; } = [];
-        public bool Enabled { get; set; } = true;
+        public List<LogLevel> Levels { get; } = [];
+        public LogLevel MinimumLevel { get; set; } = LogLevel.Debug;
         public bool ThrowOnLog { get; set; }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-        public bool IsEnabled(LogLevel logLevel) => Enabled;
+        public bool IsEnabled(LogLevel logLevel) => logLevel != LogLevel.None && logLevel >= MinimumLevel;
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
             Func<TState, Exception?, string> formatter)
@@ -115,6 +140,7 @@ public sealed class SqlLoggingPrivacyTests
             if (ThrowOnLog)
                 throw new InvalidOperationException("Injected log failure.");
             Messages.Add(formatter(state, exception));
+            Levels.Add(logLevel);
         }
     }
 }

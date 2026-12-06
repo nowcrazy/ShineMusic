@@ -293,7 +293,10 @@ public sealed class SourceDownloadService(
     internal static IdentityDecision EvaluateFallback(TrackIdentity expected, TrackIdentity actual)
     {
         var forward = TrackIdentityMatcher.Evaluate(expected, actual);
-        return forward.Verdict != IdentityVerdict.Matched ? forward : TrackIdentityMatcher.Evaluate(actual, expected);
+        // Reverse checks protect the recording/artist identity, but must not turn optional
+        // metadata supplied only by the candidate into a new requirement on the request.
+        var reverseExpected = string.IsNullOrWhiteSpace(expected.AlbumTitle) ? actual with { AlbumTitle = null } : actual;
+        return forward.Verdict != IdentityVerdict.Matched ? forward : TrackIdentityMatcher.Evaluate(reverseExpected, expected);
     }
 
     /// <summary>
@@ -353,19 +356,12 @@ public sealed class SourceDownloadJob(
     private static readonly TimeSpan[] AutoRetryBackoffs =
         [TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(10)];
 
-    /// <summary>
-    /// 频控专用快速退避节奏：第 1/2/3 次分别等待 15s / 30s / 60s。
-    /// 适用于酷狗等平台的 errcode:1002「操作太频繁」——封禁是瞬时条件，
-    /// 应更快重试而非等待 2min/10min 把任务拖死。
-    /// </summary>
-    private static readonly TimeSpan[] RateLimitBackoffs =
-        [TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1)];
-
-    /// <summary>判定异常是否由平台频控引起（酷狗等平台返回 errcode:1002 / "操作太频繁"）。</summary>
+    /// <summary>Legacy providers still signal throttling with a fixed unavailable message.</summary>
     private static bool IsRateLimited(Exception exception) =>
-        exception is SourceUnavailableException unavailable
-        && (unavailable.Message.Contains("频控", StringComparison.Ordinal)
-            || unavailable.Message.Contains("操作太频繁", StringComparison.Ordinal));
+        exception is AudioUrlResolutionException { ReasonCode: "resolver_rate_limited" }
+        || exception is SourceUnavailableException unavailable
+            && (unavailable.Message.Contains("频控", StringComparison.Ordinal)
+                || unavailable.Message.Contains("操作太频繁", StringComparison.Ordinal));
 
     /// <summary>跨源时长佐证的按任务记忆化缓存（job 实例随消息 DI 作用域创建，天然任务级隔离）。</summary>
     private long? _crossSourceDurationMs;
@@ -475,7 +471,8 @@ public sealed class SourceDownloadJob(
                     {
                         // Bound diagnostic storage independently of endpoint count; never include request data.
                         if (resolutionDiagnostics.Count < 64)
-                            resolutionDiagnostics.Add(new(diagnostic.Stage, diagnostic.Code, diagnostic.HttpStatus, diagnostic.CandidateCount));
+                            resolutionDiagnostics.Add(new(diagnostic.Stage, diagnostic.Code, diagnostic.HttpStatus,
+                                diagnostic.CandidateCount, diagnostic.ResolverId));
                     }).GetAsyncEnumerator(executionToken);
                 while (true)
                 {
@@ -710,6 +707,7 @@ public sealed class SourceDownloadJob(
             MetadataMerge.RecordExisting(item, "cover", item.ArtworkStorageKey, task.SourceProvider, task.ProviderTrackId);
             // 批次、条目、状态与导入触发事件同事务提交。
             Guid handoffOutboxId;
+            var beforeHandoff = (task.Status, task.NextRetryAtUtc, task.ImportItemId, task.UpdatedAtUtc);
             await db.Ado.BeginTranAsync();
             try
             {
@@ -726,6 +724,9 @@ public sealed class SourceDownloadJob(
             }
             catch
             {
+                // SQL rollback does not restore this tracked in-memory object. Failure persistence
+                // must not re-save a link to the import item that the transaction is removing.
+                (task.Status, task.NextRetryAtUtc, task.ImportItemId, task.UpdatedAtUtc) = beforeHandoff;
                 await db.Ado.RollbackTranAsync();
                 throw;
             }
@@ -759,6 +760,8 @@ public sealed class SourceDownloadJob(
             var (code, message) = exception switch
             {
                 SourceDuplicateException => (ErrorCodes.SourceDuplicate, "This track already exists in the library or import queue."),
+                AudioUrlResolutionException resolution =>
+                    (resolution.IsTransient ? ErrorCodes.SourceDownloadFailed : ErrorCodes.SourceUnavailable, resolution.Message),
                 SourceCandidateUnavailableException unavailable => (ErrorCodes.SourceUnavailable, unavailable.Message),
                 SourceUnavailableException unavailable => (ErrorCodes.SourceUnavailable, unavailable.Message),
                 SourceDownloadTooLargeException => (ErrorCodes.UploadTooLarge, "The downloaded file exceeded the configured size limit."),
@@ -776,27 +779,38 @@ public sealed class SourceDownloadJob(
             var candidates = LoadCandidateList(task);
             var currentCandidateIndex = task.AttemptIndex ?? 0;
             var failure = exception as SourceCandidateUnavailableException;
+            var resolverFailure = exception as AudioUrlResolutionException;
             if (failure is null && failureStage == "resolve" && attemptDiagnostics.ResolutionErrors == 0)
                 attemptDiagnostics = attemptDiagnostics with { ResolutionErrors = 1 };
             if (failure?.Stage == "audio_validation" && attemptDiagnostics.AudioRejectedCandidates == 0)
                 attemptDiagnostics = attemptDiagnostics with { AudioRejectedCandidates = 1 };
             RecordAttemptError(task, currentCandidateIndex, task.SourceProvider!, code, message,
-                failure?.ReasonCode ?? (failureStage == "resolve" ? "resolution_exception"
+                failure?.ReasonCode ?? resolverFailure?.ReasonCode ?? (IsRateLimited(exception) ? "provider_rate_limited"
+                    : failureStage == "resolve" ? "resolution_exception"
                     : failureStage == "download" ? "download_exception" : code),
                 failure?.Stage ?? failureStage, attemptDiagnostics);
 
             // 自动重试策略：
-            //   - 瞬时故障（网络抖动、频控）→ 同 candidate 内指数退避重试（30s/2min/10min，频控用 15s/30s/60s）；
+            //   - 瞬时故障（网络抖动、频控、解析服务 5xx）→ 同 candidate 内有界退避重试；
             //   - 永久/不可恢复错误（资源不可用、占位文件、已下架）→ 直接换源，不浪费重试配额；
             //   - 每个 candidate 最多 3 次 AutoRetry；所有 candidate 都耗尽才转 failed。
             var retryable = exception is not SourceDuplicateException and not SourceDownloadTooLargeException;
-            var isTransient = retryable && exception is HttpRequestException or TimeoutException or TaskCanceledException;
+            var isTransient = retryable && (exception switch
+            {
+                AudioUrlResolutionException resolution => resolution.IsTransient,
+                HttpRequestException request => request.StatusCode is null
+                    || AudioUrlResolutionException.IsTransientStatus(request.StatusCode.Value),
+                TimeoutException or TaskCanceledException => true,
+                _ => IsRateLimited(exception)
+            });
 
             if (isTransient && task.AutoRetryCount < MaxAutoRetries)
             {
                 // 同 candidate 的瞬时故障自动重试（指数退避定点重排）。
-                var backoffs = IsRateLimited(exception) ? RateLimitBackoffs : AutoRetryBackoffs;
-                var nextRetryAt = DateTime.UtcNow + backoffs[Math.Min(task.AutoRetryCount, backoffs.Length - 1)];
+                var backoff = AutoRetryBackoffs[Math.Min(task.AutoRetryCount, AutoRetryBackoffs.Length - 1)];
+                var nextRetryAt = DateTime.UtcNow + backoff + TimeSpan.FromMilliseconds(Random.Shared.NextDouble() * backoff.TotalMilliseconds * 0.2);
+                if (resolverFailure?.RetryAtUtc is { } earliest && earliest.UtcDateTime > nextRetryAt)
+                    nextRetryAt = earliest.UtcDateTime;
                 task.AutoRetryCount++;
                 task.Status = ExternalDownloadTaskStatuses.Queued;
                 task.NextRetryAtUtc = nextRetryAt;
@@ -816,10 +830,11 @@ public sealed class SourceDownloadJob(
             // One bounded, durable discovery pass after all saved candidates are exhausted. This also
             // repairs legacy/single-source tasks without creating a second task or re-searching forever.
             if (retryable && !downloadVerified && nextCandidateIndex >= candidates.Count
-                && !ReadAttemptErrors(task).Any(error => error.FallbackDiscoveryAttempted))
+                && !ReadAttemptErrors(task).Any(error => error.RetryRoundId == task.RetryRoundId && error.FallbackDiscoveryAttempted))
             {
                 var errors = ReadAttemptErrors(task);
-                var errorIndex = errors.FindIndex(error => error.AttemptIndex == currentCandidateIndex);
+                var errorIndex = errors.FindIndex(error => error.AttemptIndex == currentCandidateIndex
+                    && error.RetryRoundId == task.RetryRoundId);
                 if (errorIndex >= 0)
                     errors[errorIndex] = errors[errorIndex] with { FallbackDiscoveryAttempted = true, FallbackDiscoveryOutcome = "started" };
                 task.AttemptErrorsJson = JsonSerializer.Serialize(errors);
@@ -920,7 +935,7 @@ public sealed class SourceDownloadJob(
                 taskId, candidates.Count, finalMessage);
             task.Status = ExternalDownloadTaskStatuses.Failed;
             task.NextRetryAtUtc = null;
-            task.ErrorCode = ErrorCodes.SourceUnavailable;
+            task.ErrorCode = code;
             task.ErrorMessage = finalMessage;
             task.UpdatedAtUtc = DateTime.UtcNow;
             await SaveTaskAsync(task, attemptId, executionToken);
@@ -1001,11 +1016,12 @@ public sealed class SourceDownloadJob(
             try { errors = JsonSerializer.Deserialize<List<AttemptErrorEntry>>(task.AttemptErrorsJson) ?? []; }
             catch (JsonException) { errors = []; }
         }
-        // 同一 index 可能重试多次，只保留最近一次。
-        var previous = errors.FirstOrDefault(error => error.AttemptIndex == attemptIndex);
-        errors.RemoveAll(e => e.AttemptIndex == attemptIndex);
+        // 同轮次的同一候选只保留最近一次；旧轮次的诊断不参与本轮执行控制。
+        var previous = errors.FirstOrDefault(error => error.AttemptIndex == attemptIndex && error.RetryRoundId == task.RetryRoundId);
+        errors.RemoveAll(error => error.AttemptIndex == attemptIndex && error.RetryRoundId == task.RetryRoundId);
         errors.Add(new AttemptErrorEntry(provider, attemptIndex, code, message, reasonCode, stage, diagnostics,
-            previous?.FallbackDiscoveryAttempted ?? false, previous?.FallbackDiscoveryOutcome, previous?.FallbackCandidatesFound ?? 0));
+            previous?.FallbackDiscoveryAttempted ?? false, previous?.FallbackDiscoveryOutcome,
+            previous?.FallbackCandidatesFound ?? 0, task.RetryRoundId));
         task.AttemptErrorsJson = JsonSerializer.Serialize(errors);
     }
 
@@ -1021,6 +1037,7 @@ public sealed class SourceDownloadJob(
             try { errors = JsonSerializer.Deserialize<List<AttemptErrorEntry>>(task.AttemptErrorsJson) ?? []; }
             catch (JsonException) { errors = []; }
         }
+        errors = errors.Where(error => error.RetryRoundId == task.RetryRoundId).ToList();
         if (errors.Count == 0)
             return "所有候选音源均不可下载。";
         var details = errors
@@ -1054,7 +1071,8 @@ public sealed class SourceDownloadJob(
     /// <summary>单候选尝试的错误记录（AttemptErrorsJson 的条目类型）。</summary>
     private sealed record AttemptErrorEntry(string Provider, int AttemptIndex, string ErrorCode, string Message,
         string? ReasonCode = null, string? Stage = null, DownloadAttemptDiagnostics? Diagnostics = null,
-        bool FallbackDiscoveryAttempted = false, string? FallbackDiscoveryOutcome = null, int FallbackCandidatesFound = 0);
+        bool FallbackDiscoveryAttempted = false, string? FallbackDiscoveryOutcome = null, int FallbackCandidatesFound = 0,
+        Guid? RetryRoundId = null);
 
     private static List<AttemptErrorEntry> ReadAttemptErrors(ExternalDownloadTask task)
     {

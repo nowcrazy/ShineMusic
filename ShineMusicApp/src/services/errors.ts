@@ -119,8 +119,9 @@ const MESSAGE_KEYS: Record<string, string> = {
 export function describeError(error: unknown, fallback = t('errors.operationFailed')): string {
   if (!(error instanceof ApiError)) return fallback
 
-  // 网络层：status 0 表示请求没到达后端，message 是 uni.app 的底层 errMsg，不适合展示
-  if (error.status === 0 || error.code === NETWORK_ERROR_CODE) {
+  // Only transport failures contain uni.app's raw errMsg. Local URL/trust errors
+  // also use status 0, but already carry a useful localized explanation.
+  if (error.code === NETWORK_ERROR_CODE) {
     return t('errors.networkUnreachable')
   }
   if (error.status === 429) return t(MESSAGE_KEYS[ErrorCodes.RateLimited])

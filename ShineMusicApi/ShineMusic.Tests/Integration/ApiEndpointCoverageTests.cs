@@ -17,7 +17,7 @@ namespace ShineMusic.Tests.Integration;
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
 {
-    private const int ExpectedOperationCount = 178;
+    private const int ExpectedOperationCount = 181;
     private static readonly Guid MissingId = Guid.Parse("77777777-7777-7777-7777-777777777777");
     private readonly ApiTestHost _host;
 

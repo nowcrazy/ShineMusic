@@ -220,3 +220,6 @@ export interface Track {
   mood?: string
 }
 
+
+/** Public internal and external chart contracts, generated from backend records. */
+export type { ApiChart, ApiChartEntry, ApiChartsResponse, ApiExternalChart, ApiExternalChartEntry, ApiExternalCharts } from './api.generated'

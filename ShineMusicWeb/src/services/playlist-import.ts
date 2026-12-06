@@ -1,5 +1,5 @@
 /**
- * 歌单解析服务：粘贴外部平台歌单链接 → 解析预览（含曲库匹配标记）→ 加入下载队列或导入歌单。
+ * 歌单解析服务：支持外部平台分享及本系统 canonical 分享链接，预览后整单创建或仅下载所选缺失曲目。
  *
  * 对齐后端 /api/v1/me/playlist-imports 端点（登录用户可用，受 UserCollections 开关控制）：
  * - POST /parse   解析歌单，逐曲标记是否已匹配曲库
@@ -9,7 +9,7 @@
 import { API_PREFIX, request } from './http'
 
 /** 平台标识（与后端 IPlaylistParser.Platform 对齐） */
-export type PlaylistImportPlatform = 'netease' | 'qqmusic' | 'kuwo' | 'kugou' | 'ytmusic'
+export type PlaylistImportPlatform = 'netease' | 'qqmusic' | 'kuwo' | 'kugou' | 'ytmusic' | 'shinemusic'
 
 /** 平台展示名（界面徽章用） */
 export const PlaylistImportPlatformLabel: Record<string, string> = {
@@ -18,6 +18,7 @@ export const PlaylistImportPlatformLabel: Record<string, string> = {
   kuwo: '酷我音乐',
   kugou: '酷狗音乐',
   ytmusic: 'YouTube Music',
+  shinemusic: 'ShineMusic',
 }
 
 /** 预览曲目条目 */
@@ -77,10 +78,10 @@ export async function parsePlaylistImport(url: string): Promise<PlaylistImportPa
   })
 }
 
-/** 将解析结果中的未入库曲目加入后台下载队列，不创建用户歌单。 */
+/** 仅下载明确勾选的未入库曲目，保留预览快照校验，不创建用户歌单。 */
 export async function queuePlaylistDownloads(
   url: string,
-  selectedIndices?: number[],
+  selectedIndices: number[],
   snapshotId?: string | null,
 ): Promise<PlaylistDownloadQueueResult> {
   return request<PlaylistDownloadQueueResult>('POST', `${API_PREFIX}/me/playlist-imports/queue`, { url, selectedIndices, snapshotId }, {

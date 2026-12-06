@@ -19,6 +19,7 @@ import { clientInfoHeaders } from './client-info'
 import { detectPublicIpv4 } from './client-public-ip'
 import { detectLocalIpv4 } from './client-local-ip'
 import { detectDirectIp } from './client-direct-ip'
+import { parseHttpUrl, type HttpUrl } from './http-url'
 
 /** 后端 API 统一版本前缀，所有业务路径均以此开头，与后端路由 /api/v1 对齐 */
 export const API_PREFIX = '/api/v1'
@@ -39,9 +40,9 @@ function normalizeServerBase(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
   const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
-  let parsed: URL
+  let parsed: HttpUrl
   try {
-    parsed = new URL(candidate)
+    parsed = parseHttpUrl(candidate)
   } catch {
     throw new Error(t('services.invalidServerAddress'))
   }
@@ -100,7 +101,7 @@ function contextOrigin(base: string): string {
     // H5 relative requests are same-origin and use the proxy; browser origin is their trust boundary.
     try { return typeof location !== 'undefined' ? location.origin : '(relative)' } catch { return '(relative)' }
   }
-  try { return new URL(base).origin } catch { return base.replace(/\/+$/, '') }
+  try { return parseHttpUrl(base).origin } catch { return base.replace(/\/+$/, '') }
 }
 
 function makeApiContext(): ApiRequestContext {
@@ -138,7 +139,7 @@ export function assertApiContextCurrent(context: ApiRequestContext): void {
 
 /** Reject an absolute URL outside the server captured for this operation. */
 export function assertApiRequestOrigin(context: ApiRequestContext, url: string): void {
-  const target = new URL(url, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
+  const target = parseHttpUrl(url, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
   if (target.origin !== context.origin) {
     throw new ApiError(0, 'untrusted_origin', t('services.untrustedOrigin'))
   }
@@ -294,9 +295,9 @@ function sendRequest(method: HttpMethod, url: string, data: unknown, withAuth: b
     }
     const header: Record<string, string> = clientInfoHeaders()
     if (data !== undefined && method !== 'GET') header['Content-Type'] = 'application/json'
-    let target: URL
+    let target: HttpUrl
     try {
-      target = new URL(url, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
+      target = parseHttpUrl(url, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
     } catch {
       reject(new ApiError(0, 'invalid_url', t('services.invalidRequestUrl')))
       return
@@ -406,9 +407,9 @@ export async function request<T>(
     if (method !== 'GET') {
       // 探测可能跨过登出/切服；恢复后重新检查原有请求边界，避免旧写操作发送。
       const targetUrl = resolveUrl(path)
-      let target: URL
+      let target: HttpUrl
       try {
-        target = new URL(targetUrl, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
+        target = parseHttpUrl(targetUrl, context.base || (typeof location !== 'undefined' ? location.origin : undefined))
       } catch {
         throw new ApiError(0, 'invalid_url', t('services.invalidRequestUrl'))
       }

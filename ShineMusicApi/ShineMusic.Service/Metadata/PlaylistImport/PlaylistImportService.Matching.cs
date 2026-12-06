@@ -22,8 +22,17 @@ public sealed partial class PlaylistImportService
     /// Load the same published candidates as the single-song query in bounded
     /// batches, then apply its artist, album and duration rules in input order.
     /// </summary>
-    private async Task<IReadOnlyList<Guid?>> MatchLibraryBatchAsync(
-        IReadOnlyList<ParsedPlaylistTrack> tracks, CancellationToken cancellationToken)
+    private Task<IReadOnlyList<Guid?>> MatchLibraryBatchAsync(
+        IReadOnlyList<ParsedPlaylistTrack> tracks, CancellationToken cancellationToken) =>
+        MatchLibraryBatchCoreAsync(tracks, false, cancellationToken);
+
+    /// <summary>系统内复制/仅下载复用现有匹配规则，并限制为普通用户可播放的已发布曲目。</summary>
+    public Task<IReadOnlyList<Guid?>> MatchPublishedLibraryAsync(
+        IReadOnlyList<ParsedPlaylistTrack> tracks, CancellationToken cancellationToken) =>
+        MatchLibraryBatchCoreAsync(tracks, true, cancellationToken);
+
+    private async Task<IReadOnlyList<Guid?>> MatchLibraryBatchCoreAsync(
+        IReadOnlyList<ParsedPlaylistTrack> tracks, bool playableOnly, CancellationToken cancellationToken)
     {
         var matches = new Guid?[tracks.Count];
         var requests = tracks.Select(track => new
@@ -46,9 +55,12 @@ public sealed partial class PlaylistImportService
         foreach (var titleBatch in requestedTitles.Chunk(LibraryMatchQueryBatchSize))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            candidateTracks.AddRange(await db.Queryable<Track>()
-                .Where(track => track.PublishedAt != null && titleBatch.Contains(SqlFunc.ToLower(track.Title)))
-                .Select(track => new LibraryMatchTrackRow
+            var query = db.Queryable<Track>()
+                .Where(track => track.PublishedAt != null && titleBatch.Contains(SqlFunc.ToLower(track.Title)));
+            if (playableOnly)
+                query = query.Where(track => !track.IsRecycled && SqlFunc.Subqueryable<MediaAsset>()
+                    .Where(asset => asset.TrackId == track.Id && asset.IsPublished).Any());
+            candidateTracks.AddRange(await query.Select(track => new LibraryMatchTrackRow
                 {
                     Id = track.Id,
                     DurationMs = track.DurationMs,

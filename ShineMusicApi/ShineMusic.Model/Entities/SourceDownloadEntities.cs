@@ -166,6 +166,10 @@ public sealed class ExternalDownloadTask
     [SugarColumn(ColumnDataType = "text", IsNullable = true)]
     public string? AttemptErrorsJson { get; set; }
 
+    /// <summary>显式手动重试的轮次；null 保留历史任务语义，同轮次租约恢复与自动退避共用该值。</summary>
+    [SugarColumn(IsNullable = true)]
+    public Guid? RetryRoundId { get; set; }
+
     /// <summary>自动重试已发生的次数（失败时按 30s/2min/10min 指数退避重排队，达 3 次才转 failed 终态）。</summary>
     public int AutoRetryCount { get; set; }
 

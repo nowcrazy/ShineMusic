@@ -18,7 +18,7 @@ dotnet test tools/MetadataProbe/MetadataProbe.Tests.csproj
 从仓库根目录执行：
 
 ```powershell
-dotnet run --project tools/MetadataProbe/MetadataProbe.csproj -- .codex-cache/metadata-probe
+dotnet run --project tools/MetadataProbe/MetadataProbe.csproj -- .artifacts/diagnostics/metadata-probe
 ```
 
 工具按内置小样本匿名调用 iTunes，报告写入指定目录的 `metadata-probe.json`，封面可能写入其 `artwork/` 子目录。输出目录由调用者指定；示例目录已被 Git 忽略。需要保留既有证据时使用新目录。

@@ -8,8 +8,7 @@
       "applicationUrl": "http://0.0.0.0:5180",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
-        "Auth__SigningKey": "ShineMusicDevLocalSigningKey_0123456789ABCDEF",
-        "Logging__Console__LogLevel__Default": "None"
+        "Auth__SigningKey": "ShineMusicDevLocalSigningKey_0123456789ABCDEF"
       }
     }
   }

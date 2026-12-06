@@ -763,7 +763,7 @@ function onSeekEnd() {
     <!-- 底部迷你播放条：点击展开全屏页，内部按钮 @tap.stop 不触发展开 -->
     <view class="now-playing" :style="{ bottom: bottomOffset }">
       <view class="now-progress"><view :style="{ width: `${progress}%` }"></view></view>
-      <button class="now-open" :aria-label="t('homePage.playerOpen')" @tap="openPlayer"><view class="now-cover"><CoverArt :src="state.currentTrack.cover" :seed="state.currentTrack.title" :rounded="5" :icon-size="16" /></view><view class="now-copy"><text class="now-title">{{ state.currentTrack.title }}</text><text class="now-artist">{{ state.currentTrack.artist }}</text></view></button>
+      <button class="now-open" :aria-label="t('homePage.playerOpen')" @tap="openPlayer"><view class="now-cover"><CoverArt :size="96" :src="state.currentTrack.cover" :seed="state.currentTrack.title" :rounded="5" :icon-size="16" /></view><view class="now-copy"><text class="now-title">{{ state.currentTrack.title }}</text><text class="now-artist">{{ state.currentTrack.artist }}</text></view></button>
       <button class="now-play" :aria-label="t(state.isPlaying ? 'player.pause' : 'player.play')" @tap="togglePlayback"><Pause v-if="state.isPlaying" :size="21" /><Play v-else :size="21" /></button>
       <button class="now-next" :aria-label="t('player.queue')" @tap="queuePanelVisible = true"><ListMusic :size="20" /></button>
     </view>
@@ -795,7 +795,7 @@ function onSeekEnd() {
             @touchend="onArtTouchEnd"
           >
             <view class="player-disc" :class="{ playing: state.isPlaying }">
-              <CoverArt :src="state.currentTrack.cover" :seed="state.currentTrack.title" :rounded="0" :icon-size="44" />
+              <CoverArt :size="0" eager :src="state.currentTrack.cover" :seed="state.currentTrack.title" :rounded="0" :icon-size="44" />
             </view>
           </view>
           <view class="art-hint">{{ t('playback.gestureHint') }}</view>

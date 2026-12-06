@@ -36,7 +36,7 @@ async function until(predicate, description) {
   throw new Error(`Timed out waiting for ${description}`)
 }
 
-function harness({ libraryHttp, realVueAndCollections = false } = {}) {
+function harness({ libraryHttp, realVueAndCollections = false, withoutUrl = false, withoutArrayAt = false, urlImplementation = URL } = {}) {
   const storage = new Map()
   const requests = []
   const resets = new Map()
@@ -87,7 +87,7 @@ function harness({ libraryHttp, realVueAndCollections = false } = {}) {
     delete stubs['./saved-collections']
   }
   const context = vm.createContext({
-    URL, console, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
+    URL: withoutUrl ? undefined : urlImplementation, console, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
     __SM_API_BASE__: origin,
     location: { origin },
     uni: {
@@ -109,6 +109,7 @@ function harness({ libraryHttp, realVueAndCollections = false } = {}) {
       },
     },
   })
+  if (withoutArrayAt) vm.runInContext('delete Array.prototype.at', context)
   function load(name, owner = servicesDir) {
     if (Object.hasOwn(stubs, name)) return stubs[name]
     const filename = name.startsWith('@/')
@@ -154,6 +155,8 @@ function harness({ libraryHttp, realVueAndCollections = false } = {}) {
   }
   return {
     http, tokens, session, library, storage, requests, resets, seed, authenticate,
+    errors: load('./errors'),
+    parseHttpUrl: load('./http-url').parseHttpUrl,
     savedCollections: realVueAndCollections ? load('./saved-collections') : null,
     get themeSyncs() { return themeSyncs },
     setRespond: handler => { respond = handler },
@@ -163,6 +166,81 @@ function harness({ libraryHttp, realVueAndCollections = false } = {}) {
 test.afterEach(() => {
   for (const session of activeSessions) session.endSession()
   activeSessions.clear()
+})
+
+test('App login and server changes work without browser URL or Array.at globals', async () => {
+  const h = harness({ withoutUrl: true, withoutArrayAt: true })
+  await h.authenticate('A')
+  assert.equal(h.requests[0].url, `${origin}/api/v1/auth/login`)
+  assert.equal(h.requests[1].header.Authorization, 'Bearer access-A')
+  h.http.setApiBaseOverride('HTTPS://NODE.TAIL78B610.TS.NET:443/')
+  assert.equal(h.http.currentApiBase(), 'https://node.tail78b610.ts.net')
+  assert.equal(h.tokens.getAccessToken(), '')
+  h.setRespond(() => ok())
+  await h.http.http.get('/health', false)
+  assert.equal(h.requests.at(-1).url, 'https://node.tail78b610.ts.net/health')
+})
+
+const incompleteUrlImplementations = [
+  ['nonconstructible URL global', () => undefined],
+  ['URL constructor that rejects the base argument', function (input, base) {
+    if (arguments.length > 1) throw new TypeError('Only absolute URLs are supported')
+    return new URL(input)
+  }],
+  ['URL constructor without origin fields', function (input) {
+    return { href: new URL(input).href }
+  }],
+]
+
+for (const [name, urlImplementation] of incompleteUrlImplementations) {
+  test(`App login, server changes and origin isolation survive ${name}`, async () => {
+    const h = harness({ urlImplementation })
+    await h.authenticate('A')
+    assert.equal(h.requests[0].url, `${origin}/api/v1/auth/login`)
+    assert.equal(h.requests[1].header.Authorization, 'Bearer access-A')
+    const before = h.requests.length
+    for (const address of ['https://session.test.evil/api/v1/me', 'http://session.test/api/v1/me', 'https://session.test:444/api/v1/me', 'https://session.test@evil.test/api/v1/me']) {
+      await assert.rejects(h.http.http.get(address), error => ['untrusted_origin', 'invalid_url'].includes(error.code))
+    }
+    assert.equal(h.requests.length, before)
+    h.http.setApiBaseOverride('HTTPS://NODE.TAIL78B610.TS.NET:443/')
+    assert.equal(h.http.currentApiBase(), 'https://node.tail78b610.ts.net')
+    assert.equal(h.tokens.getAccessToken(), '')
+    h.setRespond(() => ok())
+    await h.http.http.get('/health', false)
+    assert.equal(h.requests.at(-1).url, 'https://node.tail78b610.ts.net/health')
+    assert.equal(h.parseHttpUrl('../login', 'https://node.tail78b610.ts.net/api/v1/me').href, 'https://node.tail78b610.ts.net/api/login')
+  })
+}
+
+test('App fallback preserves origin isolation before dispatch', async () => {
+  const h = harness({ withoutUrl: true })
+  await h.authenticate('A')
+  const before = h.requests.length
+  for (const address of ['https://session.test.evil/api/v1/me', 'http://session.test/api/v1/me', 'https://session.test:444/api/v1/me', 'https://session.test@evil.test/api/v1/me', 'https://session.test\\@evil.test/api/v1/me']) {
+    await assert.rejects(h.http.http.get(address), error => ['untrusted_origin', 'invalid_url'].includes(error.code))
+  }
+  assert.equal(h.requests.length, before)
+  for (const address of ['https://user:secret@session.test', 'https://session.test/path', 'https://session.test?query=1', 'http://127.1', 'http://0x7f000001']) {
+    assert.throws(() => h.http.setApiBaseOverride(address))
+  }
+  assert.equal(h.http.currentApiBase(), origin)
+})
+
+test('local URL errors retain their explanation instead of reporting a network outage', () => {
+  const h = harness({ withoutUrl: true })
+  for (const code of ['invalid_url', 'untrusted_origin']) {
+    assert.equal(h.errors.describeError(new h.http.ApiError(0, code, 'localized detail')), 'localized detail')
+  }
+  assert.equal(h.errors.describeError(new h.http.ApiError(0, 'network_error', 'request:fail')), 'errors.networkUnreachable')
+})
+
+test('App URL fallback resolves relative paths and default ports consistently with browser URLs', () => {
+  const h = harness({ withoutUrl: true })
+  const base = 'https://Session.Test:443/api/v1/me?old=1'
+  for (const address of ['/health', '../auth/login', './me', '?page=2', '#section', '//session.test:443/health', '/a/%2e%2e/health', '/a/b/..']) {
+    assert.equal(h.parseHttpUrl(address, base).href, new URL(address, base).href, address)
+  }
 })
 
 test('offline startup retains credentials and blocks authenticated actions', async () => {

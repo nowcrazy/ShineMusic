@@ -16,6 +16,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
+using ShineMusic.Common.Logging;
 using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
@@ -127,6 +128,11 @@ public static class ServiceCollectionExtensions
             services.AddDataProtection(), "ShineMusic");
         Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton<TimeProvider>(services, TimeProvider.System);
         services.AddSingleton<ShineMusic.Common.ClientNetworkProbeTokens>();
+        services.AddOptions<RequestLoggingOptions>()
+            .Bind(configuration.GetSection(RequestLoggingOptions.SectionName))
+            .Validate(options => options.SlowRequestThresholdMs > 0,
+                "Logging:Requests:SlowRequestThresholdMs must be greater than zero.")
+            .ValidateOnStart();
         // 反向代理头：让 HttpContext.Connection.RemoteIpAddress / Request.Scheme 反映真实客户端地址与协议。
         services.Configure<ForwardedHeadersOptions>(options =>
         {

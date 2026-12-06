@@ -1,0 +1,57 @@
+{
+  "title": "ShineMusic source download recovery health, coordinated contract v1",
+  "description": "Shape validation only. Consumers must also validate freshness, canonical bindings, verified runtime, manifest category resolver_503, distinct task IDs and the same at least two IDs in both rounds. This schema is not health evidence.",
+  "type": "object",
+  "required": ["schemaVersion", "probeKind", "generatedAtUtc", "manifestHash", "targetHash", "configurationHash", "runtimeArtifactHash", "rounds"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "probeKind": { "const": "source-download-recovery-health" },
+    "generatedAtUtc": { "$ref": "#/$defs/utc" },
+    "manifestHash": { "$ref": "#/$defs/hash" },
+    "targetHash": { "$ref": "#/$defs/hash" },
+    "configurationHash": { "$ref": "#/$defs/hash" },
+    "runtimeArtifactHash": { "$ref": "#/$defs/hash" },
+    "rounds": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["round", "startedAtUtc", "completedAtUtc", "samples"],
+        "properties": {
+          "round": { "type": "integer", "minimum": 1, "maximum": 2 },
+          "startedAtUtc": { "$ref": "#/$defs/utc" },
+          "completedAtUtc": { "$ref": "#/$defs/utc" },
+          "samples": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "required": ["taskId", "prior503", "provider", "status", "identityAccepted", "resolutionAccepted", "downloadAccepted", "durationAccepted", "qualityAccepted", "decodeIntegrity", "sha256", "downloadedBytes"],
+              "properties": {
+                "taskId": { "type": "string", "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$" },
+                "prior503": { "const": true },
+                "provider": { "const": "netease" },
+                "status": { "const": "accepted" },
+                "identityAccepted": { "const": true },
+                "resolutionAccepted": { "const": true },
+                "downloadAccepted": { "const": true },
+                "durationAccepted": { "const": true },
+                "qualityAccepted": { "const": true },
+                "decodeIntegrity": { "const": "passed" },
+                "sha256": { "$ref": "#/$defs/hash" },
+                "downloadedBytes": { "type": "integer", "minimum": 1 },
+                "observedAtUtc": { "$ref": "#/$defs/utc" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "utc": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,7})?(Z|\\+00:00)$" }
+  }
+}

@@ -198,6 +198,9 @@ public sealed class UserPlaylist
     /// <summary>外部导入原始曲目快照（含来源链接与顺序）；手建歌单为空。</summary>
     [SugarColumn(ColumnDataType = "text", IsNullable = true)]
     public string? ImportSnapshotJson { get; set; }
+    /// <summary>本实例内稳定的随机分享标识；为空表示尚未生成分享链接，删除歌单即失效。</summary>
+    [SugarColumn(IsNullable = true, Length = 43)]
+    public string? ShareToken { get; set; }
     /// <summary>创建时间（UTC）。</summary>
     [SugarColumn(ColumnDataType = "timestamptz")]
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;

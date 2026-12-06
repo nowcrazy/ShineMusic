@@ -183,22 +183,49 @@ public sealed class UnmatchedTrackPaginationTests(ITestOutputHelper output)
         Assert.Equal(1, returnedNameRows);
     }
 
+    [Fact]
+    public async Task Small_history_returns_database_bounded_rows_without_scale_sampling()
+    {
+        using var f = Fixture();
+        f.Db.Insertable(Enumerable.Range(1, 40).Select(index => Queue(index, created: Epoch.AddSeconds(index))).ToArray())
+            .ExecuteCommand();
+        using var capture = new SelectCapture(f.Db);
+        var result = await Service(f).ListUnmatchedAsync(null, null, 2, 5, default);
+        Assert.Equal(40, result.Total);
+        Assert.Equal(40, result.NoSource);
+        Assert.Equal(0, result.TaskFailed);
+        Assert.Equal(new[] { Id(35), Id(34), Id(33), Id(32), Id(31) }, result.Items.Select(row => row.Id));
+        var statements = capture.Statements.ToArray();
+        Assert.Contains(statements, statement => Regex.IsMatch(statement.Sql, @"\bUNION\s+ALL\b", RegexOptions.IgnoreCase)
+            && Regex.IsMatch(statement.Sql, @"\b(LIMIT|OFFSET|ROW_NUMBER)\b", RegexOptions.IgnoreCase));
+        var scalarQueries = statements.Count(statement => Regex.IsMatch(statement.Sql, @"\bCOUNT\s*\(", RegexOptions.IgnoreCase));
+        Assert.InRange(capture.CountReaderRows(statements), 5, 5 + scalarQueries);
+    }
+
     [Theory]
+    [Trait("Category", "Scale")]
     [InlineData(10_000)]
     [InlineData(100_000)]
     public async Task Large_history_returns_a_bounded_database_page_and_reports_postgresql_observations(int total)
     {
+        var fixtureTimer = Stopwatch.StartNew();
         using var f = Fixture();
+        fixtureTimer.Stop();
+        output.WriteLine($"history={total:N0}; fixture elapsed ms={fixtureTimer.Elapsed.TotalMilliseconds:F3}");
+
+        // Keep commands bounded while avoiding 1,000 insert round trips for 100,000 rows.
+        const int seedBatchSize = 500;
+        var seedTimer = Stopwatch.StartNew();
         var playlists = Enumerable.Range(1, 4).Select(i => new UserPlaylist { Id = Id(200_000 + i), UserId = Id(999), Name = $"规模歌单{i}" }).ToArray();
         f.Db.Insertable(playlists).ExecuteCommand();
         f.Db.Ado.BeginTran();
         try
         {
-            for (var start = 0; start < total / 2; start += 100)
+            for (var start = 0; start < total / 2; start += seedBatchSize)
             {
-                var queue = new List<PlaylistDownloadQueueItem>(100);
-                var pending = new List<UserPlaylistPendingTrack>(100);
-                for (var i = start; i < Math.Min(start + 100, total / 2); i++)
+                var queue = new List<PlaylistDownloadQueueItem>(seedBatchSize);
+                var pending = new List<UserPlaylistPendingTrack>(seedBatchSize);
+                for (var i = start; i < Math.Min(start + seedBatchSize, total / 2); i++)
                 {
                     var status = i % 2 == 0 ? "no_source" : "failed";
                     queue.Add(Queue(i * 2 + 1, status, Epoch.AddSeconds(i)));
@@ -213,6 +240,11 @@ public sealed class UnmatchedTrackPaginationTests(ITestOutputHelper output)
         {
             f.Db.Ado.RollbackTran();
             throw;
+        }
+        finally
+        {
+            seedTimer.Stop();
+            output.WriteLine($"history={total:N0}; seed batch size per table={seedBatchSize}; seed stage elapsed ms={seedTimer.Elapsed.TotalMilliseconds:F3}");
         }
 
         const int pageSize = 20;

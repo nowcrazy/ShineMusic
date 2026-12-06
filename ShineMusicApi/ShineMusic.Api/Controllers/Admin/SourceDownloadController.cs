@@ -97,12 +97,8 @@ public sealed class SourceDownloadController : ControllerBase
 
         results = SourceSearchMatcher.Filter(results, searchCriteria).ToList();
 
-        // Provider APIs return ranked candidates, so fetch a wider page for filtered searches and
-        // apply the requested per-provider limit only after matching.
-        results = results
-            .GroupBy(item => item.Provider, StringComparer.OrdinalIgnoreCase)
-            .SelectMany(group => group.Take(effectiveLimit))
-            .ToList();
+        // Preserve the wider matched page until availability filtering finishes. Otherwise
+        // an unavailable first match consumes the limit and hides later usable results.
 
         // 可下载性预判：对每个 provider 的搜索结果并行调用 CanDownloadAsync，
         // 过滤掉预判为不可下载的条目（如 VIP/无版权/占位资源），只展示可下载的曲目。
@@ -126,6 +122,10 @@ public sealed class SourceDownloadController : ControllerBase
                     var canDownload = await provider.CanDownloadAsync(item.ProviderTrackId, checkCts.Token);
                     return (item, canDownload);
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
                 catch
                 {
                     return (item, true); // 预判失败时保守保留
@@ -135,6 +135,8 @@ public sealed class SourceDownloadController : ControllerBase
             var beforeCount = results.Count;
             results = checkedItems.Where(x => x.Item2).Select(x => x.Item1).ToList();
             var filteredCount = beforeCount - results.Count;
+            results = results.GroupBy(item => item.Provider, StringComparer.OrdinalIgnoreCase)
+                .SelectMany(group => group.Take(effectiveLimit)).ToList();
             return Results.Ok(new SourceSearchResponse(results, errors, filteredCount));
         }
         return Results.Ok(new SourceSearchResponse(results, errors, 0));
@@ -270,7 +272,9 @@ public sealed class SourceDownloadController : ControllerBase
         Guid taskId,
         ISqlSugarClient db,
         IRabbitMessageBus messageBus,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)]
+        SourceDownloadRetryRequest? request = null)
     {
         var task = await db.Queryable<ExternalDownloadTask>().FirstAsync(candidate => candidate.Id == taskId, cancellationToken);
         if (task is null)
@@ -278,15 +282,29 @@ public sealed class SourceDownloadController : ControllerBase
         if (task.Status != ExternalDownloadTaskStatuses.Failed)
             return ApiResults.Error(HttpContext, StatusCodes.Status409Conflict, ErrorCodes.ResourceConflict, "Only failed tasks can be retried.");
 
+        var previousProvider = task.SourceProvider;
+        var previousProviderTrackId = task.ProviderTrackId;
+        if (request is not null)
+        {
+            var recovery = HttpContext.RequestServices.GetRequiredService<SourceDownloadRecoveryService>();
+            var error = await recovery.PrepareCandidateAsync(task, request, cancellationToken);
+            if (error is not null)
+                return ApiResults.Error(HttpContext, error.Code == "invalid_candidate" ? 400 : 409, error.Code, error.Message);
+        }
+        var candidateRecovery = request is not null;
+        var snapshotProvider = previousProvider;
+        var snapshotProviderTrackId = previousProviderTrackId;
+
         var snapshotAttempt = task.AttemptId;
         var snapshotUpdatedAt = task.UpdatedAtUtc;
-        var resetTime = DateTime.UtcNow;
+        var resetTime = new DateTime(DateTime.UtcNow.Ticks / 10 * 10, DateTimeKind.Utc);
         task.Status = ExternalDownloadTaskStatuses.Queued;
         task.ErrorCode = null;
         task.ErrorMessage = null;
         // 手动重试给新一轮完整自动退避额度。
         task.AutoRetryCount = 0;
         task.NextRetryAtUtc = null;
+        task.RetryRoundId = Guid.NewGuid();
         task.UpdatedAtUtc = resetTime;
         task.WorkerId = null;
         task.AttemptId = null;
@@ -297,11 +315,23 @@ public sealed class SourceDownloadController : ControllerBase
         await db.Ado.BeginTranAsync();
         try
         {
+            if (candidateRecovery && !await HttpContext.RequestServices.GetRequiredService<SourceDownloadRecoveryService>()
+                    .CandidateIsUnclaimedAsync(task, cancellationToken))
+            {
+                await db.Ado.RollbackTranAsync();
+                return ApiResults.Error(HttpContext, 409, ErrorCodes.SourceDuplicate, "Another task already owns this candidate.");
+            }
             var changed = await db.Updateable(task)
-                .UpdateColumns(item => new { item.Status, item.ErrorCode, item.ErrorMessage, item.AutoRetryCount,
-                    item.NextRetryAtUtc, item.UpdatedAtUtc, item.WorkerId, item.AttemptId, item.LeaseUntilUtc, item.LastHeartbeatAtUtc })
+                .UpdateColumns(item => new { item.Status, item.ErrorCode, item.ErrorMessage, item.AutoRetryCount, item.RetryRoundId,
+                    item.NextRetryAtUtc, item.UpdatedAtUtc, item.WorkerId, item.AttemptId, item.LeaseUntilUtc, item.LastHeartbeatAtUtc,
+                    item.SourceProvider, item.ProviderTrackId, item.CandidateProvidersJson, item.AttemptIndex,
+                    item.ExpectedTitle, item.ExpectedArtistsJson, item.ExpectedDurationMs, item.ExpectedAlbumTitle,
+                    item.Title, item.ArtistsJson, item.AlbumTitle, item.DurationMs, item.ReleaseYear, item.GenresJson,
+                    item.CoverUrl, item.SourcePageUrl, item.License, item.AudioQualityTier, item.DownloadCheckpointJson,
+                    item.AutoScore, item.IsAutoPublished })
                 .Where(item => item.Id == taskId && item.Status == ExternalDownloadTaskStatuses.Failed
                     && item.AttemptId == snapshotAttempt && item.UpdatedAtUtc == snapshotUpdatedAt
+                    && item.SourceProvider == snapshotProvider && item.ProviderTrackId == snapshotProviderTrackId
                     && (item.LeaseUntilUtc == null || item.LeaseUntilUtc <= resetTime))
                 .ExecuteCommandAsync(cancellationToken);
             if (changed != 1)
@@ -309,7 +339,9 @@ public sealed class SourceDownloadController : ControllerBase
                 await db.Ado.RollbackTranAsync();
                 return ApiResults.Conflict(HttpContext, "The task changed or is owned by a media worker; reload before retrying.");
             }
-            AdminAudit.Add(HttpContext, db, "source_download.task_retried", "source_download_task", task.Id);
+            AdminAudit.Add(HttpContext, db, "source_download.task_retried", "source_download_task", task.Id,
+                new { task.RetryRoundId, candidateRecovery, previousProvider, previousProviderTrackId,
+                    candidateProvider = task.SourceProvider, candidateProviderTrackId = task.ProviderTrackId });
             outboxId = await MessageOutbox.EnqueueAsync(db, QueueNames.Downloads, task.Id, cancellationToken);
             await db.Ado.CommitTranAsync();
         }
@@ -409,13 +441,31 @@ public sealed class SourceDownloadController : ControllerBase
         task.UpdatedAtUtc,
         hasLyrics,
         task.ReleaseYear,
-        DeserializeAttemptErrors(task.AttemptErrorsJson));
+        DeserializeAttemptErrors(task.AttemptErrorsJson, task.RetryRoundId));
 
-    /// <summary>解析 AttemptErrorsJson 为逐源尝试记录；缺失或格式异常时降级为 null（不影响任务展示）。</summary>
-    private static List<TaskAttemptErrorDto>? DeserializeAttemptErrors(string? json)
+    /// <summary>展示当前重试轮次的诊断；原始 JSON 保留所有旧轮次，防止历史 503 被当成本轮失败。</summary>
+    private static List<TaskAttemptErrorDto>? DeserializeAttemptErrors(string? json, Guid? retryRoundId)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
-        try { return JsonSerializer.Deserialize<List<TaskAttemptErrorDto>>(json); }
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Array) return null;
+            var attempts = new List<TaskAttemptErrorDto>();
+            foreach (var entry in document.RootElement.EnumerateArray())
+            {
+                if (entry.ValueKind != JsonValueKind.Object) return null;
+                Guid? entryRoundId = null;
+                if (entry.TryGetProperty("RetryRoundId", out var round) && round.ValueKind != JsonValueKind.Null)
+                {
+                    if (round.ValueKind != JsonValueKind.String || !round.TryGetGuid(out var id)) continue;
+                    entryRoundId = id;
+                }
+                if (entryRoundId == retryRoundId && entry.Deserialize<TaskAttemptErrorDto>() is { } attempt)
+                    attempts.Add(attempt);
+            }
+            return attempts;
+        }
         catch (JsonException) { return null; }
     }
 

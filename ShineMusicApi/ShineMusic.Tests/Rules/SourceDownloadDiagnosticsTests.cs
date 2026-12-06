@@ -64,4 +64,32 @@ public sealed class SourceDownloadDiagnosticsTests
             [], null, null, null, SourceQualities.High, false);
         Assert.False(SourceDownloadService.MatchesFallback(new("Song", ["Artist"], 180000, "Album"), candidate));
     }
+    [Theory]
+    [InlineData(null, "Album", true)]
+    [InlineData(null, null, true)]
+    [InlineData("Album", "Album", true)]
+    [InlineData("Album", null, false)]
+    [InlineData("Album", "Other Album", false)]
+    public void Fallback_only_requires_the_album_supplied_by_the_original_request(string? expectedAlbum, string? actualAlbum, bool matches)
+    {
+        var expected = new TrackIdentity("Song", ["Artist"], 180000, expectedAlbum);
+        var candidate = new SourceSearchItemDto("migu", "id", "Song", ["Artist"], actualAlbum, 180000,
+            [], null, null, null, SourceQualities.High, false);
+
+        Assert.Equal(matches, SourceDownloadService.MatchesFallback(expected, candidate));
+    }
+
+    [Fact]
+    public void Missing_expected_album_does_not_relax_fallback_artist_or_version_checks()
+    {
+        var expected = new TrackIdentity("Song", ["Artist"], 180000);
+        foreach (var candidate in new[]
+        {
+            new SourceSearchItemDto("migu", "id", "Song", ["Other Artist"], "Album", 180000,
+                [], null, null, null, SourceQualities.High, false),
+            new SourceSearchItemDto("migu", "id", "Song (Live)", ["Artist"], "Album", 180000,
+                [], null, null, null, SourceQualities.High, false)
+        })
+            Assert.False(SourceDownloadService.MatchesFallback(expected, candidate));
+    }
 }
