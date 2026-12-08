@@ -7,6 +7,8 @@
 
 using ShineMusic.Model.Entities;
 using ShineMusic.Service.Messaging;
+using ShineMusic.Service.SourceProviders.Abstractions;
+using ShineMusic.Service.SourceProviders.Engine;
 using SqlSugar;
 
 namespace ShineMusic.Service.SourceDownload;
@@ -15,7 +17,8 @@ namespace ShineMusic.Service.SourceDownload;
 public sealed class SourceDownloadRetrySweepJob(
     ISqlSugarClient db,
     IRabbitMessageBus messageBus,
-    ILogger<SourceDownloadRetrySweepJob> logger)
+    ILogger<SourceDownloadRetrySweepJob> logger,
+    ProviderRegistry? providerRegistry = null)
 {
     /// <summary>每轮扫描的任务上限（private const 编译器内联为字面量，SqlSugar 可解析）。</summary>
     private const int BatchLimit = 50;
@@ -23,6 +26,10 @@ public sealed class SourceDownloadRetrySweepJob(
     /// <summary>执行一轮到期任务扫描与重投递。</summary>
     public async Task SweepAsync(CancellationToken cancellationToken)
     {
+        var downloadProviders = providerRegistry?.List()
+            .Where(provider => provider.ConfigEnabled && provider.DownloadEnabled && provider.Declares(ProviderCapability.Resolve))
+            .Select(provider => provider.ProviderName).ToArray();
+        if (downloadProviders is { Length: 0 }) return;
         var now = DateTime.UtcNow;
         // 裸排队滞后期阈值：在 lambda 外预计算好 DateTime，SqlSugar 可解析闭包捕获的局部变量。
         // 若写成 task.UpdatedAtUtc < now - privateStaticField，SqlSugar Expression 解析器访问不了 private 成员会抛异常。
@@ -33,6 +40,7 @@ public sealed class SourceDownloadRetrySweepJob(
             .Where(task => task.Status == ExternalDownloadTaskStatuses.Queued
                 && task.NextRetryAtUtc != null
                 && task.NextRetryAtUtc <= now)
+            .WhereIF(downloadProviders is not null, task => downloadProviders!.Contains(task.SourceProvider))
             .OrderBy(task => task.NextRetryAtUtc)
             .Take(BatchLimit)
             .Select(task => task.Id)
@@ -45,6 +53,7 @@ public sealed class SourceDownloadRetrySweepJob(
             .Where(task => task.Status == ExternalDownloadTaskStatuses.Queued
                 && task.NextRetryAtUtc == null
                 && task.UpdatedAtUtc < bareStuckThreshold)
+            .WhereIF(downloadProviders is not null, task => downloadProviders!.Contains(task.SourceProvider))
             .OrderBy(task => task.UpdatedAtUtc)
             .Take(BatchLimit)
             .Select(task => task.Id)

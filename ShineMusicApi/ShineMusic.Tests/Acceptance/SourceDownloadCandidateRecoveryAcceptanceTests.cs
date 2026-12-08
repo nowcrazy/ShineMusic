@@ -39,7 +39,7 @@ public sealed class SourceDownloadCandidateRecoveryAcceptanceTests
         var history = task.AttemptErrorsJson;
         var request = new SourceDownloadRetryRequest(new DateTimeOffset(task.UpdatedAtUtc), new("migu", "migu-recovered"));
 
-        var response = await Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, default, request);
+        var response = await Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, f.Access(), default, request);
 
         Assert.True(Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode == 200,
             JsonSerializer.Serialize((response as IValueHttpResult)?.Value));
@@ -108,7 +108,7 @@ public sealed class SourceDownloadCandidateRecoveryAcceptanceTests
         var timestamp = new DateTimeOffset(task.UpdatedAtUtc).AddTicks(reason == "timestamp" ? 1 : 0);
         var request = new SourceDownloadRetryRequest(timestamp, reason == "candidate_missing" ? null : new("migu", "recovery-id"));
 
-        var response = await Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, default, request);
+        var response = await Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, f.Access(), default, request);
 
         Assert.Equal(reason == "candidate_missing" ? 400 : 409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode);
         var saved = f.Reload(task.Id);
@@ -135,7 +135,7 @@ public sealed class SourceDownloadCandidateRecoveryAcceptanceTests
                 .Where(row => row.Id == task.Id).ExecuteCommand();
             return Task.FromResult<SourceSearchResult?>(FrameworkFixtures.Result("migu") with { ProviderTrackId = "alternative" });
         }});
-        var response = await Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, default,
+        var response = await Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, f.Access(), default,
             new(new DateTimeOffset(task.UpdatedAtUtc), new("migu", "alternative")));
         Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode);
         Assert.Equal(changedAt, f.Reload(task.Id).UpdatedAtUtc);
@@ -151,7 +151,7 @@ public sealed class SourceDownloadCandidateRecoveryAcceptanceTests
         var task = f.Reload(f.Seed(ExternalDownloadTaskStatuses.Failed).Id);
         f.Legacy.Add(new LadderProvider("migu") { OnGetTrack = _ => Task.FromResult<SourceSearchResult?>(
             FrameworkFixtures.Result("migu") with { ProviderTrackId = "alternative" }) });
-        await Assert.ThrowsAnyAsync<Exception>(() => Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, default,
+        await Assert.ThrowsAnyAsync<Exception>(() => Controller(f, task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, f.Access(), default,
             new(new DateTimeOffset(task.UpdatedAtUtc), new("migu", "alternative"))));
         Assert.Equal(ExternalDownloadTaskStatuses.Failed, f.Reload(task.Id).Status);
         Assert.Equal("qq", f.Reload(task.Id).SourceProvider);

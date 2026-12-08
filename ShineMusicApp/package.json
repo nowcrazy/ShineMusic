@@ -18,6 +18,7 @@
     "test:client-local-ip": "node --test scripts/test-client-local-ip.mjs scripts/test-client-direct-ip.mjs",
     "test:lyrics": "node scripts/test-lyrics.mjs",
     "test:import-lyrics": "node scripts/test-import-lyrics.mjs",
+    "test:netease-account": "node --test scripts/test-netease-account.mjs",
     "test:original-audio": "node scripts/test-original-audio.mjs",
     "test:music-notification": "node scripts/test-music-notification.mjs",
     "test:e2e": "playwright test"

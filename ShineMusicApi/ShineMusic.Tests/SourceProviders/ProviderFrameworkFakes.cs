@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using ShineMusic.Model.Options;
 using ShineMusic.Service.SourceDownload;
 using ShineMusic.Service.SourceProviders.Abstractions;
+using ShineMusic.Service.SourceProviders.Adapters;
 using ShineMusic.Service.SourceProviders.Engine;
 
 namespace ShineMusic.Tests.SourceProviders;
@@ -118,6 +119,7 @@ internal sealed class FakeLegacyProvider : IMusicSourceProvider, IQualityLadderP
     {
         Provider = provider;
         IsEnabled = enabled;
+        SearchResults = [FrameworkFixtures.Result(provider)];
     }
 
     public string Provider { get; }
@@ -126,7 +128,7 @@ internal sealed class FakeLegacyProvider : IMusicSourceProvider, IQualityLadderP
 
     public string? DisabledReason => IsEnabled ? null : $"{Provider} 未启用";
 
-    public IReadOnlyList<SourceSearchResult> SearchResults { get; set; } = [FrameworkFixtures.Result("netease")];
+    public IReadOnlyList<SourceSearchResult> SearchResults { get; set; }
 
     public SourceSearchResult? DetailResult { get; set; }
 
@@ -173,10 +175,20 @@ internal sealed class FakeLegacyProvider : IMusicSourceProvider, IQualityLadderP
     }
 }
 
+/// <summary>仅为测试通用映射和配置委托提供实例，不携带平台协议。</summary>
+internal sealed class FakeSourceProviderAdapter(IMusicSourceProvider source, IOptions<SourceDownloadOptions> options)
+    : LegacySourceProviderAdapter(source, options)
+{
+    public override IReadOnlyList<ProviderCapabilityDescriptor> DeclaredCapabilities => FrameworkFixtures.AllCapabilities();
+
+    public override Task<DownloadResult> DownloadAsync(DownloadRequest request, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("The mapping fixture does not download audio.");
+}
+
 /// <summary>只实现 IMusicSourceProvider、没有自下载能力的替身（验证装配错误被结构化上报）。</summary>
 internal sealed class FakePlainLegacyProvider : IMusicSourceProvider
 {
-    public string Provider => "migu";
+    public string Provider => "fake";
 
     public bool IsEnabled => true;
 

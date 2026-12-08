@@ -1,0 +1,12 @@
+**/node_modules
+**/.git
+**/.env
+**/.env.*
+**/*.log
+**/test
+**/tests
+**/docs
+**/.github
+**/.husky
+README.md
+UPSTREAM.json

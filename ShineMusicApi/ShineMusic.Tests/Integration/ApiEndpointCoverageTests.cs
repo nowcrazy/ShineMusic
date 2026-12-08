@@ -8,7 +8,10 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using ShineMusic.Model.Entities;
+using ShineMusic.Model.Options;
+using ShineMusic.Service.SourceDownload;
 using Swashbuckle.AspNetCore.Swagger;
 using Xunit;
 
@@ -17,7 +20,7 @@ namespace ShineMusic.Tests.Integration;
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
 {
-    private const int ExpectedOperationCount = 181;
+    private const int ExpectedOperationCount = 186;
     private static readonly Guid MissingId = Guid.Parse("77777777-7777-7777-7777-777777777777");
     private readonly ApiTestHost _host;
 
@@ -93,6 +96,103 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
         Assert.False((int)response.StatusCode >= 500,
             $"{method} {path} returned HTTP {(int)response.StatusCode}: {await response.Content.ReadAsStringAsync()}");
         AssertJsonErrorWhenPresent(response, method, path);
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/v1/admin/source-providers/netease/account")]
+    [InlineData("POST", "/api/v1/admin/source-providers/netease/login/qr")]
+    [InlineData("GET", "/api/v1/admin/source-providers/netease/login/qr/{key}")]
+    [InlineData("DELETE", "/api/v1/admin/source-providers/netease/account")]
+    public void Netease_account_routes_are_in_the_admin_route_catalog(string method, string path)
+    {
+        var operation = Assert.Single(ApiRouteCatalog.Operations, operation => operation.Method == method && operation.Path == path);
+
+        Assert.True(operation.RequiresAuthentication);
+        Assert.True(operation.RequiresAdmin);
+        Assert.Equal(RoleNames.Admin, operation.RequiredRoles);
+    }
+
+    [Fact]
+    public async Task Netease_account_flow_uses_only_fixture_credentials_and_deterministic_upstream_responses()
+    {
+        await _host.EnsureDefaultActorsAsync();
+        var actor = Assert.IsType<ApiSession>(_host.AdminSession);
+        var credentials = Assert.IsType<InMemoryNeteaseCredentialStore>(_host.Services.GetRequiredService<INeteaseCredentialStore>());
+        var options = _host.Services.GetRequiredService<IOptions<SourceDownloadOptions>>().Value.NeteaseEnhanced;
+        var directory = Path.GetFullPath(options.CredentialDirectory);
+        Assert.Equal(Path.Combine(_host.TemporaryRoot, "netease-credentials"), directory);
+        const string accountPath = "/api/v1/admin/source-providers/netease/account";
+        const string qrPath = "/api/v1/admin/source-providers/netease/login/qr";
+        const string secret = "MUSIC_U=fixture-only-account-secret";
+        await credentials.SaveCookieAsync(secret);
+        try
+        {
+            using var accountRequest = new HttpRequestMessage(HttpMethod.Get, accountPath);
+            accountRequest.As(actor);
+            using var accountResponse = await _host.Client.SendAsync(accountRequest);
+            Assert.Equal(HttpStatusCode.OK, accountResponse.StatusCode);
+            var accountBody = await accountResponse.Content.ReadAsStringAsync();
+            using var account = JsonDocument.Parse(accountBody);
+            Assert.True(account.RootElement.GetProperty("configured").GetBoolean());
+            Assert.False(account.RootElement.GetProperty("authenticated").GetBoolean());
+
+            using var createRequest = new HttpRequestMessage(HttpMethod.Post, qrPath);
+            createRequest.As(actor);
+            using var createResponse = await _host.Client.SendAsync(createRequest);
+            Assert.Equal(HttpStatusCode.OK, createResponse.StatusCode);
+            var createBody = await createResponse.Content.ReadAsStringAsync();
+            using var qr = JsonDocument.Parse(createBody);
+            var key = qr.RootElement.GetProperty("key").GetString();
+            Assert.Equal(NeteaseApiHttpMessageHandler.QrKey, key);
+            Assert.StartsWith("data:image/png;base64,", qr.RootElement.GetProperty("qrImage").GetString());
+
+            using var pollRequest = new HttpRequestMessage(HttpMethod.Get, qrPath + "/" + key);
+            pollRequest.As(actor);
+            using var pollResponse = await _host.Client.SendAsync(pollRequest);
+            Assert.Equal(HttpStatusCode.OK, pollResponse.StatusCode);
+            var pollBody = await pollResponse.Content.ReadAsStringAsync();
+            using var poll = JsonDocument.Parse(pollBody);
+            Assert.Equal("waiting", poll.RootElement.GetProperty("status").GetString());
+
+            using var disconnectRequest = new HttpRequestMessage(HttpMethod.Delete, accountPath);
+            disconnectRequest.As(actor);
+            using var disconnectResponse = await _host.Client.SendAsync(disconnectRequest);
+            Assert.True(disconnectResponse.IsSuccessStatusCode);
+            Assert.Null(await credentials.GetCookieAsync());
+            Assert.All(new[] { accountBody, createBody, pollBody }, body =>
+            {
+                Assert.DoesNotContain("cookie", body, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("fixture-only-account-secret", body, StringComparison.Ordinal);
+            });
+            Assert.False(Directory.Exists(directory));
+        }
+        finally { await credentials.ClearAsync(); }
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.TooManyRequests, HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, HttpStatusCode.BadGateway)]
+    public async Task Netease_login_errors_preserve_the_public_status_contract_without_upstream_details(
+        HttpStatusCode upstreamStatus, HttpStatusCode expectedStatus)
+    {
+        await _host.EnsureDefaultActorsAsync();
+        _host.Netease.FailureStatus = upstreamStatus;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/admin/source-providers/netease/login/qr");
+            request.As(Assert.IsType<ApiSession>(_host.AdminSession));
+            using var response = await _host.Client.SendAsync(request);
+
+            Assert.Equal(expectedStatus, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            var body = await response.Content.ReadAsStringAsync();
+            using var error = JsonDocument.Parse(body);
+            Assert.Equal("source_unavailable", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.DoesNotContain("upstream-secret", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("cookie", body, StringComparison.OrdinalIgnoreCase);
+        }
+        finally { _host.Netease.FailureStatus = null; }
     }
 
     private static HttpRequestMessage CreateRequest(ApiRouteOperation operation, ApiSession? actor)

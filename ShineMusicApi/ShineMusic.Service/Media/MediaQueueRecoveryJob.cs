@@ -5,6 +5,7 @@ using ShineMusic.Model.Options;
 using ShineMusic.Repository.Data;
 using ShineMusic.Service.Messaging;
 using ShineMusic.Service.SourceDownload;
+using ShineMusic.Service.SourceProviders.Engine;
 using SqlSugar;
 
 namespace ShineMusic.Service.Media;
@@ -15,12 +16,17 @@ public sealed class MediaQueueRecoveryJob(
     IRabbitMessageBus messageBus,
     IOptions<MediaLeaseOptions> options,
     ILogger<MediaQueueRecoveryJob> logger,
-    QuarantineStoragePaths? quarantinePaths = null)
+    QuarantineStoragePaths? quarantinePaths = null,
+    ProviderRegistry? providerRegistry = null)
 {
     public async Task RecoverAsync(bool includeQueued, CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
         var limit = Math.Clamp(options.Value.RecoveryBatchSize, 1, 1000);
+        var downloadProviders = providerRegistry?.List()
+            .Where(provider => provider.ConfigEnabled && provider.DownloadEnabled
+                && provider.Declares(ShineMusic.Service.SourceProviders.Abstractions.ProviderCapability.Resolve))
+            .Select(provider => provider.ProviderName).ToArray();
         var expiredItems = await db.Queryable<LibraryImportItem>()
             .Where(item => !item.IsDeleted && (item.Status == LibraryImportItemStatuses.Validating
                     || item.Status == LibraryImportItemStatuses.ParsingMetadata
@@ -58,6 +64,7 @@ public sealed class MediaQueueRecoveryJob(
         var expiredDownloads = await db.Queryable<ExternalDownloadTask>()
             .Where(task => task.Status == ExternalDownloadTaskStatuses.Downloading
                 && (task.LeaseUntilUtc == null || task.LeaseUntilUtc <= now))
+            .WhereIF(downloadProviders is not null, task => downloadProviders!.Contains(task.SourceProvider))
             .OrderBy(task => task.UpdatedAtUtc)
             .Take(limit)
             .Select(task => task.Id)
@@ -97,6 +104,7 @@ public sealed class MediaQueueRecoveryJob(
             var downloadIds = await db.Queryable<ExternalDownloadTask>()
                 .Where(task => task.Status == ExternalDownloadTaskStatuses.Queued
                     && (task.NextRetryAtUtc == null || task.NextRetryAtUtc <= now))
+                .WhereIF(downloadProviders is not null, task => downloadProviders!.Contains(task.SourceProvider))
                 .OrderBy(task => task.UpdatedAtUtc).Take(limit).Select(task => task.Id)
                 .ToListAsync(cancellationToken);
             foreach (var taskId in downloadIds.Except(expiredDownloads))
@@ -110,7 +118,7 @@ public sealed class MediaQueueRecoveryJob(
         if (recoveredImports + recoveredDownloads > 0)
             logger.LogInformation("Recovered expired media leases (imports={Imports}, downloads={Downloads}).",
                 recoveredImports, recoveredDownloads);
-        if (quarantinePaths is not null)
+        if (quarantinePaths is not null && downloadProviders is not { Length: 0 })
             await DownloadCheckpointStore.SweepAsync(db, quarantinePaths, cancellationToken);
     }
 

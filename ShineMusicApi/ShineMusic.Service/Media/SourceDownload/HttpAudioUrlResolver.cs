@@ -6,7 +6,7 @@ using ShineMusic.Model.Options;
 
 namespace ShineMusic.Service.SourceDownload;
 
-/// <summary>有限 HTTP/JSON 音频解析适配器，兼容现有网易端点配置。</summary>
+/// <summary>显式配置的有限 HTTP/JSON 音频解析适配器，不附带平台协议或端点。</summary>
 public sealed class HttpAudioUrlResolver(
     IHttpClientFactory httpClientFactory,
     AudioResolverEndpointHealth? endpointHealth = null,
@@ -52,36 +52,24 @@ public sealed class HttpAudioUrlResolver(
                 return null;
             }
             var client = httpClientFactory.CreateClient(HttpClientName);
-            JsonDocument? document;
-            string urlPath;
-            if (type == VipFallbackEndpointTypes.NextMusic)
+            if (type != AudioUrlEndpointTypes.HttpJson)
             {
-                document = await ResolveNextMusicAsync(client, request, timeout.Token);
-                urlPath = "data.url";
+                Report(request, "configuration", "invalid_type");
+                return null;
             }
-            else
+            var method = endpoint.Method.ToUpperInvariant();
+            if (method is not ("GET" or "POST"))
             {
-                var method = type == VipFallbackEndpointTypes.HttpJson ? endpoint.Method.ToUpperInvariant() : "GET";
-                if (method is not ("GET" or "POST"))
-                {
-                    Report(request, "configuration", "invalid_method");
-                    return null;
-                }
-                urlPath = type switch
-                {
-                    VipFallbackEndpointTypes.GdStudio => "url",
-                    VipFallbackEndpointTypes.HaiTangW => "data.url",
-                    VipFallbackEndpointTypes.ZMusic => "data[0].url",
-                    VipFallbackEndpointTypes.HttpJson => endpoint.ResponseUrlPath,
-                    _ => ""
-                };
-                if (string.IsNullOrWhiteSpace(urlPath)) return null;
-                var body = method == "POST"
-                    ? endpoint.Body.ToDictionary(pair => pair.Key, pair => Expand(pair.Value, request, false))
-                    : null;
-                document = await SendAsync(client, Expand(endpoint.Url, request, true), method, body,
-                    endpoint.Headers, request, "fallback_http", timeout.Token);
+                Report(request, "configuration", "invalid_method");
+                return null;
             }
+            var urlPath = endpoint.ResponseUrlPath;
+            if (string.IsNullOrWhiteSpace(urlPath)) return null;
+            var body = method == "POST"
+                ? endpoint.Body.ToDictionary(pair => pair.Key, pair => Expand(pair.Value, request, false))
+                : null;
+            var document = await SendAsync(client, Expand(endpoint.Url, request, true), method, body,
+                endpoint.Headers, request, "resolver_http", timeout.Token);
 
             healthLease.Succeed();
             using (document)
@@ -146,25 +134,6 @@ public sealed class HttpAudioUrlResolver(
             Report(request, "resolution", exception is JsonException ? "invalid_json" : "request_failed");
             return null;
         }
-    }
-
-    private async Task<JsonDocument?> ResolveNextMusicAsync(HttpClient client, AudioUrlResolveRequest request, CancellationToken cancellationToken)
-    {
-        var baseUrl = request.Endpoint.BaseUrl?.TrimEnd('/');
-        if (!IsHttpUrl(baseUrl)) return null;
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["Origin"] = "https://wyapi.toubiec.cn", ["Referer"] = "https://wyapi.toubiec.cn/"
-        };
-        foreach (var (key, value) in request.Endpoint.Headers) headers[key] = value;
-        using var ipDocument = await SendAsync(client, $"{baseUrl}/api/ip", "POST",
-            new { timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, headers, request,
-            "fallback_ip_http", cancellationToken);
-        var ip = ipDocument is null ? null : ReadString(ipDocument.RootElement, "data.ip");
-        if (string.IsNullOrWhiteSpace(ip)) return null;
-        return await SendAsync(client, $"{baseUrl}/api/getSongUrl", "POST",
-            new { id = request.ProviderTrackId, level = request.Level, timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ip },
-            headers, request, "fallback_song_http", cancellationToken);
     }
 
     private async Task<JsonDocument?> SendAsync(HttpClient client, string url, string method, object? body,

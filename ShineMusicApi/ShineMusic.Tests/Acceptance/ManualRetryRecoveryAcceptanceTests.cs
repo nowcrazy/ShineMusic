@@ -37,7 +37,7 @@ public sealed class ManualRetryRecoveryAcceptanceTests
         var priorOutcome = originalErrors.RootElement[0].GetProperty("FallbackDiscoveryOutcome").GetString();
         var priorReason = originalErrors.RootElement[0].GetProperty("ReasonCode").GetString();
 
-        var response = await Controller(task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, default);
+        var response = await Controller(task.CreatedByUserId).RetryTask(task.Id, f.Db, f.Bus, f.Access(), default);
         Assert.Equal(200, Assert.IsAssignableFrom<IStatusCodeHttpResult>(response).StatusCode);
         await f.Job().ProcessAsync(task.Id, default);
 
@@ -81,7 +81,7 @@ public sealed class ManualRetryRecoveryAcceptanceTests
         f.Db.Updateable(task).ExecuteCommand();
         var controller = Controller(task.CreatedByUserId);
 
-        var response = await controller.RetryTask(task.Id, f.Db, f.Bus, default);
+        var response = await controller.RetryTask(task.Id, f.Db, f.Bus, f.Access(), default);
 
         var queued = Assert.IsType<ExternalDownloadTaskDto>(Assert.IsAssignableFrom<IValueHttpResult>(response).Value);
         Assert.Empty(queued.AttemptErrors!);

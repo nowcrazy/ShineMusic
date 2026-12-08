@@ -130,9 +130,7 @@ public sealed class ProviderRegistry
             configEnabled,
             policy.SearchEnabled,
             policy.DownloadEnabled,
-            provider.UsesVerifiedCapabilities
-                ? VerifiedProviderCapabilities.Apply(provider.ProviderName, provider.DeclaredCapabilities)
-                : provider.DeclaredCapabilities,
+            provider.DeclaredCapabilities,
             reason,
             policy.MetadataEnabled);
     }

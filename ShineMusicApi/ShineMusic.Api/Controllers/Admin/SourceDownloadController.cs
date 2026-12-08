@@ -144,9 +144,13 @@ public sealed class SourceDownloadController : ControllerBase
 
     /// <summary>把 V2 结构化错误码翻译成管理端沿用已久的中文 providerErrors 文案。</summary>
     private static string DescribeSearchError(ProviderSearchOutcome outcome, int budgetSeconds) =>
-        outcome.ErrorCode is ProviderOrchestrator.ErrorProviderTimeout or ProviderOrchestrator.ErrorBudgetExhausted
-            ? $"搜索超时（>{budgetSeconds} 秒），已跳过该源"
-            : "搜索失败，已跳过该源";
+        outcome.ErrorCode switch
+        {
+            ProviderOrchestrator.ErrorNotAvailable => "音源暂时不可用，已跳过该源。",
+            ProviderOrchestrator.ErrorProviderTimeout or ProviderOrchestrator.ErrorBudgetExhausted =>
+                $"搜索超时（>{budgetSeconds} 秒），已跳过该源",
+            _ => "搜索失败，已跳过该源",
+        };
 
     /// <summary>创建下载任务（202 Accepted）：支持单 provider 批量 + 多候选换源两种模式。</summary>
     [HttpPost("tasks", Name = "CreateSourceDownloadTasks")]
@@ -272,6 +276,7 @@ public sealed class SourceDownloadController : ControllerBase
         Guid taskId,
         ISqlSugarClient db,
         IRabbitMessageBus messageBus,
+        [FromServices] ProviderAccessService providerAccess,
         CancellationToken cancellationToken,
         [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)]
         SourceDownloadRetryRequest? request = null)
@@ -291,6 +296,9 @@ public sealed class SourceDownloadController : ControllerBase
             if (error is not null)
                 return ApiResults.Error(HttpContext, error.Code == "invalid_candidate" ? 400 : 409, error.Code, error.Message);
         }
+        if (!providerAccess.IsDownloadConfigured(task.SourceProvider))
+            return ApiResults.Error(HttpContext, StatusCodes.Status409Conflict, ErrorCodes.SourceUnavailable,
+                "该任务的下载来源尚未接入，不能重试。历史记录已保留。");
         var candidateRecovery = request is not null;
         var snapshotProvider = previousProvider;
         var snapshotProviderTrackId = previousProviderTrackId;

@@ -7,13 +7,15 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using ShineMusic.Service.SourceDownload;
 
 namespace ShineMusic.Service.PlaylistImport;
 
 /// <summary>酷我音乐歌单解析器（复用命名 HttpClient "kuwo"）。</summary>
 public sealed partial class KuwoPlaylistParser(IHttpClientFactory httpClientFactory) : IPlaylistParser
 {
+    /// <summary>独立歌单元数据客户端，与下载 provider 无关。</summary>
+    public const string HttpClientName = "kuwo";
+
     private const string PlaylistPageBase = "https://www.kuwo.cn/playlist_detail";
     private const string PlaylistApiBase = "https://www.kuwo.cn/api/www/playlist/playListInfo";
     private const string CookieName = "Hm_Iuvt_cdb524f42f23cer9b268564v7y735ewrq2324";
@@ -33,7 +35,7 @@ public sealed partial class KuwoPlaylistParser(IHttpClientFactory httpClientFact
             ?? throw new PlaylistParseException("无法从分享内容中识别酷我歌单链接。");
         var id = ExtractPlaylistId(uri)
             ?? throw new PlaylistParseException("无法从链接中识别酷我歌单 ID。");
-        var client = httpClientFactory.CreateClient(KuwoSourceProvider.HttpClientName);
+        var client = httpClientFactory.CreateClient(HttpClientName);
         var pageUrl = $"{PlaylistPageBase}/{id}";
         var cookie = await GetAnonymousCookieAsync(client, pageUrl, cancellationToken);
 

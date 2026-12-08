@@ -37,28 +37,6 @@ public sealed class SourceDownloadFallbackService(
     ILogger<SourceDownloadFallbackService> logger)
 {
     /// <summary>
-    /// 自动换源优先级：能稳定给 320k/无损的源排在 128k 源与开放版权 UGC 源之前。
-    /// IEnumerable&lt;IMusicSourceProvider&gt; 的顺序等于 DI 注册顺序（ModuleRegistrations 里
-    /// audius/jamendo/kuwo/kugou 都排在 migu/netease 之前），原实现「首个标题命中即创建任务」，
-    /// 于是失败重试常常落到 128k 的酷狗/酷我上。这里显式按音质能力排序。
-    /// 依据：2026-11-12 docs/音源巡检补测.json（11 源 × 3 首正常录音室歌曲实测）。
-    /// </summary>
-    private static readonly Dictionary<string, int> ProviderQualityPriority = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["migu"] = 0,       // SQ 无损 FLAC / HQ 320k，且含腾讯独家原曲
-        ["netease"] = 1,    // 官方 320k；VIP 曲走 gdstudio 回退可得 FLAC
-        ["qianqian"] = 2,   // rate=3000 可给 FLAC，但中文曲库常命中翻唱且 VIP 覆盖高
-        ["qq"] = 3,         // 配置 Cookie 后可 320k/无损；匿名态基本不可用
-        ["kuwo"] = 4,       // 匿名 128k，且多数曲目只回 11s 占位
-        ["kugou"] = 5,      // 匿名 128k，且常命中 Live/黑胶等非录音室版本
-        ["qishui"] = 6,     // 匿名 VIP 只给 30~60s 试听
-        ["audius"] = 7,     // 开放版权，中文查询基本 0 命中或返回无关曲目
-        ["jamendo"] = 8,
-        ["bilibili"] = 9,   // UGC 视频音轨，非官方母带
-        ["ytmusic"] = 10,
-    };
-
-    /// <summary>
     /// 对已失败任务执行换源重试。
     /// </summary>
     /// <param name="taskId">失败任务 Id。</param>
@@ -89,8 +67,7 @@ public sealed class SourceDownloadFallbackService(
             ? expectedTitle.Trim()
             : $"{expectedTitle.Trim()} {primaryArtist}";
 
-        // 决定搜索哪些 provider：源清单以 V2 Registry 为准（Phase 2 用户裁决），
-        // 排序仍按 ProviderQualityPriority —— A 轴修复，不能让「首个标题命中」把重试落到 128k 源。
+        // 仅从实际注册且启用的来源选择，按其配置优先级排序。
         var candidates = searchAggregator.Providers
             .Where(descriptor => descriptor.ConfigEnabled
                 && descriptor.SearchEnabled
@@ -98,8 +75,8 @@ public sealed class SourceDownloadFallbackService(
                 && descriptor.Declares(ProviderCapability.Resolve)
                 && descriptor.Declares(ProviderCapability.Search)
                 && !string.Equals(descriptor.ProviderName, task.SourceProvider, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(descriptor => descriptor.Priority)
             .Select(descriptor => descriptor.ProviderName)
-            .OrderBy(name => ProviderQualityPriority.GetValueOrDefault(name, 50))
             .ToList();
         if (!string.IsNullOrWhiteSpace(targetProvider))
         {
@@ -115,10 +92,11 @@ public sealed class SourceDownloadFallbackService(
                 "No other enabled source providers are available to switch to.");
 
         // 一次并发扇出，超时 / 异常 / 健康熔断由 Orchestrator 收敛为逐源 outcome；
-        // 再按音质优先级串行找首个匹配，保持「首个命中即建任务」的原有语义。
+        // 再按已注册来源的配置优先级串行找首个匹配。
         var aggregated = await searchAggregator.SearchAsync(query, candidates, 10, cancellationToken);
         foreach (var outcome in aggregated.Outcomes
-                     .OrderBy(item => ProviderQualityPriority.GetValueOrDefault(item.ProviderName, 50)))
+                     .OrderBy(item => candidates.FindIndex(name =>
+                         string.Equals(name, item.ProviderName, StringComparison.OrdinalIgnoreCase))))
         {
             if (outcome.ErrorCode is not null)
             {

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>爱诗自动化立库概览 · 布局示意</title>
+<style>
+:root{--bg:#031226;--panel:#071c35;--line:#0d6f9c;--cyan:#0dfcfe;--blue:#1984e7;--muted:#5ed8f4;--grid:rgba(28,116,163,.14)}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{background:#020b18;color:#d7f7ff;font-family:"Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
+.dashboard{height:100vh;min-height:680px;padding:1.2vh 1.1vw 1.4vh;display:flex;flex-direction:column;background:
+ radial-gradient(ellipse at 50% -20%,rgba(21,97,155,.32),transparent 55%),
+ linear-gradient(180deg,#03152b 0%,#020b18 100%);position:relative}
+.dashboard:after{content:"";position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:34px 34px;mask-image:linear-gradient(to bottom,rgba(0,0,0,.55),transparent 90%)}
+.header{height:8%;min-height:66px;display:flex;align-items:center;justify-content:center;position:relative;z-index:1;border:1px solid rgba(18,126,174,.55);background:linear-gradient(180deg,rgba(9,44,76,.85),rgba(3,19,40,.7));clip-path:polygon(2% 0,98% 0,100% 50%,98% 100%,2% 100%,0 50%);box-shadow:0 0 28px rgba(13,154,214,.15) inset}
+.header h1{margin:0;font-size:clamp(22px,2.2vw,42px);letter-spacing:.3em;color:var(--cyan);text-shadow:0 0 16px rgba(13,252,254,.55);font-weight:700}
+.time{position:absolute;right:2vw;top:12%;font-size:clamp(11px,.9vw,16px);color:#9ec9d8;letter-spacing:.08em}.selector{position:absolute;right:2vw;top:74%;transform:translateY(-50%);height:27px;padding:0 10px;display:flex;align-items:center;gap:8px;border:1px solid rgba(148,207,226,.45);color:#9bbac8;font-size:12px;background:rgba(4,24,45,.65)}
+.main{height:92%;display:flex;flex-direction:column;gap:1.4vh;padding-top:1.2vh;position:relative;z-index:1}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:1.4vw;min-height:0}
+.top-row{height:53.8%}.bottom-row{height:46.2%}
+.panel{position:relative;min-height:0;padding:1.1vh 1vw 1.2vh;border:1px solid rgba(14,125,171,.8);background:linear-gradient(145deg,rgba(7,34,61,.93),rgba(3,17,35,.93));box-shadow:inset 0 0 22px rgba(0,93,145,.18),0 0 12px rgba(0,95,155,.12)}
+.panel:before,.panel:after{content:"";position:absolute;width:18px;height:18px;border-color:var(--cyan);border-style:solid;opacity:.75}.panel:before{top:-1px;left:-1px;border-width:2px 0 0 2px}.panel:after{bottom:-1px;right:-1px;border-width:0 2px 2px 0}
+.panel-title{height:32px;display:flex;align-items:center;gap:10px;color:var(--blue);font-size:clamp(14px,1.05vw,21px);font-weight:700;letter-spacing:.12em}
+.panel-title .mark{width:5px;height:18px;background:var(--cyan);box-shadow:0 0 10px var(--cyan)}
+.table-wrap{height:calc(100% - 32px);overflow:hidden}
+table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:clamp(11px,.82vw,16px)}th{height:28px;color:#55bde9;font-weight:600;background:rgba(9,65,101,.36);border-bottom:1px solid rgba(27,123,164,.5)}td{text-align:center;height:29px;color:#a8dceb;border-bottom:1px solid rgba(20,83,115,.35)}tbody tr:nth-child(odd) td{color:var(--muted);background:rgba(13,65,92,.18)}.skeleton{display:inline-block;width:65%;height:8px;border-radius:4px;background:linear-gradient(90deg,rgba(50,132,162,.35),rgba(113,214,235,.55),rgba(50,132,162,.35));opacity:.65}
+.chart-panel{display:flex;flex-direction:column}.chart-area{flex:1;display:flex;align-items:center;justify-content:center;gap:4vw;min-height:0}
+.donut{width:min(15vw,170px);height:min(15vw,170px);border-radius:50%;background:conic-gradient(#ff9900 0 61%,#0066cc 61% 100%);position:relative;box-shadow:0 0 25px rgba(26,187,230,.22)}
+.donut:after{content:"";position:absolute;inset:25%;border-radius:50%;background:#071c35;box-shadow:inset 0 0 16px rgba(0,0,0,.35)}
+.legend{display:flex;flex-direction:column;gap:11px;font-size:13px;color:#9ccbd9}.legend div{display:flex;align-items:center;gap:8px}.swatch{width:9px;height:9px;border-radius:2px}.legend b{color:#e2fbff;font-size:14px;margin-left:4px}
+.bottom-row .panel{padding-top:.7vh}.bottom-row .panel-title{height:34px}.bottom-row table{font-size:clamp(10px,.75vw,15px)}.bottom-row th{height:30px}.bottom-row td{height:27px}
+.badge{display:inline-block;padding:2px 7px;border-radius:2px;font-size:11px;color:#b9f7ff;border:1px solid rgba(35,208,225,.55);background:rgba(11,108,137,.24)}
+.footer-note{position:absolute;right:1.5vw;bottom:.8vh;color:rgba(148,195,209,.45);font-size:10px;letter-spacing:.12em}
+@media(max-width:800px){.dashboard{min-height:600px;overflow:auto}.top-row,.bottom-row{height:auto;grid-template-columns:1fr}.panel{min-height:300px}.header h1{letter-spacing:.12em}.chart-area{gap:8vw}.donut{width:130px;height:130px}}
+</style>
+</head>
+<body>
+<div class="dashboard">
+  <header class="header"><h1>爱诗自动化立库概览</h1><div class="selector">TV03 <span>⌄</span></div><div class="time">2026-12-08 14:30:00</div></header>
+  <main class="main">
+    <section class="row top-row">
+      <article class="panel">
+        <div class="panel-title"><i class="mark"></i>当前作业任务</div>
+        <div class="table-wrap"><table><thead><tr><th>任务号</th><th>托盘编号</th><th>任务类型</th><th>任务状态</th><th>终点</th><th>下发时间</th></tr></thead><tbody>
+          <tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">执行中</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">执行中</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">执行中</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">执行中</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">执行中</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">执行中</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">执行中</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr>
+        </tbody></table></div>
+      </article>
+      <article class="panel chart-panel">
+        <div class="panel-title"><i class="mark"></i>库位概览</div>
+        <div class="chart-area"><div class="donut" aria-label="库位占用示意图"></div><div class="legend"><div><span class="swatch" style="background:#ff9900"></span>已用库位 <b>—</b></div><div><span class="swatch" style="background:#0066cc"></span>空库位 <b>—</b></div></div></div>
+      </article>
+    </section>
+    <section class="row bottom-row">
+      <article class="panel"><div class="panel-title"><i class="mark"></i>📦 拣选储位信息</div><div class="table-wrap"><table><thead><tr><th>托盘编号</th><th>物料名称</th><th>物料品号</th><th>位置状态</th><th>物料数量</th><th>到站时间</th></tr></thead><tbody>
+        <tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td></tr>
+      </tbody></table></div></article>
+      <article class="panel"><div class="panel-title"><i class="mark"></i>📦 分拣储位信息</div><div class="table-wrap"><table><thead><tr><th>托盘编号</th><th>物料名称</th><th>物料品号</th><th>位置状态</th><th>物料数量</th></tr></thead><tbody>
+        <tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr><tr><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="skeleton"></span></td><td><span class="badge">可用</span></td><td><span class="skeleton"></span></td></tr>
+      </tbody></table></div></article>
+    </section>
+  </main>
+  <div class="footer-note">LAYOUT PREVIEW · 后端数据已隐藏</div>
+</div>
+</body></html>

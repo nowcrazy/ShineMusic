@@ -343,40 +343,25 @@ public static class ServiceCollectionExtensions
             .Validate(options => options.AutoPublishThreshold is >= 0 and <= 100,
                 "LibraryImport:AutoPublishThreshold must be between 0 and 100.")
             .ValidateOnStart();
-        services.AddOptions<BodianSourceOptions>()
-            .BindConfiguration(BodianSourceOptions.SectionName)
-            .Validate(options => options.TimeoutSeconds is >= 1 and <= 30,
-                "SourceDownload:Bodian:TimeoutSeconds must be between 1 and 30.")
-            .Validate(options => options.MaxResponseBytes is >= 4096 and <= 2097152,
-                "SourceDownload:Bodian:MaxResponseBytes must be between 4096 and 2097152.")
-            .Validate(options => options.MinRequestIntervalMilliseconds is >= 100 and <= 5000,
-                "SourceDownload:Bodian:MinRequestIntervalMilliseconds must be between 100 and 5000.")
-            .ValidateOnStart();
         services
             .AddOptions<SourceDownloadOptions>()
             .BindConfiguration(SourceDownloadOptions.SectionName)
-            .Configure<IConfiguration>((options, sourceConfiguration) =>
-                SourceDownloadOptionsBinding.ReplaceConfiguredNeteaseEndpoints(sourceConfiguration, options))
-            .Validate(options => !options.Audius.Enabled || !string.IsNullOrWhiteSpace(options.Audius.BaseUrl),
-                "SourceDownload:Audius:BaseUrl is required when Audius is enabled.")
-            .Validate(options => !options.Jamendo.Enabled || !string.IsNullOrWhiteSpace(options.Jamendo.ClientId),
-                "SourceDownload:Jamendo:ClientId is required when Jamendo is enabled.")
             .Validate(options => options.AutoPublishThreshold is >= 0 and <= 100,
                 "SourceDownload:AutoPublishThreshold must be between 0 and 100.")
             // 评分权重逐项配置化：八项必须非负且合计 100，
             // 否则「总分 100」与阈值 90 的语义会漂移，启动即拒绝。
             .Validate(options => options.ScoreWeights.AllNonNegative && options.ScoreWeights.Total == 100,
                 "SourceDownload:ScoreWeights 的八项分值必须非负且合计 100（Title/Artists/Album/Duration/ReleaseYear/Artwork/Region/Lyrics）；旧六维配置需要显式迁移。")
-            // 咪咕档位只允许 PQ/HQ/SQ；拼错时原实现会静默按 PQ 取流，属于典型的「配置漂移」。
-            .Validate(options => !options.Migu.Enabled
-                || new[] { "PQ", "HQ", "SQ" }.Contains(options.Migu.ToneFlag, StringComparer.OrdinalIgnoreCase),
-                "SourceDownload:Migu:ToneFlag must be one of PQ / HQ / SQ.")
             .Validate(options => options.Download.MaxConcurrentDownloads is >= 1 and <= 4,
                 "SourceDownload:Download:MaxConcurrentDownloads must be between 1 and 4.")
             .Validate(options => options.YtDlp.SearchTimeoutSeconds is >= 10 and <= 300,
                 "SourceDownload:YtDlp:SearchTimeoutSeconds must be between 10 and 300.")
             .Validate(options => options.YtDlp.MetadataTimeoutSeconds is >= 5 and <= 120,
                 "SourceDownload:YtDlp:MetadataTimeoutSeconds must be between 5 and 120.")
+            .Validate(options => !options.NeteaseEnhanced.Enabled || options.NeteaseEnhanced.HasValidBaseUrl,
+                "SourceDownload:NeteaseEnhanced:BaseUrl must be HTTPS or loopback HTTP, without credentials, query or fragment.")
+            .Validate(options => options.NeteaseEnhanced.TimeoutSeconds is >= 1 and <= 120,
+                "SourceDownload:NeteaseEnhanced:TimeoutSeconds must be between 1 and 120.")
             // ── V2.0 Phase 1：Provider 框架配置不变量（失败即拒绝启动，避免静默退化）──
             .Validate(options => options.ProviderFramework.Search.TotalBudgetSeconds is >= 1 and <= 300,
                 "SourceDownload:ProviderFramework:Search:TotalBudgetSeconds must be between 1 and 300.")

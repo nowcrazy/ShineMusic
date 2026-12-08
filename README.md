@@ -1,6 +1,6 @@
 # Shine Music
 
-> 文档核对日期：2026-12-05。说明以当前工作区源码、配置和 CI 为依据；核对日期不代表所有功能已完成线上或真机验收。
+> 总体说明原核对日期：2026-12-05；“提交前 CI 预检”节复核日期：2026-12-08。说明以对应核对时的工作区源码、配置和 CI 为依据；上述日期不代表全部业务已完成线上、真实账号或真机验收。
 
 自建曲库音乐应用：**播放只走自有曲库的音频流**，不做第三方流媒体在线播放；导入与搜源环节会访问外部音乐平台抓取音频与歌单元数据。单服务器部署，Android 首发（uni-app，为 HarmonyOS NEXT 保留打包位）。产品原则：**匿名可听、登录才互动、邀请制注册**。
 
@@ -17,7 +17,8 @@
   Web 曲库管理支持单曲播放和播放本页，全局播放栏支持切歌、进度拖动与播放模式切换，切换后台页面持续播放。歌词入口可查看纯文本及同步高亮的 LRC 歌词，并切换语言/译文版本；曲库列表与播放栏均可下载已确认的音频原件到本机。退出登录或切换账号会停止并清空播放。鉴权播放通过会话请求加载临时 AAC 音频，完整加载后起播；首次加载可能需要等待转码和传输。
 - `ShineMusicApi/tools/ContractGenerator`：C# 契约生成器，一次生成同时写入 App/Web 两份 `src/types/api.generated.ts`；`--check` 用于防漂移，替代原 Python 生成脚本
 - `ShineMusicApi/tools/ApiProbe`：C# 真实 API 冒烟与私有上传到播放检查；运行命令、环境变量和验证边界见 [工具说明](ShineMusicApi/tools/README.md)
-- `ShineMusicApi/tools/yt-dlp.exe`：YouTube Music / B 站下载桥接，路径见 `appsettings.json` 的 `SourceDownload:YtDlp`；可选本地 Cookie 不入库，空模板为 `ShineMusicApi/tools/youtube-cookies.example.txt`
+- `ShineMusicApi/tools/yt-dlp.exe`：仅保留给独立歌单元数据解析器，工具路径见 `SourceDownload:YtDlp`；不再提供 YouTube Music / B 站音乐下载来源
+- `services/netease-enhanced/`：固定版本的 api-enhanced 发布源码及运行配置，作为网易音源的本地 API 服务；源码位于 `upstream/`，宿主默认 `127.0.0.1:3001`
 - `config/hosts.json`：前后端共用的唯一地址配置（不入库，模板 `config/hosts.example.json` 已入库）
 - `.github/workflows/ci.yml`：GitHub 与本地共用 `scripts/Invoke-CI.ps1` 的检查计划和命令定义。按改动选择后端、App、Web、契约和浏览器检查，规模验证单独运行；具体入口与检查边界见下方“提交前 CI 预检”。
 
@@ -78,7 +79,7 @@ yarn dev
 .\scripts\Start-LocalServices.ps1
 ```
 
-默认启动 API 与 Web；日志统一写入 `logs/local/`。可用 `-Service api`、`-Service web` 单独启动，或用 `-Service web-test` 在 `127.0.0.1:5175` 启动独立的 Web 测试实例。
+默认启动网易源码服务、API 与 Web；等待各服务就绪后输出地址，重复运行会复用已就绪服务。日志统一写入 `logs/local/`。此本机启动入口将 Web 代理默认指向本机 API（可由 `SM_DEV_API_TARGET` 显式覆盖）；直接运行 `yarn dev` 仍遵循 `config/hosts.json` 的代理规则。可用 `-Service api`、`-Service web` 单独启动，或用 `-Service web-test` 在 `127.0.0.1:5175` 启动独立的 Web 测试实例。
 
 App 使用另一个终端，从仓库根目录执行：
 
@@ -179,45 +180,48 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 
 ## 提交前 CI 预检
 
-本地提前运行 CI 用于在推送前发现错误；GitHub 仍在 Linux 环境校验。两端通过 [Invoke-CI.ps1](scripts/Invoke-CI.ps1) 共用计划与命令定义，避免本地只跑少量测试却误报“完整 CI 通过”。计划应与实际要推送的改动一致；`preflight` 从相对基准的提交差异、暂存区、工作区和未跟踪文件选择受影响模块。未知改动路径或基准无法解析时，保守选择全部功能及规模检查；纯文档改动不启动运行测试。
+本地 CI 用于在推送前提前发现 GitHub CI 可能失败的问题，需要时运行。两端通过 [Invoke-CI.ps1](scripts/Invoke-CI.ps1) 共用检查计划和命令定义。
 
-从仓库根目录先查看计划，再运行同一计划。统一入口使用 PowerShell 7（`pwsh`）：
+从仓库根目录使用 PowerShell 7（`pwsh`），按即将触发的 GitHub 检查选择模式。PR 默认使用 `quick`：
 
 ```powershell
 # 将 origin/main 替换为实际目标分支；本地引用需先更新。
-pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile preflight -BaseRef origin/main -PlanOnly -OutputPath ./.artifacts/ci-plan.json
-pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -PlanPath ./.artifacts/ci-plan.json
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile quick -BaseRef origin/main
 ```
 
-计划生成后若源码、锁文件或配置又发生变化，应重新生成计划，不复用过期选择。也可以省略 `-PlanOnly` 和 `-OutputPath` 直接生成并执行：
-
-```powershell
-pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile preflight -BaseRef origin/main
-```
+需要先查看范围时，在上述命令后加 `-PlanOnly`。计划绑定生成时的提交与工作区源码指纹；源码、锁文件、配置或文档补记改变指纹后，须重新生成计划，不能沿用旧计划。
 
 | 模式 | 检查范围 | 使用场景 |
 |---|---|---|
-| `preflight`（默认） | 按改动选择功能模块，相关批处理、分页或数据库实现改动追加规模验证 | 日常推送前预检，与 GitHub 自动选择保持一致 |
-| `full` | 全模块功能回归，不包含 `Category=Scale` | 跨模块功能验收、发布前完整功能预检 |
-| `scale` | 单独运行 `Category=Scale` 的规模用例 | 批处理、分页、数据库优化的专项验证 |
+| `quick`（默认） | 按改动选择模块；后端运行快速集和关联领域集，无法安全分类时扩大范围 | 预跑 GitHub PR 的默认检查 |
+| `preflight` | 按改动选择完整功能模块，相关批处理、分页或数据库改动追加规模验证 | 按需扩大相关模块的预检范围 |
+| `full` | 全模块功能回归，不包含 `Category=Scale` | 预跑推送到 `main` 后的 GitHub 检查 |
+| `scale` | 单独运行 `Category=Scale` 的规模用例 | 按需检查数据库规模问题 |
 
 ```powershell
 pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile full
 pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile scale
 ```
 
-完整功能和规模验收需要分别执行 `full`、`scale`；`full` 通过不能描述为规模验证通过。执行会显示计划、当前步骤和心跳，并在 `.artifacts/ci/summary-*.json` 保存检查计划、已执行模块的结果与耗时；具体步骤的开始、完成及失败信息输出到执行日志。同一工作区的统一入口用进程锁阻止重复并发。一次定向或某个模块通过，只能报告该范围通过。Windows 本地通过仍不能保证 Ubuntu 的路径大小写、shell 与系统依赖完全一致。
+`quick` 和 `preflight` 根据基准提交、暂存区、工作区和未跟踪文件选择范围；无法识别的改动或无法解析的基准会扩大范围。可解析基准下，纯文档改动不启动运行测试。检查结果只代表实际执行的范围。
 
-检查范围遵循以下边界：
+执行时会显示检查计划、当前步骤、进度和临时输出路径。运行锁、`summary-*.json` 和后端 TRX 测试报告放在系统临时目录 `shinemusic-ci/<工作区标识>/`（TRX 位于其 `test-results/` 子目录），GitHub 上使用 `RUNNER_TEMP`。后端隔离编译缓存复用 `ShineMusicApi/obj/ci/`，保持测试从编译目录查找仓库的行为；可在相关构建和测试进程退出后手动清理，入口不会默认自动删除该缓存。GitHub 保存后端结果摘要和测试报告，App/Web 另外上传已有构建产物，浏览器检查失败时保存 Playwright 报告。CI 不再在源码目录创建 `.artifacts`。
 
-- **后端**：保留构建、分析器、规则、安全、架构、真实 PostgreSQL 和媒体功能回归；当前按后端模块保守选择全部非规模测试，没有宣称已实现数据库／媒体的精细改动筛选。`ToolTests` 也纳入统一后端检查。
-- **契约**：同一个生成器一次校验 App/Web 两份类型，不在两端重复执行。
-- **前端**：类型检查、Node 行为回归和生产构建保留；App 改动当前仍运行完整双设备浏览器集合，没有把它误称为已拆分的小冒烟。App 产物构建与 H5 浏览器行为检查覆盖不同，不能互相代替。后端模型、控制器和 `TokenService.cs` 中的契约源变化也会触发共享契约及前端消费者校验。
-- **规模**：旧算法全规模对照、1万／10万数据分页观测以 `Category=Scale` 独立执行，原断言保留。普通分页、事务、安全和数据隔离回归仍在功能集合中。
+GitHub 的 PR 更新运行 `quick`，推送到 `main` 运行 `full`，也可在 Actions 中手动选择模式。本地预检按需要执行；修改后重跑失败项及相关检查即可。Windows 本地通过仍不能覆盖 Ubuntu 的路径大小写、shell 和系统依赖差异。
 
-环境要求：.NET 10、Node 22、Yarn、PowerShell 7；涉及数据库或媒体的模块还需要 FFmpeg／ffprobe。已设置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 时使用专用 `shinemusic_test*` 测试库；未设置时统一入口调用隔离脚本，需要 Docker 正在运行且本机已有 `postgres:16-alpine`，并由脚本准备和清理临时容器。入口安装锁定的前端依赖及所需 Chromium（Linux 含系统依赖）。不要同时再手动启动另一轮完整后端测试。依赖安装、数据库准备和构建也有实际成本，尚无干净的单轮基线，不承诺固定耗时。
+带日期的 [本地 CI 验证记录](scripts/CI-Verification.md) 保存 2026-12-08 的 `full`、`scale` 与 E2E 验证证据、历史源码指纹及验证边界。它只说明记录时实际执行的本地范围，不代表文档补记后当前工作区已重新通过整套回归，也不替代 GitHub Ubuntu、真实账号或真机验收；后续修改须按新指纹生成计划。
 
-[后端隔离脚本说明](scripts/Test-Backend.README.md) 仍提供低层 `Test-Backend.ps1`，用于故障复现或单独后端验收；它默认运行整个主测试项目（包含规模测试），不等于统一入口或完整 GitHub CI。数据库夹具分阶段计时、初始化复用及浏览器冒烟拆分尚未完成。
+检查范围：
+
+- **后端**：构建、分析器、`ToolTests` 及按模式选择的数据库和媒体测试。
+- **契约**：使用同一生成器校验 App/Web 两份类型；契约变化时追加相关消费者检查。
+- **前端**：受影响模块的类型检查、Node 行为回归、生产构建；App 改动包含 H5 浏览器检查。
+- **规模**：`Category=Scale` 用例独立选择，相关改动也可由计划自动选中。
+
+环境要求：.NET 10、Node 22、Yarn、PowerShell 7；数据库或媒体检查需要 FFmpeg／ffprobe。设置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 时使用专用测试库；未设置时需要 Docker 已启动且本机已有 `postgres:16-alpine`，脚本会创建并清理隔离数据库容器。前端检查安装锁定依赖，浏览器检查安装所需 Chromium。
+
+[后端隔离脚本说明](scripts/Test-Backend.README.md) 提供单独复现后端问题的 `Test-Backend.ps1`。它默认运行主测试项目，包含规模用例；完整的 GitHub 检查范围以统一入口所选计划为准。
+
 ## 地址配置
 
 **主要业务 API 地址在 `config/hosts.json` 的 `server.origin` 维护**：换成自己的服务器时，把这个值改成域名或 `http://服务器IP:端口`，App 默认内置地址、H5 dev 代理、Web 后台 dev 代理、后端 CORS 白名单、邀请邮件链接、Swagger 服务器地址由此派生。API 托管的 Web 生产构建默认使用当前访问来源，独立站点可用 `SM_WEB_API_BASE` 显式指定 API。前端显式环境配置和运行时地址覆盖的优先级见各项目 README；公网出口查询方式见下方日志说明。配置里不需要填写随 DHCP / 网卡变化的客户端内网 IP。修改构建时地址后，需要重启开发服务或重新构建发布对应前端。
@@ -230,19 +234,19 @@ pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile scale
 
 旧版字段 `local.lanIp` / `apiHost` / `server.webOrigin` / `apiOrigin` / `appApiOrigin` 已从模板移除，代码仅作兼容回退读取；新部署不需要填写它们。若只想纯本地跑（后端就在本机、没有公网入口），把 `origin` 填成 `http://127.0.0.1:5180`，或留空让代码回退到 `127.0.0.1:appApiPort`。
 
-## 下载器本地 Cookie
+## 外部下载来源与保留工具
 
-`ShineMusicApi/tools/youtube-cookies.txt` 仅保存在本机，已加入 Git 忽略规则。仓库提供 Netscape 格式空模板；首次需要该文件时，可在仓库根目录执行以下 PowerShell 命令（已有文件不会被覆盖）：
+2026-12-07 退役了原有 12 个音乐下载实现。本次按源码方式新增网易接入：`services/netease-enhanced/upstream` 保存 api-enhanced 官方发布的 `4.42.0` JavaScript 源码，版本与已核验的 SHA-512 记录在 `UPSTREAM.json`。ShineMusic 的新适配器复用 `netease` 标识，接通搜索、详情、按需取链和现有下载/校验/导入流水线；其他旧提供方仍保持退役。
 
-```powershell
-if (-not (Test-Path -LiteralPath 'ShineMusicApi/tools/youtube-cookies.txt')) {
-    Copy-Item -LiteralPath 'ShineMusicApi/tools/youtube-cookies.example.txt' -Destination 'ShineMusicApi/tools/youtube-cookies.txt'
-}
-```
+仓库运行配置启用 `SourceDownload:NeteaseEnhanced`，默认请求 `http://127.0.0.1:3001`。先运行 `docker compose up -d --build netease-enhanced` 从本仓库源码构建服务，再启动 API/Worker；本机 Node.js 运行方式见 [源码服务说明](services/netease-enhanced/README.md)。不含该配置节时新实现默认关闭，旧 `SourceDownload:Netease` 键不能启用它。
 
-空模板没有任何 Cookie 记录；需要登录态时，由使用者在本机提供对应 Cookie。不要将实际 Cookie 写入模板或提交到仓库。
+本机使用：运行 `.\scripts\Start-LocalServices.ps1`，以管理员登录 Web 后台（默认 `http://127.0.0.1:5174`），进入「音源采集 → 音源抓歌」，选择网易云并搜索。结果行的「播放」直接加载外部完整音频，不创建曲库条目；完整加载后可暂停和拖动，切换歌曲、离页或退出账号会停止并清理。勾选后点击「下载选中」则创建下载/入库任务；未自动发布的条目到「入库审核 → 导入审核」处理。
 
-默认 `SourceDownload:YtDlp:CookiesFile` 为 `../tools/youtube-cookies.txt`，相对路径按后端应用内容根目录解析。也可通过 `SourceDownload__YtDlp__CookiesFile` 指定外部文件的绝对路径；留空表示不传 Cookie，配置文件不存在时记录警告并继续尝试无 Cookie 调用。`SourceDownload:YtDlp:Enabled` 默认关闭，提供 Cookie 不会自动启用音源，也不保证下载成功。
+需要登录态时，在 Web 或 App 的「音源抓歌」页面点击「扫码连接」，使用网易云音乐扫码并确认。Cookie 由服务器加密保存，前端只收到账号状态；「断开连接」会清除已保存登录态，并屏蔽配置中的旧 Cookie。API 与独立 Worker 必须共用 `SourceDownload:NeteaseEnhanced:CredentialDirectory` 目录及其中的密钥，默认路径相对后端 ContentRoot 解析。首次保存前仍兼容进程环境变量 `SourceDownload__NeteaseEnhanced__Cookie`，配置变更后需重启相应进程。凭据不写入仓库或请求 URL，也不转发到音频 CDN。接入使用网易接口，显式关闭上游自动换源。资源仍受账号权限、单曲版权及网络影响；试听片段被拒绝，完整音频继续经过实际码率、时长和完整解码校验，搜索成功或取得直链不代表已入库。
+
+已有曲库、媒体文件和上传/播放流程保留。缺失来源的历史任务不再认领、自动补投或手动重试；启用新 `netease` 来源后，网易任务按现有调度与重试规则处理。独立的歌词、歌单及榜单元数据读取仍可使用。
+
+`ShineMusicApi/tools/yt-dlp.exe` 仅保留给独立歌单元数据解析器；`SourceDownload:YtDlp:CookiesFile` 默认留空，提供 Cookie 不会注册音乐下载来源。相对路径按后端 ContentRoot 解析；缺少文件时告警后继续匿名解析。本地 Cookie 文件受 Git 忽略，退役操作不读取或删除操作者已有凭据。
 
 ## 原件导出与私有存储
 
@@ -264,7 +268,7 @@ HTTP 下载通过不可变前缀快照支持跨 Worker 恢复，强 ETag、资�
 
 自动发布的临时存储、数据库或处理器故障有独立的持久化重试记录。同一份输入最多记录 3 次失败，前两次按 5 分钟、10 分钟安排重试；业务条件不满足时转人工审核，耗尽后停止自动重试。相关元数据修改会使旧失败决定失效，发布重试不会混用音频处理重试计数。下载诊断按解析、候选筛选、下载和音频校验阶段记录固定错误码与计数；没有候选时不凭空认定版权或权限原因。
 
-解析服务的 429、502/503/504、HTTP 408/500 及网络超时会保留具体原因，进入持久化重试；每候选最多自动重试 3 次，按 30 秒、2 分钟、10 分钟加 0–20% 随机延迟退避。有效的 `Retry-After` 和解析端点冷却时间是最早重试期限，不会提前请求；403/401、正常空结果及音频拒绝分别保留诊断。解析端点独立使用 `SourceDownload:ProviderFramework:HealthCheck` 的失败阈值与冷却配置，冷却后只放行一个恢复探测，其他健康候选继续可用。该状态在当前单个媒体宿主内共享，多进程不共享；重试上限、租约和事务消息仍按任务执行。管理端音源任务列表及逐源诊断展示下次重试时间，手动重试保留原任务、当前候选和已有跨源历史。积压任务按 [受控恢复说明](scripts/Recover-FailedSourceDownloads.README.md) 小批执行，持续服务故障会停止后续投递。
+通用下载框架保留有界重试、租约、诊断和候选恢复；新接入的 `netease` 只提供资源候选，身份、媒体质量和发布判定仍由现有规则执行。其余退役来源的历史任务继续只读保护。
 
 ## 日志输出
 
@@ -318,6 +322,7 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 | [App README](ShineMusicApp/README.md) | App 构建、H5 调试、配置优先级、浏览器测试和原生能力边界 |
 | [Web README](ShineMusicWeb/README.md) | 管理后台功能、开发代理、同域托管、播放和回归命令 |
 | [Test-Backend.README.md](scripts/Test-Backend.README.md) | 统一 CI 入口与后端隔离测试的边界、环境要求、参数与 TRX 报告 |
+| [本地 CI 验证记录](scripts/CI-Verification.md) | 2026-12-08 本地验证的历史指纹、时间、实际范围与验收边界 |
 | [后端验收测试说明](ShineMusicApi/ShineMusic.Tests/Acceptance/README.md) | 媒体验证、音源降级、故障隔离及测试边界 |
 | [bilingual-lyrics.md](scripts/bilingual-lyrics.md) | 中文译文来源、后台补充、双语播放与升级说明 |
 | [MetadataProbe](tools/MetadataProbe/README.md) | 独立元数据工具及测试、NuGet 还原目录隔离 |
@@ -331,7 +336,7 @@ Web / H5 收集 WebRTC 公开的本机 host 候选，直到采集结束或达到
 
 业务源码、正式测试、项目和 CI 配置、两份 `src/types/api.generated.ts`、前端锁文件以及不含真实凭据的示例配置需要提交。更新后端 DTO 后，应重新生成并提交两份契约。
 
-`.codex-cache/`、`.artifacts/`、`bin/`、`obj/`、Python 缓存、测试与 Playwright 报告、根目录 `.tmp-*` 脚本和本机验证页均由 [.gitignore](.gitignore) 隔离。计划回归夹具统一位于 `.artifacts/ci/plan-tests/`，成功后自动删除，失败时保留并打印位置；日常 CI 的构建产物复用 `.artifacts/ci/build/`，不按轮次另建整套项目副本或独立 NuGet 缓存。测试报告可作为 CI artifact 保存；本机缓存及编译输出不作为源文件提交。根 `.env`、`config/hosts.json`、下载器 Cookie、运行数据和 APK 也保持本机或独立分发。
+`.codex-cache/`、`.artifacts/`、`bin/`、`obj/`、Python 缓存、测试与 Playwright 报告、根目录 `.tmp-*` 脚本和本机验证页均由 [.gitignore](.gitignore) 隔离。CI 运行报告和计划回归夹具使用系统临时目录，入口会显示输出路径；回归夹具成功后清理，失败时保留诊断。编译缓存位于已有的 `obj/` 目录。GitHub 保存结果摘要和测试报告，本机缓存及编译输出不作为源文件提交。根 `.env`、`config/hosts.json`、下载器 Cookie、运行数据和 APK 也保持本机或独立分发。
 
 修改忽略规则不会自动移除已跟踪文件；清理历史误入库产物需使用仅取消跟踪的方式，保留本机依赖。提交前分别审查暂存区和工作区，按目标文件选择性暂存。取消跟踪不抹除 Git 历史；曾公开的有效口令需要更换。
 

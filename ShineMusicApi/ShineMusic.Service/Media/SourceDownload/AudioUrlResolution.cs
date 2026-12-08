@@ -14,7 +14,8 @@ public sealed record AudioUrlResolveRequest(
     Action<AudioUrlResolveDiagnostic>? Diagnostic = null);
 
 /// <summary>不含地址、响应正文或凭据的解析诊断。</summary>
-public sealed record AudioUrlResolveDiagnostic(string Stage, string Code, int? HttpStatus = null);
+public sealed record AudioUrlResolveDiagnostic(string Stage, string Code, int? HttpStatus = null,
+    int? CandidateCount = null, string? ResolverId = null);
 
 /// <summary>把平台曲目及音质解析为可下载候选，不负责下载或判定实际音质。</summary>
 public interface IAudioUrlResolver

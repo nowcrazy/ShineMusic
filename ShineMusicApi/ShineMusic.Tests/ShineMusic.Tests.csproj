@@ -22,14 +22,23 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Factories change the working directory before startup, so MVC's relative manifest lookup
+         cannot find the output manifest. Provide source metadata before its solution-root fallback. -->
+    <AssemblyAttribute Include="Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryContentRootAttribute">
+      <_Parameter1>ShineMusic.Api</_Parameter1>
+      <_Parameter2>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/../ShineMusic.Api'))</_Parameter2>
+      <_Parameter3>ShineMusic.Api.csproj</_Parameter3>
+      <_Parameter4>0</_Parameter4>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\ShineMusic.Model\ShineMusic.Model.csproj" />
     <ProjectReference Include="..\ShineMusic.Repository\ShineMusic.Repository.csproj" />
     <ProjectReference Include="..\ShineMusic.Service\ShineMusic.Service.csproj" />
     <ProjectReference Include="..\ShineMusic.Common\ShineMusic.Common.csproj" />
     <!-- P6 架构测试需要反射接口层程序集（Controller 不得直连基础设施等约束）。 -->
     <ProjectReference Include="..\ShineMusic.Api\ShineMusic.Api.csproj" />
-    <!-- Probe 的内部顶层 Program 与 API 同名，使用别名保留现有 API 测试的 Program 绑定。 -->
-    <ProjectReference Include="../tools/ResolverProbe/ResolverProbe.csproj" Aliases="ResolverProbe" />
   </ItemGroup>
 
   <ItemGroup>

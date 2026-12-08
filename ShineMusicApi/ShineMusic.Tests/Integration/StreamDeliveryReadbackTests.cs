@@ -23,6 +23,7 @@ using ShineMusic.Model.Options;
 using ShineMusic.Service;
 using ShineMusic.Service.Media;
 using ShineMusic.Service.SourceDownload;
+using ShineMusic.Tests.Infrastructure;
 using Xunit;
 
 namespace ShineMusic.Tests.Integration;
@@ -348,18 +349,7 @@ public sealed class StreamTestFactory : WebApplicationFactory<Program>
         base.Dispose(disposing);
     }
 
-    private static string ResolveApiProjectDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            var candidate = Path.Combine(directory.FullName, "ShineMusic.Api", "appsettings.json");
-            if (File.Exists(candidate)) return Path.GetDirectoryName(candidate)!;
-            directory = directory.Parent;
-        }
-        throw new InvalidOperationException(
-            "找不到 ShineMusic.Api/appsettings.json：从测试输出目录上溯失败。L3a 需要真实的项目配置。");
-    }
+    private static string ResolveApiProjectDirectory() => TestProjectPaths.ApiDirectory();
 }
 
 public sealed class NoopStartupBootstrap : IStartupBootstrap

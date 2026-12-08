@@ -18,13 +18,14 @@ public sealed class AudioHttpClientIsolationTests
     {
         var services = new ServiceCollection();
         services.AddLogging();
-        services.Configure<SourceDownloadOptions>(options => options.Netease.Cookie = "platform-session=private");
+        services.Configure<SourceDownloadOptions>(_ => { });
         services.AddShineMusicMetadataModule();
         services.AddShineMusicMediaModule();
         using var provider = services.BuildServiceProvider();
         var factory = provider.GetRequiredService<IHttpClientFactory>();
-        using var platform = factory.CreateClient(NeteaseSourceProvider.HttpClientName);
-        Assert.True(platform.DefaultRequestHeaders.Contains("Cookie"));
+        using var metadata = factory.CreateClient("netease");
+        Assert.False(metadata.DefaultRequestHeaders.Contains("Cookie"));
+        Assert.False(metadata.DefaultRequestHeaders.Contains("Authorization"));
         using var client = factory.CreateClient(name);
         Assert.False(client.DefaultRequestHeaders.Contains("Cookie"));
         Assert.False(client.DefaultRequestHeaders.Contains("Authorization"));

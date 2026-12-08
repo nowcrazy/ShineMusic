@@ -123,14 +123,22 @@ public sealed class SourceDownloadAcceptanceTests
     }
 
     [Fact]
-    public async Task Disabled_download_cannot_fetch_audio_or_create_import()
+    public async Task Disabled_download_preserves_task_without_fetching_audio_or_creating_import()
     {
         using var f = new SourceDownloadAcceptanceFixture();
         f.Options.ProviderFramework.Providers["qq"] = new() { DownloadEnabled = false };
         var task = f.Seed();
+        var before = System.Text.Json.JsonSerializer.Serialize(f.Reload(task.Id));
         await f.Job().ProcessAsync(task.Id, default);
+        Assert.Equal(before, System.Text.Json.JsonSerializer.Serialize(f.Reload(task.Id)));
         Assert.Empty(f.Http.Requests);
-        AssertRejected(f, task.Id);
+        Assert.Null(f.Reload(task.Id).ImportItemId);
+        Assert.Empty(f.Db.Queryable<LibraryImportItem>().ToList());
+        Assert.Empty(f.Db.Queryable<LibraryImportBatch>().ToList());
+        Assert.Empty(f.Db.Queryable<MessageOutboxEntry>().ToList());
+        Assert.Empty(f.Bus.Messages);
+        var directory = Path.Combine(f.Root, "sourcedl");
+        Assert.True(!Directory.Exists(directory) || Directory.GetFiles(directory).Length == 0);
     }
 
     [Fact]
@@ -405,6 +413,9 @@ public sealed class SourceDownloadAcceptanceTests
     public async Task A08_Fallback_uses_priority_and_only_unambiguous_identity(string title, string artist, string expectedProvider)
     {
         using var f = new SourceDownloadAcceptanceFixture();
+        f.Options.ProviderFramework.Providers["migu"] = new() { Priority = 100 };
+        f.Options.ProviderFramework.Providers["netease"] = new() { Priority = 50 };
+        f.Options.ProviderFramework.Providers["kugou"] = new() { Priority = 10 };
         var calls = new List<string>();
         foreach (var name in new[] { "netease", "migu", "kugou", "off" })
         {

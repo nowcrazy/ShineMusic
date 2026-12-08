@@ -88,7 +88,7 @@ foreach ($taskTool in @('ffmpeg', 'ffprobe')) {
 
 $taskRunId = $RunId.ToLowerInvariant()
 if ([string]::IsNullOrWhiteSpace($ResultsDirectory)) {
-    $ResultsDirectory = Join-Path $taskRoot 'ShineMusicApi/.artifacts/test-results'
+    $ResultsDirectory = Join-Path ([IO.Path]::GetTempPath()) "shinemusic-test-results/$taskRunId"
 }
 elseif (-not [System.IO.Path]::IsPathRooted($ResultsDirectory) -or
     ($taskIsWindows -and $ResultsDirectory -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2})')) {

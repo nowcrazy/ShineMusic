@@ -1,6 +1,6 @@
 # Isolated backend verification
 
-Updated: 2026-12-06.
+Updated: 2026-12-08 (CI documentation review; not a new full regression result).
 
 ## Unified CI preflight versus this low-level script
 
@@ -8,32 +8,43 @@ For normal push-time verification, use `Invoke-CI.ps1` from the repository root
 with PowerShell 7. Local execution and GitHub share its plan and command definitions:
 
 ```powershell
-pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile preflight -BaseRef origin/main -PlanOnly -OutputPath ./.artifacts/ci-plan.json
-pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -PlanPath ./.artifacts/ci-plan.json
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile quick -BaseRef origin/main
 ```
 
-Update the local target-branch reference before planning. `preflight` selects affected
-modules from committed differences and local staged, unstaged and untracked changes;
+Update the local target-branch reference before planning. The default `quick` selects affected
+modules and backend test groups from committed differences and local staged, unstaged and untracked changes.
+`preflight` retains the broader affected-module selection and runs all non-scale backend tests when the backend is selected;
 unknown paths or an unresolved base select all functional and scale checks conservatively. Regenerate the plan after
-changing source, lockfiles or configuration. Inspect the printed selections and reasons.
+source, lockfile, configuration or documentation changes alter its source fingerprint. Inspect the printed selections and reasons.
 
 `-Profile full` runs every functional module, including backend tool tests, while
 excluding tests tagged `Category=Scale`. `-Profile scale` runs the scale category
 separately. Full functional success does not imply scale success. Relevant batch,
 pagination and data-access changes select scale verification in `preflight`.
 
-The unified entry point uses a process lock, step progress and heartbeat output,
-command deadlines and a result summary. Do not launch a second backend run alongside
-it. The current backend functional module conservatively retains all non-scale
-database and media integration; it does not yet classify every individual test by
-dependency. Windows success still cannot guarantee Linux-specific behavior.
+Run local CI when pre-push verification is needed. GitHub PR updates use `quick`;
+main pushes use `full`, and scale checks can be selected when relevant.
+The shared entry point prints progress and its temporary output directory.
+Summaries (`summary-*.json`) use `shinemusic-ci/<checkout-id>/` under the system
+temporary directory (`RUNNER_TEMP` on GitHub); backend TRX reports use its `test-results/`
+subdirectory. The unified entry point reuses `ShineMusicApi/obj/ci` for isolated builds
+so tests can locate repository files. This cache can be removed manually after related
+build and test processes exit; the entry point does not automatically delete it.
+Windows success still cannot guarantee Linux-specific behavior.
 
 The commands below are the compatible **low-level backend isolation script**, useful
 for reproducing failures or explicitly checking the entire main test project. Its
 default includes scale tests. It does not run `ToolTests`, all solution builds or
 frontend checks and must not be reported as complete GitHub CI. A filtered pass is
-only a pass for the selected tests. See the repository root README's CI preflight
-section for the current check classification and remaining optimization work.
+only a pass for the selected tests. See the [repository root README](../README.md#提交前-ci-预检)
+for the current check classification.
+
+The [CI verification record](CI-Verification.md) provides dated local evidence for
+the 2026-12-08 `full`, `scale` and E2E runs, with historical source fingerprints,
+times and the actual verification boundaries. Those results do not certify a full
+regression of the checkout after these documentation updates, GitHub Ubuntu behavior,
+real-account workflows or physical-device acceptance. Generate a new plan after
+documentation additions change the source fingerprint.
 
 ## Isolated backend execution
 
@@ -120,7 +131,7 @@ dependencies, then executes that project's tests. It does not build the normal A
 or Worker outputs. Use `-SkipBuild` only when a matching current isolated Release
 test build is already available with the same output selection.
 A uniquely named `backend-isolation-...trx` report is written under
-`ShineMusicApi/.artifacts/test-results`; `-ResultsDirectory` can select another
+`shinemusic-test-results/<run-id>` in the system temporary directory; `-ResultsDirectory` can select another
 directory, with relative paths resolved from the repository root.
 Use `-TrxFileName backend-isolation-final.trx` when a fixed report name is needed.
 
@@ -133,10 +144,11 @@ and do not connect to the running API:
 dotnet test ./ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release
 ```
 
-The solution-level CI build and test commands include both `ShineMusic.Tests`
-and `ToolTests`. A solution-level `--no-build` test run therefore requires a
-matching current Release build of both projects, not just the standalone build
-shown above. Runtime API checks remain separate; see
+The unified CI `api` module builds the backend solution and then runs
+`ShineMusic.Tests` and `ToolTests` separately with `--no-build`. Both projects
+therefore need matching current Release outputs in the same isolated build
+location; the standalone test build shown above covers only the main test graph.
+Runtime API checks remain separate; see
 [the tool instructions](../ShineMusicApi/tools/README.md).
 
 Each test has a 120-second hang timeout. Use `-TestHangTimeoutSeconds` (30 to

@@ -1056,6 +1056,29 @@ export interface ApiMusicHome {
   recentlyAdded: ApiPageResult<ApiTrack>
 }
 
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/NeteaseAccountDtos.cs` */
+export interface ApiNeteaseAccountStatus {
+  configured: boolean
+  authenticated: boolean
+  userId?: string | null
+  nickname?: string | null
+  avatarUrl?: string | null
+  message?: string | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/NeteaseAccountDtos.cs` */
+export interface ApiNeteaseQrLogin {
+  key: string
+  qrImage: string
+  qrUrl: string
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/NeteaseAccountDtos.cs` */
+export interface ApiNeteaseQrLoginStatus {
+  status: string
+  message?: string | null
+}
+
 /** /// 站内信列表项。 /// */
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/NotificationDtos.cs` */
 export interface ApiNotification {

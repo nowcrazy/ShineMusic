@@ -32,7 +32,20 @@ public sealed class SourceProvidersController : ControllerBase
     {
         if (!registry.IsConfigured(provider, ProviderCapability.Metadata))
             return ApiResults.Error(HttpContext, StatusCodes.Status409Conflict, ErrorCodes.SourceUnavailable, "该音源未启用元数据能力。");
-        var track = await access.GetMetadataAsync(provider, trackId, cancellationToken);
+        var result = await access.GetMetadataResultAsync(provider, trackId, cancellationToken);
+        if (!result.Success)
+        {
+            var (statusCode, message) = result.ErrorCode switch
+            {
+                ProviderOrchestrator.ErrorNotAvailable =>
+                    (StatusCodes.Status503ServiceUnavailable, "该音源暂时不可用，请稍后重试。"),
+                ProviderOrchestrator.ErrorProviderTimeout =>
+                    (StatusCodes.Status504GatewayTimeout, "获取音源元数据超时，请稍后重试。"),
+                _ => (StatusCodes.Status502BadGateway, "获取音源元数据失败，请稍后重试。"),
+            };
+            return ApiResults.Error(HttpContext, statusCode, ErrorCodes.SourceUnavailable, message);
+        }
+        var track = result.Value;
         if (track is null)
             return ApiResults.NotFound(HttpContext);
         return Results.Ok(new SourceSearchItemDto(track.Provider, track.ProviderTrackId, track.Title, track.Artists,

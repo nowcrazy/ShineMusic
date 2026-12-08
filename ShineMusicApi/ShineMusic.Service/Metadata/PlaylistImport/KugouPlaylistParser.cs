@@ -9,13 +9,15 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using ShineMusic.Service.SourceDownload;
 
 namespace ShineMusic.Service.PlaylistImport;
 
 /// <summary>酷狗音乐歌单解析器（复用命名 HttpClient "kugou"）。</summary>
 public sealed partial class KugouPlaylistParser(IHttpClientFactory httpClientFactory) : IPlaylistParser
 {
+    /// <summary>独立歌单元数据客户端，与下载 provider 无关。</summary>
+    public const string HttpClientName = "kugou";
+
     private const string ListBase = "https://m.kugou.com/plist/list";
     private const string SongsBase = "https://mobiles.kugou.com/api/v3/special/song";
 
@@ -39,7 +41,7 @@ public sealed partial class KugouPlaylistParser(IHttpClientFactory httpClientFac
                 candidate => ExtractPlaylistId(candidate) is not null, "酷狗音乐", cancellationToken);
         var id = ExtractPlaylistId(uri)
             ?? throw new PlaylistParseException("无法从链接中识别酷狗歌单 ID。");
-        var client = httpClientFactory.CreateClient(KugouSourceProvider.HttpClientName);
+        var client = httpClientFactory.CreateClient(HttpClientName);
         if (id.StartsWith("gcid_", StringComparison.OrdinalIgnoreCase))
             id = await ResolveCollectionIdAsync(client, id, cancellationToken);
         else if (id.StartsWith("collection_", StringComparison.OrdinalIgnoreCase))

@@ -16,6 +16,7 @@ using ShineMusic.Service;
 using ShineMusic.Service.Messaging;
 using ShineMusic.Tests.Infrastructure;
 using ShineMusic.Service.PlaylistImport;
+using ShineMusic.Service.SourceDownload;
 using SqlSugar;
 using Xunit;
 
@@ -47,6 +48,7 @@ public sealed class ApiTestHost : WebApplicationFactory<Program>
     public SqlSugarClient Db { get; }
     public RecordingRabbitMessageBus Rabbit { get; } = new();
     public TestPlaylistParser PlaylistParser { get; } = new();
+    internal NeteaseApiHttpMessageHandler Netease { get; } = new();
     public HttpClient Client { get; }
     public string TemporaryRoot => _temporaryRoot;
     public ApiSession? UserSession { get; private set; }
@@ -65,6 +67,11 @@ public sealed class ApiTestHost : WebApplicationFactory<Program>
             ("Storage__LibraryRoot", Path.Combine(_temporaryRoot, "library")),
             ("Storage__QuarantineRoot", Path.Combine(_temporaryRoot, "quarantine")),
             ("TemporaryPlayback__CacheDirectory", Path.Combine(_temporaryRoot, "temporary-playback")),
+            ("SourceDownload__NeteaseEnhanced__Enabled", "true"),
+            ("SourceDownload__NeteaseEnhanced__BaseUrl", "https://netease-api.integration.test"),
+            ("SourceDownload__NeteaseEnhanced__Cookie", ""),
+            ("SourceDownload__NeteaseEnhanced__CredentialDirectory", Path.Combine(_temporaryRoot, "netease-credentials")),
+            ("Features__SourceDownload", "true"),
             ("Features__UserCollections", "true"),
             ("Features__SongRequests", "true"),
             ("Features__EditorialCollections", "true")
@@ -75,9 +82,9 @@ public sealed class ApiTestHost : WebApplicationFactory<Program>
             Environment.SetEnvironmentVariable(key, value);
         }
 
-        Environment.CurrentDirectory = ApiDirectory();
         try
         {
+            Environment.CurrentDirectory = ApiDirectory();
             Client = CreateClient();
             // Program's production startup initializer creates the schema and seeds roles in this schema only.
             Db = _database.CreateClient();
@@ -102,6 +109,10 @@ public sealed class ApiTestHost : WebApplicationFactory<Program>
             services.AddSingleton<IRabbitMessageBus>(Rabbit);
             services.RemoveAll<IPlaylistParser>();
             services.AddSingleton<IPlaylistParser>(PlaylistParser);
+            services.RemoveAll<INeteaseCredentialStore>();
+            services.AddSingleton<INeteaseCredentialStore, InMemoryNeteaseCredentialStore>();
+            services.AddHttpClient(NeteaseEnhancedSourceProvider.HttpClientName)
+                .ConfigurePrimaryHttpMessageHandler(() => Netease);
             services.AddHttpClient(MessageQueueStatusService.HttpClientName)
                 .ConfigurePrimaryHttpMessageHandler(() => new StaticJsonHttpMessageHandler("[]"));
         });
@@ -184,17 +195,7 @@ public sealed class ApiTestHost : WebApplicationFactory<Program>
         base.Dispose(disposing);
     }
 
-    private static string ApiDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            var file = Path.Combine(directory.FullName, "ShineMusic.Api", "appsettings.json");
-            if (File.Exists(file)) return Path.GetDirectoryName(file)!;
-            directory = directory.Parent;
-        }
-        throw new InvalidOperationException("Cannot locate the API project configuration.");
-    }
+    private static string ApiDirectory() => TestProjectPaths.ApiDirectory();
 }
 
 public sealed record ApiSession(Guid SessionId, string AccessToken, string RefreshToken);
@@ -240,6 +241,65 @@ internal sealed class StaticJsonHttpMessageHandler(string json) : HttpMessageHan
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+        });
+    }
+}
+
+internal sealed class InMemoryNeteaseCredentialStore : INeteaseCredentialStore
+{
+    private readonly object _gate = new();
+    private string? _cookie;
+
+    public Task<string?> GetCookieAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate) return Task.FromResult(_cookie);
+    }
+
+    public Task SaveCookieAsync(string cookie, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate) _cookie = cookie;
+        return Task.CompletedTask;
+    }
+
+    public Task ClearAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_gate) _cookie = null;
+        return Task.CompletedTask;
+    }
+}
+
+internal sealed class NeteaseApiHttpMessageHandler : HttpMessageHandler
+{
+    internal const string QrKey = "integration-qr-key";
+    internal HttpStatusCode? FailureStatus { get; set; }
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (FailureStatus is { } failureStatus)
+            return Task.FromResult(new HttpResponseMessage(failureStatus)
+            {
+                Content = new StringContent("{\"cookie\":\"upstream-secret\"}", System.Text.Encoding.UTF8, "application/json")
+            });
+        var path = request.RequestUri?.AbsolutePath;
+        var json = path switch
+        {
+            "/cloudsearch" => """{"code":200,"result":{"songs":[],"songCount":0}}""",
+            "/song/detail" => """{"code":200,"songs":[]}""",
+            "/song/url/v1" => """{"code":200,"data":[]}""",
+            "/song/download/url/v1" => """{"code":200,"data":{"id":1,"code":-105,"url":null}}""",
+            "/login/qr/key" => """{"code":200,"data":{"unikey":"integration-qr-key"}}""",
+            "/login/qr/create" => """{"code":200,"data":{"qrimg":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+k6V0AAAAASUVORK5CYII=","qrurl":"https://music.163.com/login?codekey=integration-qr-key"}}""",
+            "/login/qr/check" => """{"code":801}""",
+            "/login/status" => """{"data":{"code":200,"profile":null,"account":null}}""",
+            _ => throw new InvalidOperationException($"Unexpected Netease API request in an integration test: {path}")
+        };
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")

@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import test from 'node:test'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { build } from 'vite'
@@ -247,9 +247,7 @@ test('canonical share links use configured system API origin in dev and runtime 
 })
 
 test('real Vite builds share links with missing private hosts config and preserves configured origins', async () => {
-  const scratch = fileURLToPath(new URL('../.artifacts/', import.meta.url))
-  fs.mkdirSync(scratch, { recursive: true })
-  const fixture = fs.mkdtempSync(path.join(scratch, 'sm-share-config-'))
+  const fixture = fs.mkdtempSync(path.join(tmpdir(), 'sm-share-config-'))
   const root = path.join(fixture, 'ShineMusicWeb')
   const entry = path.join(root, 'src/services/playlist-share.ts')
   fs.mkdirSync(path.dirname(entry), { recursive: true })

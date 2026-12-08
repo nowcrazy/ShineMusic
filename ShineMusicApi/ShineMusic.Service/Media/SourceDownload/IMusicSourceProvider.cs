@@ -1,6 +1,6 @@
 // 职责：外部音源平台的统一抽象。
-// 每个开放版权平台（Audius/Jamendo）实现 IMusicSourceProvider，
-// 对上提供「搜索曲目」与「解析下载地址」两个能力，下载编排层不感知平台差异。
+// 实现方提供搜索、元数据与下载能力，下载编排层不感知平台差异。
+// 本接口不附带默认平台实现。
 
 using ShineMusic.Service.SourceProviders.Abstractions;
 
@@ -24,7 +24,7 @@ public static class SourceQualities
 }
 
 /// <summary>音源搜索结果条目（跨平台统一模型）。</summary>
-/// <param name="Provider">平台标识（audius/jamendo）。</param>
+/// <param name="Provider">稳定的平台标识。</param>
 /// <param name="ProviderTrackId">曲目在平台上的 Id。</param>
 /// <param name="Title">曲目标题。</param>
 /// <param name="Artists">艺人列表。</param>
@@ -84,7 +84,7 @@ public sealed record SourceDownloadInfo(
 /// <summary>外部音源平台提供者。</summary>
 public interface IMusicSourceProvider
 {
-    /// <summary>平台标识（audius/jamendo），与配置节、任务行的 Provider 字段一致。</summary>
+    /// <summary>稳定的平台标识，与配置节、任务行的 Provider 字段一致。</summary>
     string Provider { get; }
 
     /// <summary>该音源当前是否可用（已启用且凭据齐全）。</summary>
@@ -105,8 +105,7 @@ public interface IMusicSourceProvider
 
     /// <summary>
     /// 轻量预判：该曲目是否可下载（不实际下载音频文件）。
-    /// 各 provider 按自身平台能力实现——能预判的做轻量 HTTP 探测（如酷我检查占位 URL、酷狗检查 status），
-    /// 无法轻量预判的（如咪咕需 curl 解密、yt-dlp 需子进程）默认返回 true。
+    /// 各 provider 按自身能力执行轻量探测，无法预判时默认返回 true。
     /// 搜索接口用此方法过滤搜索结果，只展示可下载的曲目。
     /// 超时/异常时返回 true（不误伤，宁可见不可下载也不误删可下载的）。
     /// </summary>
@@ -121,7 +120,7 @@ public interface IMusicSourceProvider
 public sealed class SourceUnavailableException(string message) : Exception(message);
 
 /// <summary>
-/// 支持「按音质从高到低」逐档尝试的音源（如酷我：无损 → 有损）。
+/// 支持「按音质从高到低」逐档尝试的音源。
 /// 下载编排层会依次尝试候选，直到某档下载落地的文件通过有效性校验（时长匹配）为止。
 /// </summary>
 public interface IQualityLadderProvider
@@ -142,6 +141,14 @@ public interface ILazySourceDownloadProvider
         IReadOnlyList<AudioQualityLevel> qualityChain,
         CancellationToken cancellationToken);
 
+    /// <summary>按需解析并报告安全诊断；未提供诊断的实现沿用普通延迟枚举。</summary>
+    IAsyncEnumerable<SourceDownloadInfo> ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(
+        string providerTrackId,
+        IReadOnlyList<AudioQualityLevel> qualityChain,
+        Action<AudioUrlResolveDiagnostic> diagnostic,
+        CancellationToken cancellationToken) =>
+        ResolveDownloadCandidatesLazilyAsync(providerTrackId, qualityChain, cancellationToken);
+
     /// <summary>重新解析同一来源、曲目与音质；无法确认资源一致时返回空，不自动换档。</summary>
     Task<SourceDownloadInfo?> RefreshDownloadAsync(
         string providerTrackId, SourceDownloadInfo previous, CancellationToken cancellationToken);
@@ -154,8 +161,8 @@ public interface ILazySourceDownloadProvider
 public sealed record SourceFileDownload(string FilePath, string Container, string Quality);
 
 /// <summary>
-/// 自带下载能力的音源 provider（如 yt-dlp 子进程下载）：下载队列优先调用该接口而非 HttpClient 直链下载，
-/// 实现方需自行处理平台反爬/格式提取，并把最终音频文件落到指定目录。
+/// 自带下载能力的音源 provider：下载队列优先调用该接口而非 HttpClient 直链下载，
+/// 实现方需把最终音频文件落到指定目录。
 /// </summary>
 public interface ISourceFileDownloader
 {

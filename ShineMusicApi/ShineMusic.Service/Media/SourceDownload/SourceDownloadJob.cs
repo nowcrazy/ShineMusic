@@ -370,6 +370,11 @@ public sealed class SourceDownloadJob(
     /// <summary>处理单个下载任务：下载 → 查重 → 移交导入流水线。由 RabbitMQ 消息触发（建任务投递 / 重试扫描 / 启动恢复 / 手动重试）。</summary>
     public async Task ProcessAsync(Guid taskId, CancellationToken cancellationToken)
     {
+        // Removed or unregistered providers leave historical tasks untouched, including expired leases.
+        var pending = await db.Queryable<ExternalDownloadTask>().FirstAsync(candidate => candidate.Id == taskId, cancellationToken);
+        if (pending is null || !providerAccess.IsDownloadConfigured(pending.SourceProvider))
+            return;
+
         // 原子认领 queued 或失去租约的任务；活跃 Worker 的任务及尚未到重试点的任务直接跳过。
         var claim = await leaseService.TryClaimExternalDownloadAsync(taskId, cancellationToken);
         if (!claim.Acquired)
@@ -667,8 +672,8 @@ public sealed class SourceDownloadJob(
             // 阶段 4：下载封面到隔离区（可选内容，失败仅降级不影响入库）。
             if (!string.IsNullOrWhiteSpace(task.CoverUrl))
             {
-                coverKey = await TryDownloadCoverAsync(httpClientFactory.CreateClient(
-                    provider is NeteaseSourceProvider ? HttpAudioUrlResolver.DownloadHttpClientName : task.SourceProvider),
+                coverKey = await TryDownloadCoverAsync(
+                    httpClientFactory.CreateClient(HttpAudioUrlResolver.DownloadHttpClientName),
                     task, attemptId, executionToken);
             }
 
@@ -1286,20 +1291,14 @@ public sealed class SourceDownloadJob(
         SourceDownloadInfo? preResolved,
         AudioQualityLevel[] qualityChain,
         [EnumeratorCancellation] CancellationToken cancellationToken,
-        Action<NeteaseSourceProvider.DownloadDiagnostic>? diagnostic = null)
+        Action<AudioUrlResolveDiagnostic>? diagnostic = null)
     {
-        if (provider is NeteaseSourceProvider netease && diagnostic is not null)
-        {
-            await foreach (var candidate in netease.ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(
-                providerTrackId, qualityChain, diagnostic, cancellationToken).WithCancellation(cancellationToken))
-                yield return candidate;
-            yield break;
-        }
-
         if (provider is ILazySourceDownloadProvider lazy)
         {
-            await foreach (var candidate in lazy.ResolveDownloadCandidatesLazilyAsync(providerTrackId, qualityChain, cancellationToken)
-                .WithCancellation(cancellationToken))
+            var lazyCandidates = diagnostic is null
+                ? lazy.ResolveDownloadCandidatesLazilyAsync(providerTrackId, qualityChain, cancellationToken)
+                : lazy.ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(providerTrackId, qualityChain, diagnostic, cancellationToken);
+            await foreach (var candidate in lazyCandidates.WithCancellation(cancellationToken))
                 yield return candidate;
             yield break;
         }
@@ -1392,8 +1391,7 @@ public sealed class SourceDownloadJob(
     {
         try
         {
-            if (string.Equals(task.SourceProvider, "netease", StringComparison.OrdinalIgnoreCase)
-                && !PublicAudioHttpTransport.IsAllowedUri(task.CoverUrl))
+            if (!PublicAudioHttpTransport.IsAllowedUri(task.CoverUrl))
                 return null;
             var coverExtension = ResolveCoverExtension(task.CoverUrl!);
             var coverKey = $"sourcedl/{task.Id:N}.{attemptId:N}.cover.{coverExtension}";

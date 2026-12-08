@@ -63,19 +63,17 @@ public sealed class ProviderAbilityTests
     }
 
     [Fact]
-    public void Catalog_exposes_independent_switches_and_search_detail_field_differences()
+    public void Catalog_exposes_independent_switches_without_bundled_platform_field_evidence()
     {
-        var options = FrameworkFixtures.Options(value => value.ProviderFramework.Providers["kugou"] = new()
+        var options = FrameworkFixtures.Options(value => value.ProviderFramework.Providers["custom"] = new()
         {
             MetadataEnabled = true, SearchEnabled = false, DownloadEnabled = false
         });
-        var (registry, _, _) = FrameworkFixtures.Build(options, new FakeV2Provider("kugou"));
+        var (registry, _, _) = FrameworkFixtures.Build(options, new FakeV2Provider("custom"));
         var item = Assert.Single(new SourceProvidersController().List(registry));
         Assert.True(item.Metadata.Enabled);
         Assert.False(item.Search.Enabled);
         Assert.False(item.Download.Enabled);
-        var album = Assert.Single(item.MetadataFields, field => field.Field == "AlbumTitle");
-        Assert.True(album.Search.Supported);
-        Assert.False(album.Detail.Supported);
+        Assert.Empty(item.MetadataFields);
     }
 }

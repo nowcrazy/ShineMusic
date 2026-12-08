@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using ShineMusic.Service.PlaylistImport;
-using ShineMusic.Service.SourceDownload;
 using Xunit;
 
 namespace ShineMusic.Tests.PlaylistImport;
@@ -23,7 +22,7 @@ public sealed class KuwoPlaylistShareTests
     {
         using var factory = new Factory((name, request) =>
         {
-            Assert.Equal(KuwoSourceProvider.HttpClientName, name);
+            Assert.Equal(KuwoPlaylistParser.HttpClientName, name);
             Assert.Equal("https", request.RequestUri!.Scheme);
             Assert.Equal("www.kuwo.cn", request.RequestUri.Host);
             if (request.RequestUri.AbsolutePath.StartsWith("/playlist_detail/", StringComparison.Ordinal))

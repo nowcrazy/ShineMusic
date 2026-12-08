@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using ShineMusic.Service.PlaylistImport;
-using ShineMusic.Service.SourceDownload;
 using Xunit;
 
 namespace ShineMusic.Tests.PlaylistImport;
@@ -23,7 +22,7 @@ public sealed class KugouPlaylistShareTests
     {
         using var factory = new Factory((name, request) =>
         {
-            Assert.Equal(KugouSourceProvider.HttpClientName, name);
+            Assert.Equal(KugouPlaylistParser.HttpClientName, name);
             Assert.Equal("https", request.RequestUri!.Scheme);
             if (request.RequestUri.AbsolutePath.StartsWith("/plist/", StringComparison.Ordinal))
             {
@@ -82,7 +81,7 @@ public sealed class KugouPlaylistShareTests
                 response.Headers.Location = new Uri(EncodedUrl);
                 return response;
             }
-            Assert.Equal(KugouSourceProvider.HttpClientName, name);
+            Assert.Equal(KugouPlaylistParser.HttpClientName, name);
             return request.RequestUri!.AbsolutePath.StartsWith("/plist/", StringComparison.Ordinal) ? Metadata(9277467, 1) : Songs(1, 1, 1);
         });
         var parser = new KugouPlaylistParser(factory);

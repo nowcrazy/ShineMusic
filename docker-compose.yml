@@ -64,6 +64,25 @@ services:
       retries: 5
       start_period: 20s
 
+  netease-enhanced:
+    build:
+      context: ./services/netease-enhanced
+    container_name: shinemusic-netease-enhanced
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      ENABLE_GENERAL_UNBLOCK: "false"
+    ports:
+      - "127.0.0.1:3001:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('net').connect(3000,'127.0.0.1');s.setTimeout(2000);s.on('connect',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));s.on('timeout',()=>process.exit(1));"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 60s
+
 volumes:
   postgres-data:
   redis-data:

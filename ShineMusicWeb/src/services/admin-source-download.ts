@@ -1,8 +1,9 @@
 /**
- * 管理端外部音源抓歌服务：搜索 Audius/Jamendo → 创建下载任务 → 跟踪任务 → 重试失败任务。
+ * 管理端外部音源抓歌服务：按后端音源目录搜索 → 播放或创建下载任务 → 跟踪任务 → 重试失败任务。
  *
  * 对齐后端 /api/v1/admin/source-downloads 系列端点（仅管理员，受功能开关 SourceDownload 控制）：
  * - GET  /search?query=&provider=&limit=&mode=  精确搜索歌曲、歌手或专辑（provider=all 聚合各启用源）
+ * - GET  /api/v1/admin/source-providers/{provider}/tracks/{providerTrackId}/stream  管理员鉴权音频
  * - POST /tasks                            批量创建下载任务（去重后入队）
  * - GET  /tasks?status=&page=&pageSize=&sortBy=&sortDirection=    任务分页列表
  * - GET  /tasks/{id}                       任务详情
@@ -18,9 +19,9 @@ import type {
   ApiSwitchSourceResponse,
   ApiUnmatchedTrackList,
 } from '@/types/api.generated'
-import { API_PREFIX, http, request } from './http'
+import { API_PREFIX, captureSessionRevision, downloadBlob, fetchWithSession, http, readJsonResponse, request, resolveUrl } from './http'
 
-export type SourceProviderName = 'audius' | 'jamendo' | 'kuwo' | 'kugou' | 'migu' | 'netease' | 'qishui' | 'qq' | 'bilibili' | 'qianqian';
+export type SourceProviderName = ApiSourceProvider['provider']
 export type SourceProviderFilter = 'all' | SourceProviderName
 export type SourceSearchMode = 'title' | 'artist' | 'artist-track' | 'artist-album' | 'album'
 
@@ -71,6 +72,98 @@ export const SourceQualityLabel: Record<string, string> = {
 
 export function getSourceProviders(): Promise<ApiSourceProvider[]> {
   return http.get<ApiSourceProvider[]>(`${API_PREFIX}/admin/source-providers`)
+}
+
+/** configured 仅表示服务器保存了网易平台凭据，与音源开关无关。 */
+export interface NeteaseAccountStatus {
+  configured: boolean
+  authenticated: boolean
+  userId: string | null
+  nickname: string | null
+  avatarUrl: string | null
+  message: string | null
+}
+
+export interface NeteaseQrLogin {
+  key: string
+  qrImage: string
+  qrUrl: string
+}
+
+export interface NeteaseQrLoginStatus {
+  status: 'waiting' | 'pending' | 'authorized' | 'expired'
+  message: string | null
+}
+
+export function isNeteaseLoginRequired(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const detail = error as { status?: unknown; code?: unknown }
+  return [301, 403].includes(Number(detail.status)) || ['301', '403'].includes(String(detail.code))
+}
+
+/** 可取消的同源管理 API 请求，沿用统一会话鉴权、错误解析和直接响应体规范。 */
+async function requestNeteaseAccount<T>(method: 'GET' | 'POST' | 'DELETE', suffix: string, signal?: AbortSignal): Promise<T> {
+  const revision = captureSessionRevision()
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  signal?.throwIfAborted()
+  signal?.addEventListener('abort', abort, { once: true })
+  const timeout = setTimeout(abort, 15000)
+  try {
+    const response = await fetchWithSession(resolveUrl(`${API_PREFIX}/admin/source-providers/netease/${suffix}`), {
+      method, signal: controller.signal, cache: 'no-store',
+    }, revision)
+    // DELETE 成功允许 204，无须尝试解析空 JSON。
+    if (method === 'DELETE' && response.ok) {
+      controller.signal.throwIfAborted()
+      return undefined as T
+    }
+    const result = await readJsonResponse<T>(response, revision)
+    controller.signal.throwIfAborted()
+    return result
+  } catch (error) {
+    if (controller.signal.aborted && !signal?.aborted) throw new Error('网易账号请求超时，请重试')
+    throw error
+  } finally {
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
+  }
+}
+
+export function getNeteaseAccount(signal?: AbortSignal): Promise<NeteaseAccountStatus> {
+  return requestNeteaseAccount('GET', 'account', signal)
+}
+
+export async function createNeteaseQrLogin(signal?: AbortSignal): Promise<NeteaseQrLogin> {
+  const result = await requestNeteaseAccount<NeteaseQrLogin>('POST', 'login/qr', signal)
+  // 只展示后端返回的位图 base64，不能把鉴权请求或二维码图片转向第三方地址。
+  const image = result.qrImage?.trim() ?? ''
+  const match = image.match(/^data:image\/(png|jpe?g|gif|webp);base64,([a-z0-9+/=\s]+)$/i)
+  const base64 = (match?.[2] ?? image).replace(/\s/g, '')
+  if (!result.key || !base64 || !/^[a-z0-9+/]+={0,2}$/i.test(base64)) throw new Error('网易登录二维码无效，请重新获取')
+  return { ...result, qrImage: `data:image/${match?.[1] ?? 'png'};base64,${base64}` }
+}
+
+export function getNeteaseQrLoginStatus(key: string, signal?: AbortSignal): Promise<NeteaseQrLoginStatus> {
+  return requestNeteaseAccount('GET', `login/qr/${encodeURIComponent(key)}`, signal)
+}
+
+export function disconnectNeteaseAccount(signal?: AbortSignal): Promise<void> {
+  return requestNeteaseAccount('DELETE', 'account', signal)
+}
+
+/** 通过当前会话获取音频；调用方负责取消请求和释放播放用的 object URL。 */
+export async function fetchSourceProviderAudio(
+  provider: SourceProviderName,
+  providerTrackId: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const path = `${API_PREFIX}/admin/source-providers/${encodeURIComponent(provider)}/tracks/${encodeURIComponent(providerTrackId)}/stream`
+  const blob = await downloadBlob(path, captureSessionRevision(), signal)
+  signal?.throwIfAborted()
+  if (!blob.type.toLowerCase().startsWith('audio/')) throw new Error('音源未返回可播放的音频，请重试')
+  if (!blob.size) throw new Error('音频文件为空，请重试')
+  return blob
 }
 
 /** 按精确条件搜索曲目或专辑。provider 缺省为 all（并行聚合各启用源，单源失败见 providerErrors）。

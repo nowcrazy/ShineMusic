@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced",
+  "package": "@neteasecloudmusicapienhanced/api",
+  "version": "4.42.0",
+  "distribution": "https://registry.npmjs.org/@neteasecloudmusicapienhanced/api/-/api-4.42.0.tgz",
+  "integrity": "sha512-ph2XiHgqvzCF0R00Umq63eOF6esvOtK8dL5WadKUTimHgq3Cy61lDv8V5KvzCRfs5Hih5JacgK+aFsT+H4BA7g==",
+  "license": "MIT",
+  "inspectedRepositoryCommit": "36b89371d093e687a8dd6c7181368b080181ecce",
+  "provenance": "Official published JavaScript source distribution. The publisher does not expose a gitHead; the inspected repository commit is not asserted to be the package build commit.",
+  "excludedPaths": ["public/static", "public/docs"],
+  "localChanges": ["Dependency lockfile generated for the vendored manifest; no upstream JavaScript logic patched."]
+}

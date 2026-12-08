@@ -19,9 +19,6 @@ public sealed class ProviderFrameworkTests
     private static IOptions<SourceDownloadOptions> Wrap(SourceDownloadOptions options) =>
         Microsoft.Extensions.Options.Options.Create(options);
 
-    private static DownloadRequest Request(string trackId = "track-1") =>
-        new(trackId, AudioQualityLevel.Lossless, Path.GetTempPath(), "v2-test");
-
     // ─────────────────────── Registry：发现 / 能力索引 / 优先级 ───────────────────────
 
     [Fact]
@@ -177,42 +174,35 @@ public sealed class ProviderFrameworkTests
     }
 
     [Fact]
-    public void Api_module_registers_all_twelve_adapters_and_framework_core()
+    public void Api_module_registers_one_disabled_enhanced_provider_and_shares_singletons()
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(Wrap(FrameworkFixtures.Options()));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("netease"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("migu"));
-        // Phase 4：新增 5 个国内音源 V2 适配器。
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("kuwo"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("qq"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("kugou"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("qianqian"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("qishui"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("audius"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("jamendo"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("bilibili"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("ytmusic"));
-        services.AddSingleton<IMusicSourceProvider>(new FakeLegacyProvider("bodian"));
         services.AddShineMusicProviderFrameworkModule();
         using var serviceProvider = services.BuildServiceProvider();
 
-        var providers = serviceProvider.GetServices<IMusicProvider>().ToArray();
-        Assert.Equal(12, providers.Length);
-        Assert.IsType<NeteaseProvider>(providers[0]);
-        Assert.IsType<MiguProvider>(providers[1]);
-        Assert.IsType<KuwoProvider>(providers[2]);
-        Assert.IsType<QqProvider>(providers[3]);
-        Assert.IsType<KugouProvider>(providers[4]);
-        Assert.IsType<QianqianProvider>(providers[5]);
-        Assert.IsType<QishuiProvider>(providers[6]);
-        Assert.IsType<AudiusProvider>(providers[7]);
-        Assert.IsType<JamendoProvider>(providers[8]);
-        Assert.IsType<BilibiliProvider>(providers[9]);
-        Assert.IsType<YouTubeMusicProvider>(providers[10]);
-        Assert.IsType<BodianProvider>(providers[11]);
-        Assert.NotNull(serviceProvider.GetRequiredService<ProviderRegistry>());
+        var source = Assert.IsType<NeteaseEnhancedSourceProvider>(Assert.Single(serviceProvider.GetServices<IMusicSourceProvider>()));
+        Assert.Same(serviceProvider.GetRequiredService<NeteaseEnhancedSourceProvider>(), source);
+        Assert.Equal("netease", source.Provider);
+        Assert.False(source.IsEnabled);
+        Assert.False(serviceProvider.GetRequiredService<IOptions<SourceDownloadOptions>>().Value.NeteaseEnhanced.Enabled);
+        var adapter = Assert.IsType<NeteaseEnhancedProviderAdapter>(Assert.Single(serviceProvider.GetServices<IMusicProvider>()));
+        Assert.Same(serviceProvider.GetRequiredService<NeteaseEnhancedProviderAdapter>(), adapter);
+        Assert.Equal("netease", adapter.ProviderName);
+        Assert.False(adapter.IsConfigEnabled);
+        Assert.False(adapter.UsesVerifiedCapabilities);
+        Assert.False(string.IsNullOrWhiteSpace(adapter.ConfigDisabledReason));
+        Assert.Same(source, typeof(LegacySourceProviderAdapter)
+            .GetProperty("Legacy", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(adapter));
+        var registry = serviceProvider.GetRequiredService<ProviderRegistry>();
+        var descriptor = Assert.Single(registry.List());
+        Assert.Equal("netease", descriptor.ProviderName);
+        Assert.False(descriptor.ConfigEnabled);
+        Assert.Null(registry.Find("netease"));
+        Assert.Empty(registry.Resolve<IMusicSearchProvider>(ProviderCapability.Search));
+        Assert.Empty(registry.Resolve<IMusicMetadataProvider>(ProviderCapability.Metadata));
+        Assert.Empty(registry.Resolve<IMusicDownloadProvider>(ProviderCapability.Resolve));
         Assert.NotNull(serviceProvider.GetRequiredService<ProviderOrchestrator>());
         Assert.Same(serviceProvider.GetRequiredService<ProviderHealthTracker>(),
             serviceProvider.GetRequiredService<ProviderHealthTracker>());
@@ -221,17 +211,17 @@ public sealed class ProviderFrameworkTests
     // ─────────────────────── 适配层：委托老实现、不制造第二条身份链 ───────────────────────
 
     [Fact]
-    public async Task Netease_adapter_maps_search_result_and_reuses_single_track_identity()
+    public async Task Generic_adapter_maps_search_result_and_reuses_single_track_identity()
     {
-        var legacy = new FakeLegacyProvider("netease");
+        var legacy = new FakeLegacyProvider("fake");
         var options = FrameworkFixtures.Options(configure =>
             configure.ProviderFramework.Search.MaxResultsPerProvider = 7);
-        var adapter = new NeteaseProvider(legacy, Wrap(options));
+        var adapter = new FakeSourceProviderAdapter(legacy, Wrap(options));
 
         var results = await adapter.SearchAsync("周杰伦 晴天");
         var track = Assert.Single(results);
 
-        Assert.Equal("netease", track.ProviderName);
+        Assert.Equal("fake", track.ProviderName);
         Assert.Equal("track-1", track.ProviderTrackId);
         Assert.Equal("晴天", track.Identity.Title);
         Assert.Equal(new[] { "周杰伦" }, track.Identity.Artists.ToArray());
@@ -244,213 +234,45 @@ public sealed class ProviderFrameworkTests
     }
 
     [Fact]
-    public async Task Netease_adapter_returns_resolved_only_and_never_claims_a_file()
+    public void Generic_adapter_reports_config_disabled_state_from_source_provider()
     {
-        var legacy = new FakeLegacyProvider("netease")
-        {
-            Candidates = [FrameworkFixtures.Info()],
-        };
-        var adapter = new NeteaseProvider(legacy, Wrap(FrameworkFixtures.Options()));
-
-        var result = await adapter.DownloadAsync(Request());
-
-        Assert.True(result.Success);
-        Assert.Equal(DownloadStage.Resolved, result.Stage);
-        Assert.False(result.HasAudioFile);
-        Assert.Null(result.FilePath);
-        Assert.Equal("https://example.test/audio.flac", result.DownloadUrl);
-        Assert.Equal(AudioFormat.Flac, result.Format);
-        Assert.Equal(AudioQualityLevel.Lossless, result.Quality);
-    }
-
-    [Fact]
-    public async Task Netease_adapter_maps_unavailable_exception_to_structured_failure()
-    {
-        var legacy = new FakeLegacyProvider("netease")
-        {
-            ResolveException = new SourceUnavailableException("VIP 曲无可用直链"),
-        };
-        var adapter = new NeteaseProvider(legacy, Wrap(FrameworkFixtures.Options()));
-
-        var result = await adapter.DownloadAsync(Request());
-
-        Assert.False(result.Success);
-        Assert.Equal(NeteaseProvider.ErrorUnavailable, result.ErrorCode);
-        Assert.Contains("VIP", result.ErrorMessage);
-    }
-
-    [Fact]
-    public async Task Migu_adapter_returns_downloaded_file_with_real_size()
-    {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, new byte[256]);
-            var legacy = new FakeLegacyProvider("migu") { DownloadedFilePath = path };
-            var adapter = new MiguProvider(legacy, Wrap(FrameworkFixtures.Options()));
-
-            var result = await adapter.DownloadAsync(Request());
-
-            Assert.True(result.Success);
-            Assert.Equal(DownloadStage.Downloaded, result.Stage);
-            Assert.True(result.HasAudioFile);
-            Assert.Equal(path, result.FilePath);
-            Assert.Equal(256, result.FileSize);
-            Assert.Equal(AudioFormat.Flac, result.Format);
-            Assert.Equal(AudioQualityLevel.Lossless, result.Quality);
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    [Fact]
-    public async Task Migu_adapter_without_downloader_returns_structured_failure()
-    {
-        var adapter = new MiguProvider(new FakePlainLegacyProvider(), Wrap(FrameworkFixtures.Options()));
-
-        var result = await adapter.DownloadAsync(Request());
-
-        Assert.False(result.Success);
-        Assert.Equal(MiguProvider.ErrorDownloaderMissing, result.ErrorCode);
-    }
-
-    [Fact]
-    public void Adapters_report_config_disabled_state_from_legacy_provider()
-    {
-        var legacy = new FakeLegacyProvider("netease", enabled: false);
-        var adapter = new NeteaseProvider(legacy, Wrap(FrameworkFixtures.Options()));
+        var legacy = new FakeLegacyProvider("fake", enabled: false);
+        var adapter = new FakeSourceProviderAdapter(legacy, Wrap(FrameworkFixtures.Options()));
 
         Assert.False(adapter.IsConfigEnabled);
         Assert.NotNull(adapter.ConfigDisabledReason);
+        Assert.False(adapter.UsesVerifiedCapabilities);
     }
 
     [Fact]
-    public void Adapters_reject_being_bound_to_the_wrong_platform()
+    public async Task Generic_adapter_maps_metadata_without_assuming_static_platform_evidence()
     {
-        Assert.Throws<ArgumentException>(() =>
-            new NeteaseProvider(new FakeLegacyProvider("migu"), Wrap(FrameworkFixtures.Options())));
-        Assert.Throws<ArgumentException>(() =>
-            new MiguProvider(new FakeLegacyProvider("netease"), Wrap(FrameworkFixtures.Options())));
+        var legacy = new FakeLegacyProvider("custom") { DetailResult = FrameworkFixtures.Result("custom") };
+        var adapter = new FakeSourceProviderAdapter(legacy, Wrap(FrameworkFixtures.Options()));
+
+        var track = await adapter.GetTrackAsync("track-1");
+
+        Assert.NotNull(track);
+        Assert.Equal("custom", track.ProviderName);
+        Assert.Equal("track-1", track.ProviderTrackId);
+        Assert.Equal(2003, track.ReleaseYear);
+        Assert.False(adapter.UsesVerifiedCapabilities);
     }
 
     [Fact]
-    public void Capability_matrices_are_honest_about_unverified_capabilities()
+    public void Metadata_catalog_has_no_bundled_platform_evidence()
     {
-        var netease = new NeteaseProvider(new FakeLegacyProvider("netease"), Wrap(FrameworkFixtures.Options()));
-        var migu = new MiguProvider(new FakeLegacyProvider("migu"), Wrap(FrameworkFixtures.Options()));
-
-        foreach (var provider in new LegacySourceProviderAdapter[] { netease, migu })
-        {
-            Assert.Equal(ProviderStatus.Degraded,
-                provider.DeclaredCapabilities.Single(item => item.Capability == ProviderCapability.DownloadLossless).Status);
-            Assert.Equal(ProviderStatus.Unknown,
-                provider.DeclaredCapabilities.Single(item => item.Capability == ProviderCapability.HealthCheck).Status);
-            Assert.Equal(ProviderStatus.Unknown,
-                provider.DeclaredCapabilities.Single(item => item.Capability == ProviderCapability.Preview).Status);
-        }
+        Assert.Empty(ProviderMetadataCatalog.ProviderNames);
+        Assert.Empty(ProviderMetadataCatalog.GetFields("custom"));
+        Assert.Empty(ProviderMetadataCatalog.GetFields("netease"));
     }
-
-    [Theory]
-    [InlineData("audius", false)]
-    [InlineData("jamendo", false)]
-    [InlineData("bilibili", true)]
-    [InlineData("ytmusic", true)]
-    public async Task Additional_adapters_delegate_search_metadata_and_the_correct_download_path(string name, bool selfDownload)
-    {
-        var path = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllBytes(path, new byte[32]);
-            var legacy = new FakeLegacyProvider(name)
-            {
-                SearchResults = [FrameworkFixtures.Result(name)],
-                DetailResult = FrameworkFixtures.Result(name),
-                DownloadedFilePath = path,
-                SingleDownloadInfo = FrameworkFixtures.Info(),
-            };
-            var adapter = AdditionalAdapter(name, legacy);
-            Assert.Equal(name, Assert.Single(await adapter.SearchAsync("query")).ProviderName);
-            Assert.Equal(name, (await adapter.GetTrackAsync("track-1"))!.ProviderName);
-            Assert.Equal(1, legacy.SearchCallCount);
-            foreach (var capability in new[] { ProviderCapability.Search, ProviderCapability.Metadata, ProviderCapability.Resolve })
-                Assert.Contains(adapter.DeclaredCapabilities, item => item.Capability == capability && item.IsDispatchable);
-            if (selfDownload)
-                Assert.DoesNotContain(adapter.DeclaredCapabilities, item =>
-                    item.Capability is ProviderCapability.Download320 or ProviderCapability.DownloadLossless);
-            var result = await adapter.DownloadAsync(Request());
-            Assert.Equal(selfDownload ? DownloadStage.Downloaded : DownloadStage.Resolved, result.Stage);
-            Assert.Null(result.Probed);
-            Assert.Equal(selfDownload, result.HasAudioFile);
-            Assert.Equal(selfDownload ? path : null, result.FilePath);
-            Assert.Equal(selfDownload ? 32L : 0L, result.FileSize);
-            Assert.Equal(selfDownload ? null : "https://example.test/audio.flac", result.DownloadUrl);
-            // 同一个替身同时实现两种下载入口，阶段断言锁定适配器实际选择的路径。
-            legacy.ResolveException = new SourceUnavailableException("unavailable");
-            var failed = await adapter.DownloadAsync(Request());
-            Assert.False(failed.Success);
-            Assert.Equal($"{name}_resource_unavailable", failed.ErrorCode);
-            Assert.Throws<ArgumentException>(() => AdditionalAdapter(name, new FakeLegacyProvider("wrong")));
-        }
-        finally
-        {
-            File.Delete(path);
-        }
-    }
-
-    private static LegacySourceProviderAdapter AdditionalAdapter(string name, IMusicSourceProvider legacy) => name switch
-    {
-        "audius" => new AudiusProvider(legacy, Wrap(FrameworkFixtures.Options())),
-        "jamendo" => new JamendoProvider(legacy, Wrap(FrameworkFixtures.Options())),
-        "bilibili" => new BilibiliProvider(legacy, Wrap(FrameworkFixtures.Options())),
-        "ytmusic" => new YouTubeMusicProvider(legacy, Wrap(FrameworkFixtures.Options())),
-        _ => throw new ArgumentException("Unknown test provider", nameof(name)),
-    };
-
-    [Fact]
-    public void Metadata_catalog_covers_all_fields_and_preserves_entry_point_semantics()
-    {
-        Assert.Equal(12, ProviderMetadataCatalog.ProviderNames.Count());
-        foreach (var provider in ProviderMetadataCatalog.ProviderNames)
-        {
-            var fields = ProviderMetadataCatalog.GetFields(provider);
-            Assert.Equal(Enum.GetValues<ProviderMetadataField>(), fields.Select(item => item.Field));
-            foreach (var field in fields.Where(item => item.Field is ProviderMetadataField.Quality or ProviderMetadataField.IsLosslessAvailable))
-            {
-                Assert.Contains("不代表真实", field.Search.Meaning);
-                Assert.Contains("不代表真实", field.Detail.Meaning);
-            }
-        }
-        Assert.Empty(ProviderMetadataCatalog.GetFields("unknown"));
-        foreach (var field in new[] { ProviderMetadataField.AlbumTitle, ProviderMetadataField.CoverUrl })
-        {
-            var descriptor = CatalogField("KUGOU", field);
-            Assert.True(descriptor.Search.Supported);
-            Assert.False(descriptor.Detail.Supported);
-        }
-        Assert.False(CatalogField("kuwo", ProviderMetadataField.CoverUrl).Search.Supported);
-        Assert.True(CatalogField("kuwo", ProviderMetadataField.CoverUrl).Detail.Supported);
-        Assert.NotEqual(CatalogField("netease", ProviderMetadataField.Artists).Search.Source,
-            CatalogField("netease", ProviderMetadataField.Artists).Detail.Source);
-        Assert.Contains("收费描述", CatalogField("netease", ProviderMetadataField.License).Detail.Source);
-        Assert.Contains("UP主", CatalogField("bilibili", ProviderMetadataField.Artists).Detail.Source);
-        Assert.Contains("视频发布年", CatalogField("bilibili", ProviderMetadataField.ReleaseYear).Search.Source);
-        Assert.False(CatalogField("bilibili", ProviderMetadataField.AlbumTitle).Detail.Supported);
-        Assert.Contains("uploader", CatalogField("ytmusic", ProviderMetadataField.Artists).Detail.Source);
-        Assert.Contains("歌单", CatalogField("audius", ProviderMetadataField.AlbumTitle).Search.Source);
-        Assert.Contains("固定", CatalogField("ytmusic", ProviderMetadataField.Quality).Detail.Source);
-    }
-
-    private static ProviderMetadataFieldDescriptor CatalogField(string name, ProviderMetadataField field) =>
-        ProviderMetadataCatalog.GetFields(name).Single(item => item.Field == field);
 
     [Fact]
     public void New_provider_layer_defines_no_shadow_identity_matcher()
     {
         // 与 SingleDecisionPointTests 同口径：V2 适配层不得重新定义 TitleMatches/ArtistsMatch/NormalizeTitle。
         var guarded = new[] { "TitleMatches", "ArtistsMatch", "NormalizeTitle" };
-        var offenders = typeof(NeteaseProvider).Assembly.GetTypes()
+        var offenders = typeof(LegacySourceProviderAdapter).Assembly.GetTypes()
             .Where(type => type.Namespace?.StartsWith("ShineMusic.Service.SourceProviders", StringComparison.Ordinal) == true)
             .SelectMany(type => type.GetMethods(BindingFlags.Public | BindingFlags.NonPublic
                                                 | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))

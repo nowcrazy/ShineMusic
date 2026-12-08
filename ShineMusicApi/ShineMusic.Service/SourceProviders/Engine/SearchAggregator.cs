@@ -127,9 +127,21 @@ public sealed class SearchAggregator : ISearchAggregator
                 call.Success ? null : call.ErrorCode,
                 call.Success ? null : call.ErrorMessage,
                 FindLegacyProvider(call.ProviderName));
-        }).ToArray();
+        }).ToDictionary(outcome => outcome.ProviderName, StringComparer.OrdinalIgnoreCase);
 
-        return new AggregateSearchResult(outcomes);
+        // Registry dispatch omits unhealthy sources. Preserve that decision as an outcome
+        // so callers can distinguish a skipped source from a successful empty search.
+        var visibleOutcomes = _registry.List()
+            .Where(descriptor => descriptor.ConfigEnabled && descriptor.SearchEnabled
+                && descriptor.Declares(ProviderCapability.Search)
+                && (filter is null || filter.Contains(descriptor.ProviderName)))
+            .Select(descriptor => outcomes.TryGetValue(descriptor.ProviderName, out var outcome)
+                ? outcome
+                : new ProviderSearchOutcome(descriptor.ProviderName, [],
+                    ProviderOrchestrator.ErrorNotAvailable, "音源暂时不可用，已跳过该源。",
+                    FindLegacyProvider(descriptor.ProviderName)))
+            .ToArray();
+        return new AggregateSearchResult(visibleOutcomes);
     }
 }
 

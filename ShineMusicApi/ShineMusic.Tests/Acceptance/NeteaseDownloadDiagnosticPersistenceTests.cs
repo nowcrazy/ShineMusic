@@ -1,47 +1,36 @@
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using ShineMusic.Service.SourceDownload;
+using ShineMusic.Service.SourceProviders.Abstractions;
+using ShineMusic.Tests.SourceProviders;
 using Xunit;
 
 namespace ShineMusic.Tests.Acceptance;
 
 [Collection("Source download database acceptance")]
-public sealed class NeteaseDownloadDiagnosticPersistenceTests
+public sealed class SourceDownloadDiagnosticPersistenceTests
 {
     [Theory]
-    [InlineData("empty_url", "empty_url")]
-    [InlineData("missing_data", "missing_data")]
+    [InlineData("empty_url", "empty_or_invalid_url")]
+    [InlineData("missing_data", "empty_or_invalid_url")]
     [InlineData("http_error", "http_error")]
     [InlineData("timeout", "timeout")]
-    public async Task Lazy_production_download_persists_safe_resolution_evidence(string scenario, string expectedCode)
+    public async Task Lazy_download_persists_safe_resolution_evidence(string scenario, string expectedCode)
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
-        fixture.Options.Netease.Enabled = true;
-        fixture.Options.Netease.VipFallback.Enabled = false;
-        fixture.Legacy.Clear();
-        fixture.Legacy.Add(new NeteaseSourceProvider(fixture.Http, Options.Create(fixture.Options),
-            NullLogger<NeteaseSourceProvider>.Instance));
-        fixture.Http.Respond = path =>
+        ConfigureProvider(fixture, "first");
+        fixture.Http.Respond = _ => scenario switch
         {
-            if (!path.Contains("player/url", StringComparison.Ordinal))
-                return Json("{\"songs\":[]}");
-            return scenario switch
-            {
-                "empty_url" => Json("{\"data\":[{\"url\":null}]}"),
-                "missing_data" => Json("{}"),
-                "http_error" => new HttpResponseMessage(HttpStatusCode.Forbidden)
-                    { Content = new StringContent("sensitive-response-do-not-persist") },
-                _ => throw new TaskCanceledException("https://secret.example/token?cookie=do-not-persist")
-            };
+            "empty_url" => Json("{\"url\":null}"),
+            "missing_data" => Json("{}"),
+            "http_error" => new HttpResponseMessage(HttpStatusCode.Forbidden)
+                { Content = new StringContent("sensitive-response-do-not-persist") },
+            _ => throw new TaskCanceledException("https://secret.example/token?cookie=do-not-persist")
         };
-        var task = fixture.Seed();
-        task.SourceProvider = "netease";
-        task.ProviderTrackId = "1";
-        fixture.Db.Updateable(task).ExecuteCommand();
+        var task = Seed(fixture);
 
         await fixture.Job().ProcessAsync(task.Id, default);
 
@@ -63,31 +52,20 @@ public sealed class NeteaseDownloadDiagnosticPersistenceTests
         Assert.DoesNotContain("https://", failed.AttemptErrorsJson!);
         Assert.DoesNotContain("试听", failed.ErrorMessage!);
     }
+
     [Fact]
     public async Task Resolution_events_after_rejected_first_candidate_are_persisted()
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
-        fixture.Options.Netease.Enabled = true;
-        fixture.Options.Netease.VipFallback.Enabled = true;
-        fixture.Options.Netease.VipFallback.Endpoints =
-        [new NeteaseVipFallbackEndpoint { Type = VipFallbackEndpointTypes.GdStudio,
-            Url = "https://resolver.example.test/after-yield?id={id}", Levels = ["320", "999"] }];
-        fixture.Legacy.Clear();
-        fixture.Legacy.Add(new NeteaseSourceProvider(fixture.Http, Options.Create(fixture.Options),
-            NullLogger<NeteaseSourceProvider>.Instance));
+        ConfigureProvider(fixture, "first", "after-yield");
         fixture.Media.Probe = _ => ScriptedMedia.Mp3(duration: 11000);
         fixture.Http.Respond = path => path switch
         {
-            "/preview.mp3" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[4096]) },
+            "/preview.mp3" => Audio(),
             "/after-yield" => new HttpResponseMessage(HttpStatusCode.Forbidden),
-            _ when path.Contains("player/url", StringComparison.Ordinal) =>
-                Json("{\"data\":[{\"url\":\"https://audio.example.test/preview.mp3\",\"br\":320000,\"type\":\"mp3\"}]}"),
-            _ => Json("{\"songs\":[]}")
+            _ => Json("{\"url\":\"https://audio.example.test/preview.mp3\"}")
         };
-        var task = fixture.Seed();
-        task.SourceProvider = "netease";
-        task.ProviderTrackId = "1";
-        fixture.Db.Updateable(task).ExecuteCommand();
+        var task = Seed(fixture);
 
         await fixture.Job().ProcessAsync(task.Id, default);
 
@@ -95,72 +73,48 @@ public sealed class NeteaseDownloadDiagnosticPersistenceTests
         var attempt = Assert.Single(errors.RootElement.EnumerateArray());
         Assert.Equal("preview_fragment", attempt.GetProperty("ReasonCode").GetString());
         var events = attempt.GetProperty("Diagnostics").GetProperty("Resolution").EnumerateArray().ToArray();
-        Assert.Contains(events, entry => entry.GetProperty("Stage").GetString() == "fallback_http"
+        Assert.Contains(events, entry => entry.GetProperty("Stage").GetString() == "resolver_http"
             && entry.GetProperty("HttpStatus").ValueKind == JsonValueKind.Number
             && entry.GetProperty("HttpStatus").GetInt32() == 403);
         Assert.Contains(events, entry => entry.GetProperty("Stage").GetString() == "resolution"
             && entry.GetProperty("Code").GetString() == "candidates");
     }
 
-
     [Fact]
-    public async Task First_valid_official_candidate_does_not_resolve_fallback_endpoints_for_diagnostics()
+    public async Task First_valid_candidate_does_not_resolve_later_endpoints_for_diagnostics()
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
-        fixture.Options.Netease.Enabled = true;
-        fixture.Options.Netease.VipFallback.Enabled = true;
-        fixture.Options.Netease.VipFallback.Endpoints =
-        [new NeteaseVipFallbackEndpoint { Type = VipFallbackEndpointTypes.GdStudio,
-            Url = "https://resolver.example.test/must-not-request?id={id}", Levels = ["320", "999"] }];
-        fixture.Legacy.Clear();
-        fixture.Legacy.Add(new NeteaseSourceProvider(fixture.Http, Options.Create(fixture.Options),
-            NullLogger<NeteaseSourceProvider>.Instance));
+        ConfigureProvider(fixture, "first", "must-not-request");
         fixture.Media.Probe = _ => ScriptedMedia.Mp3();
         fixture.Http.Respond = path => path switch
         {
-            "/full.mp3" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[4096]) },
-            _ when path.Contains("player/url", StringComparison.Ordinal) =>
-                Json("{\"data\":[{\"url\":\"https://audio.example.test/full.mp3\",\"br\":320000,\"type\":\"mp3\"}]}"),
-            "/must-not-request" => throw new InvalidOperationException("Fallback must remain deferred."),
-            _ => Json("{\"songs\":[]}")
+            "/full.mp3" => Audio(),
+            "/must-not-request" => throw new InvalidOperationException("Later endpoints must remain deferred."),
+            _ => Json("{\"url\":\"https://audio.example.test/full.mp3\"}")
         };
-        var task = fixture.Seed();
-        task.SourceProvider = "netease";
-        task.ProviderTrackId = "1";
-        fixture.Db.Updateable(task).ExecuteCommand();
+        var task = Seed(fixture);
 
         await fixture.Job().ProcessAsync(task.Id, default);
 
         Assert.Equal(ExternalDownloadTaskStatuses.ImportQueued, fixture.Reload(task.Id).Status);
         Assert.DoesNotContain("/must-not-request", fixture.Http.Requests);
-        Assert.Single(fixture.Http.Requests, path => path.Contains("player/url", StringComparison.Ordinal));
+        Assert.Single(fixture.Http.Requests, path => path == "/first");
     }
 
     [Fact]
-    public async Task Fallback_503_is_durably_retried_and_the_same_task_recovers()
+    public async Task Resolver_503_is_durably_retried_and_the_same_task_recovers()
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
-        fixture.Options.Netease.Enabled = true;
-        fixture.Options.Netease.VipFallback.Endpoints =
-        [new NeteaseVipFallbackEndpoint { Type = VipFallbackEndpointTypes.GdStudio,
-            Url = "https://resolver.example.test/recover?id={id}", Levels = ["320"] }];
-        fixture.Legacy.Clear();
-        fixture.Legacy.Add(new NeteaseSourceProvider(fixture.Http, Options.Create(fixture.Options),
-            NullLogger<NeteaseSourceProvider>.Instance));
+        ConfigureProvider(fixture, "recover");
         fixture.Media.Probe = _ => ScriptedMedia.Mp3();
         var recovered = false;
         fixture.Http.Respond = path => path switch
         {
             "/recover" when !recovered => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
-            "/recover" => Json("{\"url\":\"https://audio.example.test/full.mp3\"}"),
-            "/full.mp3" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[4096]) },
-            _ when path.Contains("player/url", StringComparison.Ordinal) => Json("{\"data\":[{\"url\":null}]}"),
-            _ => Json("{\"songs\":[]}")
+            "/full.mp3" => Audio(),
+            _ => Json("{\"url\":\"https://audio.example.test/full.mp3\"}")
         };
-        var task = fixture.Seed();
-        task.SourceProvider = "netease";
-        task.ProviderTrackId = "1";
-        fixture.Db.Updateable(task).ExecuteCommand();
+        var task = Seed(fixture);
 
         await fixture.Job().ProcessAsync(task.Id, default);
 
@@ -178,7 +132,6 @@ public sealed class NeteaseDownloadDiagnosticPersistenceTests
             entry => entry.GetProperty("HttpStatus").ValueKind == JsonValueKind.Number
                 && entry.GetProperty("HttpStatus").GetInt32() == 503);
 
-        // Advance the persisted scheduler boundary without sleeping or touching another task.
         recovered = true;
         fixture.Db.Updateable<ExternalDownloadTask>()
             .SetColumns(row => row.NextRetryAtUtc == DateTime.UtcNow.AddSeconds(-1))
@@ -192,34 +145,24 @@ public sealed class NeteaseDownloadDiagnosticPersistenceTests
     [Theory]
     [InlineData(429)]
     [InlineData(503)]
-    public async Task Fallback_retry_after_is_persisted_with_the_outbox_and_exhaustion_is_bounded(int status)
+    public async Task Resolver_retry_after_is_persisted_with_the_outbox_and_exhaustion_is_bounded(int status)
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
-        fixture.Options.Netease.VipFallback.Endpoints =
-        [new NeteaseVipFallbackEndpoint { Type = VipFallbackEndpointTypes.GdStudio,
-            Url = "https://resolver.example.test/unavailable?id={id}", Levels = ["320"] }];
-        fixture.Legacy.Clear();
-        fixture.Legacy.Add(new NeteaseSourceProvider(fixture.Http, Options.Create(fixture.Options),
-            NullLogger<NeteaseSourceProvider>.Instance));
+        ConfigureProvider(fixture, "unavailable");
         var earliest = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300);
-        fixture.Http.Respond = path =>
+        fixture.Http.Respond = _ =>
         {
-            if (path != "/unavailable") return Json("{\"data\":[{\"url\":null}]}");
             var response = new HttpResponseMessage((HttpStatusCode)status);
             response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(earliest);
             return response;
         };
-        var task = fixture.Seed();
-        task.SourceProvider = "netease";
-        task.ProviderTrackId = "1";
-        fixture.Db.Updateable(task).ExecuteCommand();
+        var task = Seed(fixture);
         await fixture.Job().ProcessAsync(task.Id, default);
         var retry = fixture.Reload(task.Id);
         Assert.Equal(ExternalDownloadTaskStatuses.Queued, retry.Status);
         Assert.True(retry.NextRetryAtUtc >= earliest.UtcDateTime);
         Assert.Equal(1, retry.AutoRetryCount);
         Assert.Equal(retry.NextRetryAtUtc, Assert.Single(fixture.Db.Queryable<MessageOutboxEntry>().ToList()).AvailableAtUtc);
-        // Exhaustion is terminal even while an endpoint is cooling; no infinite automatic retry.
         retry.AutoRetryCount = 3;
         retry.NextRetryAtUtc = DateTime.UtcNow.AddSeconds(-1);
         fixture.Db.Updateable(retry).ExecuteCommand();
@@ -234,26 +177,15 @@ public sealed class NeteaseDownloadDiagnosticPersistenceTests
     public async Task Failed_endpoint_does_not_prevent_a_later_endpoint_delivering_valid_audio()
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
-        fixture.Options.Netease.VipFallback.Endpoints =
-        [new NeteaseVipFallbackEndpoint { Type = VipFallbackEndpointTypes.GdStudio,
-            Url = "https://resolver.example.test/broken?id={id}", Levels = ["320"] },
-         new NeteaseVipFallbackEndpoint { Type = VipFallbackEndpointTypes.GdStudio,
-            Url = "https://resolver.example.test/healthy?id={id}", Levels = ["320"] }];
-        fixture.Legacy.Clear();
-        fixture.Legacy.Add(new NeteaseSourceProvider(fixture.Http, Options.Create(fixture.Options),
-            NullLogger<NeteaseSourceProvider>.Instance));
+        ConfigureProvider(fixture, "broken", "healthy");
         fixture.Media.Probe = _ => ScriptedMedia.Mp3();
         fixture.Http.Respond = path => path switch
         {
             "/broken" => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
-            "/healthy" => Json("{\"url\":\"https://audio.example.test/full.mp3\"}"),
-            "/full.mp3" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[4096]) },
-            _ => Json("{\"data\":[{\"url\":null}]}")
+            "/full.mp3" => Audio(),
+            _ => Json("{\"url\":\"https://audio.example.test/full.mp3\"}")
         };
-        var task = fixture.Seed();
-        task.SourceProvider = "netease";
-        task.ProviderTrackId = "1";
-        fixture.Db.Updateable(task).ExecuteCommand();
+        var task = Seed(fixture);
         await fixture.Job().ProcessAsync(task.Id, default);
         Assert.Equal(ExternalDownloadTaskStatuses.ImportQueued, fixture.Reload(task.Id).Status);
         Assert.Equal(0, fixture.Reload(task.Id).AutoRetryCount);
@@ -262,6 +194,79 @@ public sealed class NeteaseDownloadDiagnosticPersistenceTests
         Assert.Equal(1, fixture.Db.Queryable<LibraryImportItem>().Count());
     }
 
+    private static void ConfigureProvider(SourceDownloadAcceptanceFixture fixture, params string[] paths)
+    {
+        fixture.Legacy.Clear();
+        fixture.Legacy.Add(new DiagnosticProvider(fixture.Http, paths));
+    }
+
+    private static ExternalDownloadTask Seed(SourceDownloadAcceptanceFixture fixture)
+    {
+        var task = fixture.Seed();
+        task.SourceProvider = "custom";
+        fixture.Db.Updateable(task).ExecuteCommand();
+        return task;
+    }
+
+    private static HttpResponseMessage Audio() => new(HttpStatusCode.OK)
+        { Content = new ByteArrayContent(new byte[4096]) };
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
         { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+
+    private sealed class DiagnosticProvider(IHttpClientFactory http, string[] paths) : IMusicSourceProvider, ILazySourceDownloadProvider
+    {
+        public string Provider => "custom";
+        public bool IsEnabled => true;
+        public string? DisabledReason => null;
+        public Task<SourceSearchResult[]> SearchAsync(string query, int limit, CancellationToken cancellationToken) =>
+            Task.FromResult(Array.Empty<SourceSearchResult>());
+        public Task<SourceSearchResult?> GetTrackAsync(string providerTrackId, CancellationToken cancellationToken) =>
+            Task.FromResult<SourceSearchResult?>(FrameworkFixtures.Result(Provider) with { CoverUrl = null });
+        public Task<SourceDownloadInfo> ResolveDownloadAsync(string providerTrackId, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("The job must use lazy resolution.");
+        public Task<SourceDownloadInfo?> RefreshDownloadAsync(string providerTrackId, SourceDownloadInfo previous, CancellationToken cancellationToken) =>
+            Task.FromResult<SourceDownloadInfo?>(null);
+        public IAsyncEnumerable<SourceDownloadInfo> ResolveDownloadCandidatesLazilyAsync(string providerTrackId,
+            IReadOnlyList<AudioQualityLevel> qualityChain, CancellationToken cancellationToken) =>
+            ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(providerTrackId, qualityChain, _ => { }, cancellationToken);
+
+        public async IAsyncEnumerable<SourceDownloadInfo> ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(
+            string providerTrackId, IReadOnlyList<AudioQualityLevel> qualityChain, Action<AudioUrlResolveDiagnostic> diagnostic,
+            [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            var resolver = new HttpAudioUrlResolver(http);
+            var failures = new List<AudioUrlResolutionException>();
+            var count = 0;
+            try
+            {
+                foreach (var path in paths)
+                {
+                    var endpoint = new HttpAudioUrlEndpointOptions
+                        { Enabled = true, Url = "https://resolver.example.test/" + path };
+                    var resolverId = "custom:" + path;
+                    SourceDownloadInfo? candidate;
+                    try
+                    {
+                        candidate = await resolver.ResolveAsync(new AudioUrlResolveRequest(Provider, providerTrackId,
+                            "320", resolverId, endpoint, 5, Diagnostic: value => diagnostic(value with { ResolverId = resolverId })), cancellationToken);
+                    }
+                    catch (AudioUrlResolutionException failure)
+                    {
+                        failures.Add(failure);
+                        continue;
+                    }
+                    if (candidate is null) continue;
+                    count++;
+                    yield return candidate;
+                }
+                var relevant = failures.FirstOrDefault(failure => failure.IsTransient)
+                    ?? (count == 0 ? failures.FirstOrDefault() : null);
+                if (relevant is not null) throw relevant;
+            }
+            finally
+            {
+                diagnostic(new("resolution", count == 0 ? "no_candidates" : "candidates", CandidateCount: count));
+            }
+        }
+    }
 }

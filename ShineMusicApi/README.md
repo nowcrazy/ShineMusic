@@ -63,6 +63,16 @@ Worker 固定运行媒体组，复用 API 内容根目录。媒体组负责 Outb
 
 对应实现见 [租约服务](ShineMusic.Service/Media/MediaTaskLeaseService.cs)、[Outbox](ShineMusic.Service/Infrastructure/Messaging/MessageOutbox.cs)、[恢复任务](ShineMusic.Service/Media/MediaQueueRecoveryJob.cs)、[评分策略](ShineMusic.Service/Media/ImportScoringPolicy.cs)、[发布服务](ShineMusic.Service/Media/ImportPublishService.cs) 与 [发布重试策略](ShineMusic.Service/Media/ImportPublicationRetryPolicy.cs)。
 
+管理端按 ID 获取元数据时，`GET /api/v1/admin/source-providers/{provider}/tracks/{trackId}` 区分正常无曲目（404）、未启用元数据能力（409）、上游请求失败（502）、来源暂不可调度或熔断（503）和上游超时（504）。故障响应使用固定文案和 `source_unavailable`，保留 traceId，不返回上游地址、凭据或异常详情。内部允许快照回退的元数据读取仍可在失败时返回空值。
+
+2026-12-07 退役的旧平台实现与配置保持移除；新增 `NeteaseEnhancedSourceProvider` 和共享实例的 V2 适配器，将仓库内 api-enhanced 源码服务接入 `netease` 搜索、详情及下载链。源码版本、完整性摘要、启动命令和依赖安装见 [源码服务说明](../services/netease-enhanced/README.md)。仓库 `SourceDownload:NeteaseEnhanced` 默认启用，服务地址为 `http://127.0.0.1:3001`；可用 `SourceDownload__NeteaseEnhanced__Enabled=false` 关闭，Cookie 通过 `SourceDownload__NeteaseEnhanced__Cookie` 提供。旧 `SourceDownload:Netease` 配置不参与新实现。独立歌词、歌单和榜单的元数据读取继续保留。
+
+网易平台账号可在 Web/App「音源抓歌」页扫码连接，四个账号管理接口位于 `/api/v1/admin/source-providers/netease` 下的 `GET/DELETE account`、`POST login/qr` 和 `GET login/qr/{key}`，均要求 ShineMusic 管理员会话。响应的 `configured` 只表示服务器已有平台凭据，`authenticated` 才表示当前登录有效；首次无凭据也可创建二维码。Cookie 仅由服务端加密保存；API/Worker 需要共享 `SourceDownload:NeteaseEnhanced:CredentialDirectory` 及密钥，断开后旧环境变量 Cookie 不会重新生效。
+
+管理员即时播放接口为 `GET /api/v1/admin/source-providers/{provider}/tracks/{trackId}/stream`，受 `Features:SourceDownload`、来源下载开关和健康准入约束。请求携带管理员 Bearer 会话，按需获取完整音频并使用无平台凭据的公网 HTTP 客户端转发，支持单段 Range/If-Range；超时、非音频、私网目标、试播及超大响应会被拒绝。播放不创建下载任务或曲库条目；Web「音源抓歌」页完整加载音频后播放，需要入库时使用「下载选中」。
+
+来源不存在的历史任务仅供查询，不被下载消费者认领，定时补投和租约恢复也跳过；手动重试返回 409/source_unavailable，不修改状态或重试次数。已落盘并交给导入的文件仍按导入流程处理，已入库媒体与正常上传/播放能力不受音源目录为空影响。
+
 ## 评分 V2 预览与应用
 
 CLI 默认只预览已完成处理的未发布条目，输出 JSON 汇总，不启动 Web 或后台服务，也不执行正常启动的数据初始化。先确认当前进程连接目标数据库以及 `SourceDownload:ScoreWeights` 配置，再执行。以下示例使用 API 的开发启动配置；对其他环境操作时显式配置连接与签名键，并使用 `--no-launch-profile`，避免开发 profile 改变目标环境。

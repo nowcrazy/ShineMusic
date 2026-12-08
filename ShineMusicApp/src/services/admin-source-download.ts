@@ -1,5 +1,5 @@
 /**
- * 管理端外部音源抓歌服务：搜索 Audius/Jamendo → 创建下载任务 → 跟踪任务 → 重试失败任务。
+ * 管理端外部音源抓歌服务：按后端音源目录搜索 → 创建下载任务 → 跟踪任务 → 重试失败任务。
  *
  * 对齐后端 /api/v1/admin/source-downloads 系列端点（仅管理员，受功能开关 SourceDownload 控制）：
  * - GET  /search?query=&provider=&limit=&mode=  精确搜索歌曲、歌手或专辑（provider=all 聚合各启用源）
@@ -13,12 +13,13 @@ import type {
   ApiExternalDownloadTask,
   ApiExternalDownloadTaskList,
   ApiSourceSearch,
+  ApiSourceProvider,
   ApiSourceSearchItem,
   ApiSwitchSourceResponse,
 } from '@/types/api.generated'
 import { API_PREFIX, http } from './http'
 
-export type SourceProviderName = 'audius' | 'jamendo' | 'kuwo' | 'kugou' | 'migu' | 'netease';
+export type SourceProviderName = ApiSourceProvider['provider']
 export type SourceProviderFilter = 'all' | SourceProviderName
 export type SourceSearchMode = 'title' | 'artist' | 'artist-track' | 'artist-album' | 'album'
 
@@ -59,6 +60,51 @@ export const SourceQualityLabel: Record<string, string> = {
   lossless: 'sourceDownload.quality.lossless',
   high: 'sourceDownload.quality.high',
   standard: 'sourceDownload.quality.standard',
+}
+
+/** 后端注册的音源及独立能力；空目录表示当前没有已接入音源。 */
+export function listSourceProviders(): Promise<ApiSourceProvider[]> {
+  return http.get<ApiSourceProvider[]>(`${API_PREFIX}/admin/source-providers`)
+}
+
+export interface NeteaseAccountState {
+  configured: boolean
+  authenticated: boolean
+  userId: string | null
+  nickname: string | null
+  avatarUrl: string | null
+  message: string | null
+}
+
+export interface NeteaseLoginQr {
+  key: string
+  qrImage: string
+  qrUrl: string
+}
+
+export interface NeteaseLoginQrStatus {
+  status: 'waiting' | 'pending' | 'authorized' | 'expired'
+  message: string | null
+}
+
+const neteaseProviderPath = `${API_PREFIX}/admin/source-providers/netease`
+
+/** 后台网易账号由服务端保存；客户端只展示状态，不保存 Cookie。 */
+export function getNeteaseAccount(): Promise<NeteaseAccountState> {
+  return http.get<NeteaseAccountState>(`${neteaseProviderPath}/account`)
+}
+
+/** 仅在管理员主动点击登录后创建二维码，key 只保留在当前页面内存。 */
+export function createNeteaseLoginQr(): Promise<NeteaseLoginQr> {
+  return http.post<NeteaseLoginQr>(`${neteaseProviderPath}/login/qr`)
+}
+
+export function getNeteaseLoginQrStatus(key: string): Promise<NeteaseLoginQrStatus> {
+  return http.get<NeteaseLoginQrStatus>(`${neteaseProviderPath}/login/qr/${encodeURIComponent(key)}`)
+}
+
+export function disconnectNeteaseAccount(): Promise<void> {
+  return http.delete<void>(`${neteaseProviderPath}/account`)
 }
 
 /** 按精确条件搜索曲目或专辑。provider 缺省为 all（并行聚合各启用源，单源失败见 providerErrors）。 */

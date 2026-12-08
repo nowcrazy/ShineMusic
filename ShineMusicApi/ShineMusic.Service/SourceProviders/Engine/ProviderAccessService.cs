@@ -31,6 +31,11 @@ public sealed class ProviderAccessService(
     /// <summary>按 ID 读取元数据；禁用、失败或不存在时返回 null，可由调用方使用已有快照。</summary>
     public async Task<SourceSearchResult?> GetMetadataAsync(
         string providerName, string trackId, CancellationToken cancellationToken)
+        => (await GetMetadataResultAsync(providerName, trackId, cancellationToken).ConfigureAwait(false)).Value;
+
+    /// <summary>按 ID 读取元数据并保留调用结果，以区分曲目不存在与音源不可用、超时或失败。</summary>
+    public async Task<ProviderCallResult<SourceSearchResult>> GetMetadataResultAsync(
+        string providerName, string trackId, CancellationToken cancellationToken)
     {
         var result = await orchestrator.InvokeAsync<IMusicMetadataProvider, MetadataLookup>(
             providerName,
@@ -39,7 +44,15 @@ public sealed class ProviderAccessService(
         cancellationToken.ThrowIfCancellationRequested();
         if (!result.Success)
             logger.LogDebug("Metadata lookup skipped/failed for {Provider}: {ErrorCode}", providerName, result.ErrorCode);
-        return result.Value?.Track?.ToLegacy();
+        return new ProviderCallResult<SourceSearchResult>
+        {
+            ProviderName = result.ProviderName,
+            Success = result.Success,
+            Value = result.Value?.Track?.ToLegacy(),
+            ErrorCode = result.ErrorCode,
+            ErrorMessage = result.ErrorMessage,
+            ElapsedMs = result.ElapsedMs,
+        };
     }
 
     /// <summary>成功指音频下载及质量校验通过，不将 DB/MQ 移交失败误计为音源故障。</summary>

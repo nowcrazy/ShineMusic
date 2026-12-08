@@ -11,10 +11,10 @@ namespace ShineMusic.Tests.Rules;
 public sealed class HttpAudioUrlResolverTests
 {
     [Theory]
-    [InlineData(VipFallbackEndpointTypes.GdStudio, "{\"url\":\"https://media.example/audio.mp3\"}")]
-    [InlineData(VipFallbackEndpointTypes.HaiTangW, "{\"data\":{\"url\":\"https://media.example/audio.mp3\"}}")]
-    [InlineData(VipFallbackEndpointTypes.ZMusic, "{\"data\":[{\"url\":\"https://media.example/audio.mp3\"}]}")]
-    public async Task Existing_get_endpoint_types_keep_their_response_shapes(string type, string json)
+    [InlineData("url", "{\"url\":\"https://media.example/audio.mp3\"}")]
+    [InlineData("data.url", "{\"data\":{\"url\":\"https://media.example/audio.mp3\"}}")]
+    [InlineData("data[0].url", "{\"data\":[{\"url\":\"https://media.example/audio.mp3\"}]}")]
+    public async Task Configured_get_response_paths_preserve_resource_identity(string path, string json)
     {
         using var factory = new TestHttpFactory((message, _) =>
         {
@@ -24,46 +24,17 @@ public sealed class HttpAudioUrlResolverTests
             return Task.FromResult(Json(json));
         });
         var resolver = new HttpAudioUrlResolver(factory);
-        var endpoint = new NeteaseVipFallbackEndpoint { Type = type, Url = "https://resolver.example/url?id={id}&level={level}" };
+        var endpoint = new HttpAudioUrlEndpointOptions
+        { Enabled = true, ResponseUrlPath = path, Url = "https://resolver.example/url?id={id}&level={level}" };
 
         var result = await resolver.ResolveAsync(Request(endpoint), TestContextToken());
 
         Assert.NotNull(result);
         Assert.Equal("https://media.example/audio.mp3", result.DownloadUrl);
         Assert.Equal("resolver-one", result.ResolverId);
-        Assert.Equal("netease:track/1:320", result.ResourceId);
+        Assert.Equal("custom:track/1:320", result.ResourceId);
         Assert.True(result.UseIsolatedDownloadClient);
         Assert.Equal(HttpAudioUrlResolver.HttpClientName, Assert.Single(factory.RequestedNames));
-    }
-
-    [Fact]
-    public async Task Existing_two_step_endpoint_posts_the_returned_ip_without_changing_track_identity()
-    {
-        var calls = 0;
-        using var factory = new TestHttpFactory(async (message, token) =>
-        {
-            Assert.Equal(HttpMethod.Post, message.Method);
-            using var document = JsonDocument.Parse(await message.Content!.ReadAsStringAsync(token));
-            calls++;
-            if (calls == 1)
-            {
-                Assert.Equal("/api/ip", message.RequestUri!.AbsolutePath);
-                Assert.True(document.RootElement.TryGetProperty("timestamp", out _));
-                return Json("{\"data\":{\"ip\":\"192.0.2.5\"}}");
-            }
-            Assert.Equal("/api/getSongUrl", message.RequestUri!.AbsolutePath);
-            Assert.Equal("track/1", document.RootElement.GetProperty("id").GetString());
-            Assert.Equal("320", document.RootElement.GetProperty("level").GetString());
-            Assert.Equal("192.0.2.5", document.RootElement.GetProperty("ip").GetString());
-            Assert.Equal("https://wyapi.toubiec.cn", Assert.Single(message.Headers.GetValues("Origin")));
-            return Json("{\"data\":{\"url\":\"https://media.example/audio.mp3\"}}");
-        });
-        var endpoint = new NeteaseVipFallbackEndpoint { Type = VipFallbackEndpointTypes.NextMusic, BaseUrl = "https://resolver.example/" };
-
-        var result = await new HttpAudioUrlResolver(factory).ResolveAsync(Request(endpoint), TestContextToken());
-
-        Assert.NotNull(result);
-        Assert.Equal(2, calls);
     }
 
     [Theory]
@@ -80,7 +51,7 @@ public sealed class HttpAudioUrlResolverTests
             {
                 using var body = JsonDocument.Parse(await message.Content!.ReadAsStringAsync(token));
                 Assert.Equal(trackId, body.RootElement.GetProperty("track").GetString());
-                Assert.Equal("netease", body.RootElement.GetProperty("platform").GetString());
+                Assert.Equal("custom", body.RootElement.GetProperty("platform").GetString());
                 Assert.False(body.RootElement.TryGetProperty("admin", out _));
             }
             var response = Json("{\"data\":[{\"audio\":{\"src\":\"https://media.example/song.flac\",\"container\":\"flac\",\"rate\":945,\"expires\":1800000000}}]}");
@@ -260,7 +231,7 @@ public sealed class HttpAudioUrlResolverTests
         using var factory = new TestHttpFactory((_, _) => throw new InvalidOperationException("HTTP must not be called"));
         var resolver = new HttpAudioUrlResolver(factory);
         Assert.False(new HttpAudioUrlEndpointOptions().Enabled);
-        Assert.True(new NeteaseVipFallbackEndpoint().Enabled);
+        Assert.Null(new HttpAudioUrlEndpointOptions().Url);
         Assert.Null(await resolver.ResolveAsync(Request(new HttpAudioUrlEndpointOptions()), TestContextToken()));
         var endpoint = Generic();
         endpoint.Method = "DELETE";
@@ -274,7 +245,7 @@ public sealed class HttpAudioUrlResolverTests
     public async Task A_platform_http_client_cannot_be_selected_for_resolver_requests()
     {
         using var factory = new TestHttpFactory((_, _) => throw new InvalidOperationException("HTTP must not be called"));
-        var request = Request(Generic()) with { HttpClientName = NeteaseSourceProvider.HttpClientName };
+        var request = Request(Generic()) with { HttpClientName = "custom-platform" };
         Assert.Null(await new HttpAudioUrlResolver(factory).ResolveAsync(request, TestContextToken()));
         Assert.Empty(factory.RequestedNames);
     }
@@ -414,7 +385,7 @@ public sealed class HttpAudioUrlResolverTests
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private static AudioUrlResolveRequest Request(HttpAudioUrlEndpointOptions endpoint) => new("netease", "track/1", "320", "resolver-one", endpoint, 5);
+    private static AudioUrlResolveRequest Request(HttpAudioUrlEndpointOptions endpoint) => new("custom", "track/1", "320", "resolver-one", endpoint, 5);
     private static CancellationToken TestContextToken() => CancellationToken.None;
     private static HttpResponseMessage Json(string content) => new(HttpStatusCode.OK) { Content = new StringContent(content, Encoding.UTF8, "application/json") };
 

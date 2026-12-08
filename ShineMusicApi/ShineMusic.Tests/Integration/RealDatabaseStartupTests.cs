@@ -222,16 +222,5 @@ public sealed class RealApiFactory : WebApplicationFactory<Program>
         }
     }
 
-    private static string ResolveApiProjectDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            var candidate = Path.Combine(directory.FullName, "ShineMusic.Api", "appsettings.json");
-            if (File.Exists(candidate)) return Path.GetDirectoryName(candidate)!;
-            directory = directory.Parent;
-        }
-        throw new InvalidOperationException(
-            "找不到 ShineMusic.Api/appsettings.json：真机测试需要从测试输出目录上溯到 Api 项目。");
-    }
+    private static string ResolveApiProjectDirectory() => TestProjectPaths.ApiDirectory();
 }

@@ -255,17 +255,7 @@ public sealed class UserUploadChainFactory : WebApplicationFactory<Program>
             Directory.Delete(Root, recursive: true);
     }
 
-    private static string ApiDirectory()
-    {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null)
-        {
-            var file = Path.Combine(directory.FullName, "ShineMusic.Api", "appsettings.json");
-            if (File.Exists(file)) return Path.GetDirectoryName(file)!;
-            directory = directory.Parent;
-        }
-        throw new InvalidOperationException("Cannot locate the API project configuration.");
-    }
+    private static string ApiDirectory() => TestProjectPaths.ApiDirectory();
 }
 
 public sealed class UploadChainBus : IRabbitMessageBus

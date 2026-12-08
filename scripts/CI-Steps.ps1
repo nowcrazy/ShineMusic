@@ -1,6 +1,18 @@
 #Requires -Version 7.0
 # Shared command definitions for local preflight and GitHub Actions.
 
+function Get-CIArtifactsPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string] $Root)
+
+    $ciCheckoutPath = [IO.Path]::GetFullPath($Root)
+    if ($IsWindows) { $ciCheckoutPath = $ciCheckoutPath.ToUpperInvariant() }
+    $ciCheckoutBytes = [Text.Encoding]::UTF8.GetBytes($ciCheckoutPath)
+    $ciCheckoutKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($ciCheckoutBytes)).Substring(0, 16)
+    $ciTemporaryRoot = if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { [IO.Path]::GetTempPath() } else { $env:RUNNER_TEMP }
+    return [IO.Path]::GetFullPath((Join-Path $ciTemporaryRoot "shinemusic-ci/$ciCheckoutKey"))
+}
+
 function Invoke-CIStep {
     [CmdletBinding()]
     param(
@@ -161,19 +173,22 @@ function Invoke-CIModule {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][ValidateSet('api', 'app', 'web', 'contracts', 'e2e', 'scale')][string] $Module,
-        [ValidateSet('preflight', 'full', 'scale')][string] $Profile = 'preflight',
-        [Parameter(Mandatory)][string] $Root
+        [ValidateSet('quick', 'preflight', 'full', 'scale')][string] $Profile = 'quick',
+        [Parameter(Mandatory)][string] $Root,
+        [string] $BackendFilter = 'Category!=Scale',
+        [bool] $BackendNeedsDatabase = $true
     )
 
     $ciRoot = [IO.Path]::GetFullPath($Root)
     $ciApiRoot = Join-Path $ciRoot 'ShineMusicApi'
-    $ciResults = Join-Path $ciApiRoot '.artifacts/ci'
-    $ciBuildArtifacts = Join-Path $ciRoot '.artifacts/ci/build'
+    $ciArtifacts = Get-CIArtifactsPath -Root $ciRoot
+    $ciResults = Join-Path $ciArtifacts 'test-results'
+    $ciBuildArtifacts = Join-Path $ciApiRoot 'obj/ci'
     $ciRunId = '{0}-{1}-{2}' -f $Module, (Get-Date -Format 'yyyyMMdd-HHmmss'), ([guid]::NewGuid().ToString('N').Substring(0, 8))
     $ciPwsh = (Get-Process -Id $PID).Path
 
     if ($Module -in @('api', 'scale')) {
-        $ciFilter = if ($Module -eq 'scale') { 'Category=Scale' } else { 'Category!=Scale' }
+        $ciFilter = if ($Module -eq 'scale') { 'Category=Scale' } else { $BackendFilter }
         $ciBuildTarget = 'ShineMusic.slnx'
         if ($null -eq (Get-Variable -Name CIBuiltRoots -Scope Script -ErrorAction SilentlyContinue)) { $script:CIBuiltRoots = @{} }
         if (-not $script:CIBuiltRoots.ContainsKey($ciRoot)) {
@@ -185,9 +200,9 @@ function Invoke-CIModule {
             $script:CIBuiltRoots[$ciRoot] = $true
         }
         else { Write-Host "[CI REUSE] Matching solution build from this invocation: $ciRoot" }
-        $ciTestTarget = if ($Module -eq 'scale') { 'ShineMusic.Tests/ShineMusic.Tests.csproj' } else { $ciBuildTarget }
+        $ciTestTarget = 'ShineMusic.Tests/ShineMusic.Tests.csproj'
 
-        if ([string]::IsNullOrWhiteSpace($env:SHINEMUSIC_TEST_POSTGRES_CONNECTION)) {
+        if (($Module -eq 'scale' -or $BackendNeedsDatabase) -and [string]::IsNullOrWhiteSpace($env:SHINEMUSIC_TEST_POSTGRES_CONNECTION)) {
             # This invocation built the full solution with this exact isolated
             # artifacts path, so the database runner can safely reuse that graph.
             $ciContainerRunId = [guid]::NewGuid().ToString('N')
@@ -202,22 +217,29 @@ function Invoke-CIModule {
                 ) -WorkingDirectory $ciRoot -TimeoutSeconds 1800
             }
             finally { Remove-CIOwnedPostgres -DockerPath $ciDockerPath -RunId $ciContainerRunId }
-            if ($Module -eq 'api') {
-                Invoke-CIStep -Name 'ToolTests' -FilePath dotnet -Arguments @(
-                    'test', 'tools/ToolTests/ToolTests.csproj', '--configuration', 'Release', '--no-build', '--nologo',
-                    '--artifacts-path', $ciBuildArtifacts,
-                    '--logger', 'console;verbosity=normal', '--logger', "trx;LogFileName=$ciRunId-tools.trx", '--results-directory', $ciResults,
-                    '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none'
-                ) -WorkingDirectory $ciApiRoot -TimeoutSeconds 600
-            }
         }
         else {
             Invoke-CIStep -Name "$Module PostgreSQL and functional tests ($ciFilter)" -FilePath dotnet -Arguments @(
                 'test', $ciTestTarget, '--configuration', 'Release', '--no-build', '--nologo', '--filter', $ciFilter,
                 '--artifacts-path', $ciBuildArtifacts,
-                '--logger', 'console;verbosity=normal', '--logger', 'trx', '--results-directory', $ciResults,
+                '--logger', 'console;verbosity=normal', '--logger', "trx;LogFileName=$ciRunId.trx", '--results-directory', $ciResults,
                 '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none'
             ) -WorkingDirectory $ciApiRoot -TimeoutSeconds 1800
+        }
+        $ciTrxPath = Join-Path $ciResults "$ciRunId.trx"
+        if (-not (Test-Path -LiteralPath $ciTrxPath)) { throw "Backend test report is missing: $ciTrxPath" }
+        [xml]$ciTrx = Get-Content -LiteralPath $ciTrxPath -Raw
+        if ([int]$ciTrx.TestRun.ResultSummary.Counters.executed -le 0) {
+            throw 'Backend filter executed no tests; refusing a false successful selection.'
+        }
+        if ($Module -eq 'api') {
+            # Keep tools outside the backend class filter, on both local and hosted runs.
+            Invoke-CIStep -Name 'ToolTests' -FilePath dotnet -Arguments @(
+                'test', 'tools/ToolTests/ToolTests.csproj', '--configuration', 'Release', '--no-build', '--nologo',
+                '--artifacts-path', $ciBuildArtifacts,
+                '--logger', 'console;verbosity=normal', '--logger', "trx;LogFileName=$ciRunId-tools.trx", '--results-directory', $ciResults,
+                '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none'
+            ) -WorkingDirectory $ciApiRoot -TimeoutSeconds 600
         }
         return
     }
@@ -226,6 +248,11 @@ function Invoke-CIModule {
         Invoke-CIStep -Name 'CI plan selection and stale-plan regression' -FilePath $ciPwsh -Arguments @(
             '-NoProfile', '-File', (Join-Path $ciRoot 'scripts/Test-CIPlan.ps1')
         ) -WorkingDirectory $ciRoot -TimeoutSeconds 180
+        foreach ($ciRegression in @('Test-CIContractImpact.ps1', 'Test-CITestGroups.ps1')) {
+            Invoke-CIStep -Name $ciRegression -FilePath $ciPwsh -Arguments @(
+                '-NoProfile', '-File', (Join-Path $ciRoot "scripts/$ciRegression")
+            ) -WorkingDirectory $ciRoot -TimeoutSeconds 180
+        }
         Invoke-CIStep -Name 'App and Web contract drift (one shared check)' -FilePath dotnet -Arguments @(
             'run', '--project', 'ShineMusicApi/tools/ContractGenerator', '--', '--check'
         ) -WorkingDirectory $ciRoot
@@ -245,11 +272,11 @@ function Invoke-CIModule {
 
     $ciScripts = if ($Module -eq 'app') {
         @('typecheck', 'test:session', 'test:requests', 'test:client-public-ip', 'test:client-local-ip', 'test:music-notification',
-          'test:lyrics', 'test:import-lyrics', 'test:original-audio', 'check:i18n', 'build:app')
+          'test:lyrics', 'test:import-lyrics', 'test:original-audio', 'test:netease-account', 'check:i18n', 'build:app')
     }
     else {
         @('typecheck', 'test:session', 'test:chunk-recovery', 'test:playlist-share', 'test:avatar', 'test:player',
-          'test:public-ip', 'test:local-ip', 'test:original-audio', 'build:only')
+          'test:source-playback', 'test:netease-account', 'test:public-ip', 'test:local-ip', 'test:original-audio', 'build:only')
     }
     if ($Module -eq 'app') {
         Invoke-CIStep -Name 'App avatar authorization and cleanup' -FilePath node -Arguments @('--test', 'scripts/test-avatar.mjs') -WorkingDirectory $ciFrontendRoot -TimeoutSeconds 180

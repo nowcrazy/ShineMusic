@@ -1,0 +1,199 @@
+{
+  "version": 1,
+  "description": "Explicit test-class inventory. Unknown tests and unmapped backend paths expand to all non-scale tests. Fast contains deterministic policy tests only.",
+  "groups": {
+    "fast": [
+      "ShineMusic.Tests.Rules.CollectionReuseRulesTests",
+      "ShineMusic.Tests.Rules.DeliveryContractTests",
+      "ShineMusic.Tests.Rules.DomainPolicyTests",
+      "ShineMusic.Tests.Rules.ImportFormattingTests",
+      "ShineMusic.Tests.Rules.ImportPublicationDiagnosticsTests",
+      "ShineMusic.Tests.Rules.ImportPublicationRetryPolicyTests",
+      "ShineMusic.Tests.Rules.ImportScoreMappingTests",
+      "ShineMusic.Tests.Rules.LibraryWorkflowPolicyTests",
+      "ShineMusic.Tests.Rules.PasswordStrengthTests",
+      "ShineMusic.Tests.Rules.PlaybackMediaPolicyTests",
+      "ShineMusic.Tests.Rules.QualityGateTests",
+      "ShineMusic.Tests.Rules.ScoreWeightsTests",
+      "ShineMusic.Tests.Rules.SongRequestStateMachineTests",
+      "ShineMusic.Tests.Rules.SourceScoreCalculatorTests",
+      "ShineMusic.Tests.Rules.SourceSearchMatcherTests"
+    ],
+    "source": [
+      "ShineMusic.Tests.Acceptance.RemovedSourceLifecycleTests",
+      "ShineMusic.Tests.Acceptance.SourceDownloadDiagnosticPersistenceTests",
+      "ShineMusic.Tests.Acceptance.ProviderRecoveryAcceptanceTests",
+      "ShineMusic.Tests.Acceptance.SourceDownloadAcceptanceTests",
+      "ShineMusic.Tests.Acceptance.SourceDownloadCandidateRecoveryAcceptanceTests",
+      "ShineMusic.Tests.Acceptance.SourceDownloadCheckpointTests",
+      "ShineMusic.Tests.Acceptance.SourceDownloadDiagnosticsAcceptanceTests",
+      "ShineMusic.Tests.Acceptance.SourceDownloadRecoveryBoundaryTests",
+      "ShineMusic.Tests.Metadata.ProviderMetadataEnricherTests",
+      "ShineMusic.Tests.Metadata.SourceMetadataHandoffTests",
+      "ShineMusic.Tests.PlaylistImport.NeteasePlaylistShareTests",
+      "ShineMusic.Tests.Rules.ProviderHealthMonitorTests",
+      "ShineMusic.Tests.Infrastructure.RemovedSourceCompositionTests",
+      "ShineMusic.Tests.Rules.SourceDownloadDiagnosticsTests",
+      "ShineMusic.Tests.Rules.SourceDownloadJobMatchingTests",
+      "ShineMusic.Tests.Rules.SourceDownloadResumeTests",
+      "ShineMusic.Tests.Rules.SourceDownloadSafeDefaultsTests",
+      "ShineMusic.Tests.Rules.SourceDownloadTransferTests",
+      "ShineMusic.Tests.SourceProviders.NeteaseEnhancedProviderTests",
+      "ShineMusic.Tests.SourceProviders.ProviderAbilityTests",
+      "ShineMusic.Tests.SourceProviders.ProviderFrameworkTests",
+      "ShineMusic.Tests.SourceProviders.ProviderOrchestratorTests",
+      "ShineMusic.Tests.SourceProviders.RealProviderCompatibilityTests",
+      "ShineMusic.Tests.SourceProviders.SearchAggregatorTests",
+      "ShineMusic.Tests.SourceProviders.SourceProviderMetadataFailureTests",
+      "ShineMusic.Tests.SourceProviders.SourceSearchAvailabilityTests",
+      "ShineMusic.Tests.SourceProviders.SourceSearchFailureVisibilityTests"
+    ],
+    "playlist": [
+      "ShineMusic.Tests.Acceptance.PlaylistBatchBoundaryTests",
+      "ShineMusic.Tests.Acceptance.PlaylistBatchImportTests",
+      "ShineMusic.Tests.Acceptance.PlaylistBatchMatchingTests",
+      "ShineMusic.Tests.Acceptance.PlaylistBatchScaleTests",
+      "ShineMusic.Tests.Acceptance.PlaylistBatchSettlementTests",
+      "ShineMusic.Tests.Acceptance.PlaylistImportCandidateDiagnosticsAcceptanceTests",
+      "ShineMusic.Tests.Acceptance.PlaylistImportReliabilityTests",
+      "ShineMusic.Tests.Acceptance.UnmatchedTrackPaginationTests",
+      "ShineMusic.Tests.Integration.AdminPlaylistManagementTests",
+      "ShineMusic.Tests.Integration.PlaylistArtworkTests",
+      "ShineMusic.Tests.Integration.PlaylistDeletionLockOrderTests",
+      "ShineMusic.Tests.Integration.PlaylistShareSchemaTests",
+      "ShineMusic.Tests.Integration.PlaylistSharingTests",
+      "ShineMusic.Tests.PlaylistImport.KugouPlaylistShareTests",
+      "ShineMusic.Tests.PlaylistImport.KuwoPlaylistShareTests",
+      "ShineMusic.Tests.PlaylistImport.PlaylistParserReliabilityTests",
+      "ShineMusic.Tests.PlaylistImport.PlaylistShareLinkTests",
+      "ShineMusic.Tests.PlaylistImport.QishuiPlaylistShareTests",
+      "ShineMusic.Tests.PlaylistImport.QQMusicPlaylistShareTests",
+      "ShineMusic.Tests.PlaylistImport.YtDlpPlaylistShareTests"
+    ],
+    "media": [
+      "ShineMusic.Tests.Acceptance.AssetLifecycleTests",
+      "ShineMusic.Tests.Acceptance.FfmpegInputIntegrityTests",
+      "ShineMusic.Tests.Acceptance.ImportLeaseFencingTests",
+      "ShineMusic.Tests.Acceptance.ImportPublicationFailureRecoveryTests",
+      "ShineMusic.Tests.Acceptance.ImportPublicationRetryTests",
+      "ShineMusic.Tests.Acceptance.StorageReviewRetentionTests",
+      "ShineMusic.Tests.Acceptance.UserUploadProcessingTests",
+      "ShineMusic.Tests.Infrastructure.MediaTaskLeaseTests",
+      "ShineMusic.Tests.Infrastructure.PrivateOriginalStorageTests",
+      "ShineMusic.Tests.Infrastructure.StoragePathSecurityTests",
+      "ShineMusic.Tests.Infrastructure.TemporaryPlaybackServiceTests",
+      "ShineMusic.Tests.Infrastructure.WebStaticAssetCachePolicyTests",
+      "ShineMusic.Tests.Integration.AdminImportUserUploadIsolationTests",
+      "ShineMusic.Tests.Integration.ImportScoringServiceTests",
+      "ShineMusic.Tests.Integration.MediaLeaseAdminMutationTests",
+      "ShineMusic.Tests.Integration.OriginalAudioExportTests",
+      "ShineMusic.Tests.Integration.StreamDeliveryReadbackTests",
+      "ShineMusic.Tests.Integration.UserOriginalAudioExportTests",
+      "ShineMusic.Tests.Integration.UserUploadBilingualLyricsTests",
+      "ShineMusic.Tests.Integration.UserUploadChainTests",
+      "ShineMusic.Tests.Integration.UserUploadStatusTests",
+      "ShineMusic.Tests.Metadata.ImportLyricsTests",
+      "ShineMusic.Tests.Rules.ArtworkRenditionTests",
+      "ShineMusic.Tests.Rules.AudioResolverEndpointHealthTests",
+      "ShineMusic.Tests.Rules.AudioValidatorTests",
+      "ShineMusic.Tests.Rules.HttpAudioUrlResolverTests"
+    ],
+    "catalog": [
+      "ShineMusic.Tests.Integration.ArtworkCachingTests",
+      "ShineMusic.Tests.Integration.BilingualLyricsManagementTests",
+      "ShineMusic.Tests.Integration.CatalogMissingMetadataTests",
+      "ShineMusic.Tests.Integration.ChartsTests",
+      "ShineMusic.Tests.Integration.CollectionReuseRegressionTests",
+      "ShineMusic.Tests.Integration.RegionCategoryPersistenceTests",
+      "ShineMusic.Tests.Integration.SavedCollectionsTests",
+      "ShineMusic.Tests.Metadata.ArtworkFetcherMatchingTests",
+      "ShineMusic.Tests.Metadata.BilingualLyricsTests",
+      "ShineMusic.Tests.Metadata.ExtensionMetadataDocumentTests",
+      "ShineMusic.Tests.Metadata.LyricsRegressionTests",
+      "ShineMusic.Tests.Metadata.MetadataMergeTests",
+      "ShineMusic.Tests.Metadata.TrackIdentityRegressionTests"
+    ],
+    "identity": [
+      "ShineMusic.Tests.Identity.TokenServiceTests",
+      "ShineMusic.Tests.Infrastructure.ClientNetworkAuditTests",
+      "ShineMusic.Tests.Infrastructure.ClientNetworkProbeEndpointTests",
+      "ShineMusic.Tests.Integration.ClientAuditIntegrationTests",
+      "ShineMusic.Tests.Integration.ClientNetworkAuditIntegrationTests",
+      "ShineMusic.Tests.Integration.PublicIpv4AuditIntegrationTests",
+      "ShineMusic.Tests.Integration.SessionRevocationTests"
+    ],
+    "infrastructure": [
+      "ShineMusic.Tests.Acceptance.ManualRetryRecoveryAcceptanceTests",
+      "ShineMusic.Tests.Acceptance.ScoreV2PublicationTests",
+      "ShineMusic.Tests.Infrastructure.ClientIpTests",
+      "ShineMusic.Tests.Infrastructure.ClientLoggingContextTests",
+      "ShineMusic.Tests.Infrastructure.ClientMetadataTests",
+      "ShineMusic.Tests.Infrastructure.LocalInfrastructureConfigurationTests",
+      "ShineMusic.Tests.Infrastructure.LocalIpv4Tests",
+      "ShineMusic.Tests.Infrastructure.LoggingConfigurationTests",
+      "ShineMusic.Tests.Infrastructure.MessageOutboxTests",
+      "ShineMusic.Tests.Infrastructure.OperationLoggingPrivacyTests",
+      "ShineMusic.Tests.Infrastructure.PublicIpv4Tests",
+      "ShineMusic.Tests.Infrastructure.QueueDeliveryTests",
+      "ShineMusic.Tests.Infrastructure.SqlLoggingPrivacyTests",
+      "ShineMusic.Tests.Infrastructure.TestPostgresServerTests",
+      "ShineMusic.Tests.Infrastructure.TestProjectPathsTests",
+      "ShineMusic.Tests.Integration.ApiBusinessScenarioTests",
+      "ShineMusic.Tests.Integration.ApiEndpointCoverageTests",
+      "ShineMusic.Tests.Integration.MessageDeadLetterTests",
+      "ShineMusic.Tests.Integration.RealDatabaseStartupTests",
+      "ShineMusic.Tests.Rules.ExternalChartTests"
+    ],
+    "architecture": [
+      "ShineMusic.Tests.Architecture.ArchitectureTests",
+      "ShineMusic.Tests.Architecture.AudioHttpClientIsolationTests",
+      "ShineMusic.Tests.Architecture.DualStackApiFacesTests",
+      "ShineMusic.Tests.Architecture.HostedServiceModeTests",
+      "ShineMusic.Tests.Architecture.NamingConventionTests",
+      "ShineMusic.Tests.Architecture.SingleDecisionPointTests"
+    ]
+  },
+  "paths": [
+    {
+      "pattern": "^ShineMusicApi/ShineMusic.Service/(SourceProviders/|Media/SourceDownload/)",
+      "groups": [
+        "source",
+        "playlist",
+        "media"
+      ]
+    },
+    {
+      "pattern": "^ShineMusicApi/ShineMusic.Service/Metadata/PlaylistImport/",
+      "groups": [
+        "playlist",
+        "source",
+        "media"
+      ]
+    },
+    {
+      "pattern": "^ShineMusicApi/ShineMusic.Api/Controllers/(App|Admin)/(SourceDownload|SourceProviders)Controller\\.cs$",
+      "groups": [
+        "source",
+        "playlist",
+        "media",
+        "infrastructure"
+      ]
+    },
+    {
+      "pattern": "^ShineMusicApi/ShineMusic.Api/Controllers/(App|Admin)/PlaylistImportController\\.cs$",
+      "groups": [
+        "playlist",
+        "source",
+        "media",
+        "infrastructure"
+      ]
+    },
+    {
+      "pattern": "^ShineMusicApi/ShineMusic.Service/Identity/PasswordStrength\\.cs$",
+      "groups": [
+        "identity",
+        "infrastructure"
+      ]
+    }
+  ]
+}

@@ -242,7 +242,7 @@ public sealed class MediaLeaseAdminMutationTests
         var newAttempt = ClaimOnNextUpdate(f, task.Id);
         var controller = new SourceDownloadController { ControllerContext = Context() };
 
-        var response = await controller.RetryTask(task.Id, f.Db, f.Bus, default);
+        var response = await controller.RetryTask(task.Id, f.Db, f.Bus, f.Access(), default);
 
         Assert.Equal(409, Status(response));
         Assert.Equal(newAttempt, f.Reload(task.Id).AttemptId);
@@ -266,7 +266,7 @@ public sealed class MediaLeaseAdminMutationTests
         f.Db.Updateable(task).ExecuteCommand();
         var controller = new SourceDownloadController { ControllerContext = Context() };
 
-        Assert.Equal(200, Status(await controller.RetryTask(task.Id, f.Db, f.Bus, default)));
+        Assert.Equal(200, Status(await controller.RetryTask(task.Id, f.Db, f.Bus, f.Access(), default)));
 
         var queued = f.Reload(task.Id);
         Assert.Equal(1, queued.AttemptIndex);

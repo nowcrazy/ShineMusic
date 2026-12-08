@@ -5,110 +5,67 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using ShineMusic.Api.Extensions;
 using ShineMusic.Model.Options;
+using ShineMusic.Service.SourceDownload;
 using Xunit;
 
 namespace ShineMusic.Tests.Rules;
 
-/// <summary>
-/// 音源配置的「安全默认值」回归锁（2026-11-12 逐源实测结论）。
-/// 这些断言防的不是配置写错，而是「配置节缺失 / 新环境未覆盖」时静默回退到低质量链路：
-/// 只有 netease / migu 默认启用，Migu 默认 HQ，VIP 回退保持 320 优先，自动发布阈值必须高于低质量文件的评分上限。
-/// </summary>
+/// <summary>下载框架默认关闭显式接入的音源，不携带凭据；旧平台配置不能恢复退役实现。</summary>
 public sealed class SourceDownloadSafeDefaultsTests
 {
     private static SourceDownloadOptions Defaults() => new();
 
     [Fact]
-    public void Only_the_two_verified_high_quality_sources_are_enabled_by_default()
+    public void Defaults_disable_enhanced_provider_and_keep_retired_configuration_absent()
     {
         var options = Defaults();
-
-        Assert.True(options.Netease.Enabled, "netease 实测可交付 320k / gdstudio FLAC");
-        Assert.True(options.Migu.Enabled, "migu 实测可交付正版 HQ 320k / SQ FLAC");
-
-        Assert.False(options.Audius.Enabled);
-        Assert.False(options.Jamendo.Enabled);
-        Assert.False(options.Kuwo.Enabled);
-        Assert.False(options.Kugou.Enabled);
-        Assert.False(options.Qishui.Enabled);
-        Assert.False(options.Qq.Enabled);
-        Assert.False(options.Qianqian.Enabled);
-        Assert.False(options.Bilibili.Enabled);
-        Assert.False(options.YtDlp.Enabled);
-    }
-
-    [Fact]
-    public void Migu_defaults_to_320_tier()
-    {
-        Assert.Equal("HQ", Defaults().Migu.ToneFlag);
-    }
-
-    [Fact]
-    public void Vip_fallback_default_chain_contains_only_the_verified_endpoint()
-    {
-        var endpoints = Defaults().Netease.VipFallback.Endpoints;
-
-        var endpoint = Assert.Single(endpoints);
-        Assert.Equal(VipFallbackEndpointTypes.GdStudio, endpoint.Type);
-        Assert.Equal(["320", "999"], endpoint.Levels);
-        Assert.DoesNotContain(endpoints, e => e.Type == VipFallbackEndpointTypes.HaiTangW);
-        Assert.DoesNotContain(endpoints, e => e.Type == VipFallbackEndpointTypes.NextMusic);
-        Assert.Equal(VipFallbackEndpointTypes.GdStudio, new NeteaseVipFallbackEndpoint().Type);
-    }
-
-    [Fact]
-    public void Configured_resolvers_and_levels_replace_the_initialized_defaults()
-    {
-        using var provider = BuildOptionsProvider(new Dictionary<string, string?>
-        {
-            ["SourceDownload:Netease:VipFallback:Endpoints:0:Id"] = "custom",
-            ["SourceDownload:Netease:VipFallback:Endpoints:0:Url"] = "https://resolver.example/audio",
-            ["SourceDownload:Netease:VipFallback:Endpoints:0:Levels:0"] = "256",
-            ["SourceDownload:Netease:VipFallback:Endpoints:0:Enabled"] = "false"
-        });
-
-        var endpoint = Assert.Single(provider.GetRequiredService<IOptions<SourceDownloadOptions>>().Value.Netease.VipFallback.Endpoints);
-        Assert.Equal("custom", endpoint.Id);
+        Assert.Empty(options.ProviderFramework.Providers);
+        Assert.True(options.ProviderFramework.Enabled);
+        Assert.True(new SourceProviderPolicyOptions().DownloadEnabled);
+        Assert.IsType<NeteaseEnhancedOptions>(options.NeteaseEnhanced);
+        Assert.False(options.NeteaseEnhanced.Enabled);
+        Assert.Equal("http://127.0.0.1:3001", options.NeteaseEnhanced.BaseUrl);
+        Assert.True(string.IsNullOrEmpty(options.NeteaseEnhanced.Cookie));
+        Assert.Equal(20, options.NeteaseEnhanced.TimeoutSeconds);
+        foreach (var name in new[] { "Netease", "Migu", "Kuwo", "Kugou", "Qq", "Qishui", "Qianqian", "Audius", "Jamendo", "Bilibili", "Bodian" })
+            Assert.Null(typeof(SourceDownloadOptions).GetProperty(name));
+        Assert.Null(typeof(YtDlpSourceOptions).GetProperty("Enabled"));
+        var endpoint = new HttpAudioUrlEndpointOptions();
         Assert.False(endpoint.Enabled);
-        Assert.Equal(["256"], endpoint.Levels);
-    }
-
-    [Theory]
-    [InlineData("[]")]
-    [InlineData("null")]
-    public void Explicitly_empty_resolver_list_does_not_restore_the_default_service(string value)
-    {
-        using var json = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
-            "{\"SourceDownload\":{\"Netease\":{\"VipFallback\":{\"Endpoints\":" + value + "}}}}"));
-        var configuration = new ConfigurationBuilder().AddJsonStream(json).Build();
-        var options = configuration.GetSection("SourceDownload").Get<SourceDownloadOptions>()!;
-
-        SourceDownloadOptionsBinding.ReplaceConfiguredNeteaseEndpoints(configuration, options);
-
-        Assert.Empty(options.Netease.VipFallback.Endpoints);
+        Assert.Null(endpoint.Url);
+        Assert.Equal(AudioUrlEndpointTypes.HttpJson, endpoint.Type);
+        Assert.Empty(endpoint.Headers);
+        Assert.Empty(endpoint.DownloadHeaders);
     }
 
     [Fact]
-    public void Startup_validation_accepts_the_safe_defaults_when_config_section_is_missing()
+    public void Service_assembly_only_bundles_the_explicit_enhanced_provider()
     {
-        // 模拟「新部署漏配 SourceDownload 整节」：代码默认值必须仍能通过启动校验并处于安全状态。
+        var provider = Assert.Single(typeof(IMusicSourceProvider).Assembly.GetTypes(), type =>
+            !type.IsAbstract && !type.IsInterface && typeof(IMusicSourceProvider).IsAssignableFrom(type));
+        Assert.Equal(typeof(NeteaseEnhancedSourceProvider), provider);
+    }
+
+    [Fact]
+    public void Startup_validation_accepts_framework_defaults_when_config_section_is_missing()
+    {
         using var provider = BuildOptionsProvider(new Dictionary<string, string?>());
         var options = provider.GetRequiredService<IOptions<SourceDownloadOptions>>().Value;
 
-        Assert.True(options.Migu.Enabled);
-        Assert.True(options.Netease.Enabled);
-        Assert.Equal("HQ", options.Migu.ToneFlag);
-        Assert.False(options.Qq.Enabled);
+        Assert.Empty(options.ProviderFramework.Providers);
+        Assert.True(options.ProviderFramework.Enabled);
+        Assert.False(options.NeteaseEnhanced.Enabled);
+        Assert.Equal(100, options.ScoreWeights.Total);
+        Assert.True(options.Download.MaxFileSizeBytes > 0);
+        Assert.False(string.IsNullOrWhiteSpace(options.YtDlp.ExecutablePath));
     }
 
     [Theory]
     [InlineData("SourceDownload:AutoPublishThreshold", "-1")]
     [InlineData("SourceDownload:AutoPublishThreshold", "101")]
-    [InlineData("SourceDownload:Migu:ToneFlag", "FLAC")]
-    // 权重合计必须为 100：改一项不补另一项 → 启动期拒绝。
     [InlineData("SourceDownload:ScoreWeights:Title", "26")]
     [InlineData("SourceDownload:ScoreWeights:Lyrics", "-1")]
-    public void Startup_validation_rejects_invalid_config_values(string key, string value)
+    public void Startup_validation_rejects_invalid_framework_config_values(string key, string value)
     {
         using var provider = BuildOptionsProvider(new Dictionary<string, string?> { [key] = value });
 
@@ -116,8 +73,39 @@ public sealed class SourceDownloadSafeDefaultsTests
             () => provider.GetRequiredService<IOptions<SourceDownloadOptions>>().Value);
     }
 
+    [Theory]
+    [InlineData("http://127.0.0.1:3001")]
+    [InlineData("http://localhost:3001/api")]
+    [InlineData("https://music-api.example/api")]
+    public void Enhanced_startup_accepts_loopback_http_and_remote_https(string address)
+    {
+        using var provider = BuildOptionsProvider(new Dictionary<string, string?>
+        {
+            ["SourceDownload:NeteaseEnhanced:Enabled"] = "true",
+            ["SourceDownload:NeteaseEnhanced:BaseUrl"] = address,
+        });
+        Assert.True(provider.GetRequiredService<IOptions<SourceDownloadOptions>>().Value.NeteaseEnhanced.Enabled);
+    }
+
+    [Theory]
+    [InlineData("http://music-api.example")]
+    [InlineData("https://user:secret@music-api.example")]
+    [InlineData("http://127.0.0.1:3001/?cookie=secret")]
+    [InlineData("http://127.0.0.1:3001/#fragment")]
+    [InlineData("file:///tmp/api")]
+    public void Enhanced_startup_rejects_unsafe_service_addresses(string address)
+    {
+        using var provider = BuildOptionsProvider(new Dictionary<string, string?>
+        {
+            ["SourceDownload:NeteaseEnhanced:Enabled"] = "true",
+            ["SourceDownload:NeteaseEnhanced:BaseUrl"] = address,
+        });
+        Assert.Throws<OptionsValidationException>(
+            () => provider.GetRequiredService<IOptions<SourceDownloadOptions>>().Value);
+    }
+
     [Fact]
-    public void Appsettings_and_code_defaults_agree_on_quality_policy()
+    public void Appsettings_and_code_defaults_agree_on_quality_policy_and_empty_provider_policies()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "ShineMusic.Api", "appsettings.json")))
@@ -141,8 +129,10 @@ public sealed class SourceDownloadSafeDefaultsTests
         Assert.False(policy.AllowPreview);
         Assert.True(policy.RequireFullTrack);
         Assert.Equal(Defaults().ProviderFramework.QualityPolicy.MinimumQuality, policy.MinimumQuality);
-        Assert.Equal(Defaults().Migu.ToneFlag, configured.Migu.ToneFlag);
-        Assert.Equal(Defaults().Netease.VipFallback.Endpoints[0].Levels, configured.Netease.VipFallback.Endpoints[0].Levels);
+        Assert.Empty(configured.ProviderFramework.Providers);
+        Assert.True(configured.NeteaseEnhanced.Enabled);
+        Assert.Equal(Defaults().NeteaseEnhanced.BaseUrl, configured.NeteaseEnhanced.BaseUrl);
+        Assert.True(string.IsNullOrEmpty(configured.NeteaseEnhanced.Cookie));
     }
 
     private static ServiceProvider BuildOptionsProvider(IDictionary<string, string?> overrides)
@@ -152,7 +142,6 @@ public sealed class SourceDownloadSafeDefaultsTests
             .Build();
         var services = new ServiceCollection();
         services.AddLogging();
-        // BindConfiguration 在解析 IOptions 时会向容器索取 IConfiguration，测试容器需显式注册。
         services.AddSingleton<IConfiguration>(configuration);
         services.AddShineMusicOptions(configuration, new TestHostEnvironment());
         return services.BuildServiceProvider();

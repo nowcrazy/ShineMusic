@@ -1,12 +1,5 @@
-// 职责：把既有 11 个 IMusicSourceProvider「薄适配」成 V2 的三组能力接口。
-//
-// 提案 §12 明确要求「保留你现有的 Provider 代码和下载逻辑，逐步迁移」：
-// 本类不重写任何平台协议、不改搜索/解析实现、不碰 IEnumerable<IMusicSourceProvider> 的注册顺序，
-// 只做 DTO 转换 + 能力声明。将来某个平台要独立拆分搜索与下载实现时，
-// 直接换掉对应适配类即可，Registry / Orchestrator 无需改动。
-//
-// 「搜索与下载分离」在这里是接口层面的分离，不是把网易云的 HTTP 代码物理拆成两个类——
-// 物理拆分留到真的出现「搜索可用但下载不可用」的实现差异时再做，避免为目录好看过度拆类。
+// 职责：将 IMusicSourceProvider 适配到搜索、元数据与下载能力接口。
+// 仅提供 DTO 映射和扩展基类，不附带平台实现或静态验证结论。
 
 using Microsoft.Extensions.Options;
 using ShineMusic.Model.Options;
@@ -41,7 +34,7 @@ public abstract class LegacySourceProviderAdapter :
     public string ProviderName => Legacy.Provider;
 
     /// <inheritdoc />
-    public virtual bool UsesVerifiedCapabilities => true;
+    public virtual bool UsesVerifiedCapabilities => false;
 
     /// <inheritdoc />
     public bool IsConfigEnabled => Legacy.IsEnabled;
