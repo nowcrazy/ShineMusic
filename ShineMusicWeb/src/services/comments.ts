@@ -10,6 +10,7 @@
  */
 import type { ApiComment, ApiCreateComment, ApiPageResult } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiCommentLikeResultContract, ApiPageResultContract, ApiTrackCommentContract, contract } from '@/types/api.validation.generated'
 
 /** 点赞/取消点赞后的最新状态（对齐后端 CommentLikeResult）。 */
 export interface CommentLikeState {
@@ -27,6 +28,7 @@ export interface CommentLikeState {
 export async function getComments(trackId: string, page = 1, pageSize = 20) {
   return http.get<ApiPageResult<ApiComment>>(
     `${API_PREFIX}/tracks/${trackId}/comments?page=${page}&pageSize=${pageSize}`,
+    ApiPageResultContract(ApiTrackCommentContract),
     false,
   )
 }
@@ -40,7 +42,7 @@ export async function getComments(trackId: string, page = 1, pageSize = 20) {
  */
 export async function createComment(trackId: string, content: string, parentId?: string) {
   const body: ApiCreateComment = { content, parentId: parentId ?? null }
-  return http.post<ApiComment>(`${API_PREFIX}/tracks/${trackId}/comments`, body)
+  return http.post<ApiComment>(`${API_PREFIX}/tracks/${trackId}/comments`, ApiTrackCommentContract, body)
 }
 
 /**
@@ -49,7 +51,7 @@ export async function createComment(trackId: string, content: string, parentId?:
  * @param commentId 评论 id
  */
 export async function deleteComment(commentId: string) {
-  return http.delete(`${API_PREFIX}/comments/${commentId}`)
+  return http.delete(`${API_PREFIX}/comments/${commentId}`, contract.empty)
 }
 
 /**
@@ -58,7 +60,7 @@ export async function deleteComment(commentId: string) {
  * @param commentId 评论 id
  */
 export async function likeComment(commentId: string) {
-  return http.put<CommentLikeState>(`${API_PREFIX}/comments/${commentId}/like`)
+  return http.put<CommentLikeState>(`${API_PREFIX}/comments/${commentId}/like`, ApiCommentLikeResultContract)
 }
 
 /**
@@ -67,5 +69,5 @@ export async function likeComment(commentId: string) {
  * @param commentId 评论 id
  */
 export async function unlikeComment(commentId: string) {
-  return http.delete<CommentLikeState>(`${API_PREFIX}/comments/${commentId}/like`)
+  return http.delete<CommentLikeState>(`${API_PREFIX}/comments/${commentId}/like`, ApiCommentLikeResultContract)
 }

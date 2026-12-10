@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { apiContracts, okContract, successEnvelope } from './api-test-contracts.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src')
 const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve() }
@@ -30,7 +31,7 @@ function harness() {
     },
     uni: {
       getStorageSync: () => '',
-      request(options) { requests.push(options); options.success({ statusCode: 200, data: { ok: true } }) },
+      request(options) { requests.push(options); options.success({ statusCode: 200, data: successEnvelope({ ok: true }) }) },
     },
   })
   function load(relative) {
@@ -43,6 +44,7 @@ function harness() {
     }).outputText
     const require = name => {
       if (name === '@/locale') return { t: key => key }
+      if (name === '@/types/api.validation.generated') return apiContracts
       if (name === './tokens') return { getAccessToken: () => 'private-token', getRefreshToken: () => '' }
       if (name.startsWith('.')) return load(path.relative(root, path.resolve(path.dirname(file), name)))
       throw new Error(`Unexpected dependency ${name}`)
@@ -101,7 +103,7 @@ test('concurrent probes share one IPv4-only request without credentials and expi
 
 test('a slow public IP response still reaches the login audit headers', async () => {
   const h = harness()
-  const work = h.load('services/http').http.post('/api/v1/auth/login', {}, false)
+  const work = h.load('services/http').http.post('/api/v1/auth/login', okContract, {}, false)
   h.advance(5_000)
   await flush()
   assert.equal(h.probes[0].options.signal.aborted, false)
@@ -148,7 +150,7 @@ test('a network change discards in-flight data and stale cache', async () => {
 test('login waits for IPv4 detection, includes it, and does not send login credentials to the probe', async () => {
   const h = harness()
   const http = h.load('services/http').http
-  const work = http.post('/api/v1/auth/login', { login: 'admin', password: 'test-only' }, false)
+  const work = http.post('/api/v1/auth/login', okContract, { login: 'admin', password: 'test-only' }, false)
   assert.equal(h.requests.length, 0)
   h.respond()
   await work
@@ -162,9 +164,9 @@ test('login waits for IPv4 detection, includes it, and does not send login crede
 test('detection failures do not block login and reads do not start a probe', async () => {
   const h = harness()
   const http = h.load('services/http').http
-  await http.get('/health', false)
+  await http.get('/health', okContract, false)
   assert.equal(h.probes.length, 0)
-  const work = http.post('/api/v1/auth/login', {}, false)
+  const work = http.post('/api/v1/auth/login', okContract, {}, false)
   h.probes[0].reject(new Error('offline'))
   await work
   assert.equal(h.requests.length, 2)
@@ -174,7 +176,7 @@ test('detection failures do not block login and reads do not start a probe', asy
 test('switching sessions during detection cancels the old write before it reaches the backend', async () => {
   const h = harness()
   const http = h.load('services/http')
-  const work = http.http.post('/api/v1/auth/login', {}, false)
+  const work = http.http.post('/api/v1/auth/login', okContract, {}, false)
   http.invalidateSessionRequests()
   h.respond()
   await assert.rejects(work, error => error.code === 'session_changed')
@@ -184,7 +186,7 @@ test('switching sessions during detection cancels the old write before it reache
 test('switching servers during detection cancels the original write', async () => {
   const h = harness()
   const http = h.load('services/http')
-  const work = http.http.post('/api/v1/auth/login', {}, false)
+  const work = http.http.post('/api/v1/auth/login', okContract, {}, false)
   http.setApiBaseOverride('https://other-server.test')
   h.respond()
   await assert.rejects(work, error => error.code === 'session_changed')
@@ -194,7 +196,7 @@ test('switching servers during detection cancels the original write', async () =
 test('synchronous fetch failures also leave the business request available', async () => {
   const h = harness()
   h.context.fetch = () => { throw new Error('fetch unavailable') }
-  await h.load('services/http').http.post('/api/v1/auth/login', {}, false)
+  await h.load('services/http').http.post('/api/v1/auth/login', okContract, {}, false)
   assert.equal(h.requests.length, 1)
   assert.equal(h.requests[0].header['X-Client-Public-IPv4'], undefined)
 })

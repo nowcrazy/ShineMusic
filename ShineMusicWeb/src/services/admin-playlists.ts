@@ -6,6 +6,7 @@ import type {
   ApiUpdateAdminPlaylist,
 } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiAdminPlaylistDetailContract, ApiAdminPlaylistSummaryContract, ApiPageResultContract, contract } from '@/types/api.validation.generated'
 
 export interface AdminPlaylistQuery {
   q?: string
@@ -20,25 +21,25 @@ export function getAdminPlaylists(query: AdminPlaylistQuery = {}): Promise<ApiPa
   if (query.userId) params.set('userId', query.userId)
   params.set('page', String(query.page ?? 1))
   params.set('pageSize', String(query.pageSize ?? 100))
-  return http.get(`${API_PREFIX}/admin/playlists?${params.toString()}`)
+  return http.get(`${API_PREFIX}/admin/playlists?${params.toString()}`, ApiPageResultContract(ApiAdminPlaylistSummaryContract))
 }
 
 export function getAdminPlaylist(playlistId: string): Promise<ApiAdminPlaylistDetail> {
-  return http.get(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}`)
+  return http.get(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}`, ApiAdminPlaylistDetailContract)
 }
 
 export function updateAdminPlaylist(playlistId: string, input: ApiUpdateAdminPlaylist): Promise<void> {
-  return http.patch(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}`, input)
+  return http.patch(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}`, contract.empty, input)
 }
 
 export function deleteAdminPlaylist(playlistId: string): Promise<void> {
-  return http.delete(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}`)
+  return http.delete(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}`, contract.empty)
 }
 
 export function removeAdminPlaylistTrack(playlistId: string, trackId: string): Promise<void> {
-  return http.delete(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}/tracks/${encodeURIComponent(trackId)}`)
+  return http.delete(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}/tracks/${encodeURIComponent(trackId)}`, contract.empty)
 }
 
 export function removeAdminPlaylistPendingTrack(playlistId: string, pendingId: string): Promise<void> {
-  return http.delete(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}/pending/${encodeURIComponent(pendingId)}`)
+  return http.delete(`${API_PREFIX}/admin/playlists/${encodeURIComponent(playlistId)}/pending/${encodeURIComponent(pendingId)}`, contract.empty)
 }

@@ -11,6 +11,7 @@
 import { reactive } from 'vue'
 import type { ApiCapabilities } from '@/types/music'
 import { http } from './http'
+import { ApiSystemCapabilitiesContract } from '@/types/api.validation.generated'
 
 // 功能开关只用于显示/隐藏入口，真正的权限仍由服务端执行。
 const state = reactive<{
@@ -50,6 +51,7 @@ export async function loadCapabilities() {
   try {
     state.capabilities = await http.get<ApiCapabilities>(
       '/api/v1/system/capabilities',
+      ApiSystemCapabilitiesContract,
       false,
     )
     state.online = true

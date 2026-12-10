@@ -20,6 +20,7 @@ import { detectPublicIpv4 } from './client-public-ip'
 import { detectLocalIpv4 } from './client-local-ip'
 import { detectDirectIp } from './client-direct-ip'
 import { parseHttpUrl, type HttpUrl } from './http-url'
+import { ApiErrorDetailContract, parseApiErrorResponse, parseApiResponse, type ApiContract } from '@/types/api.validation.generated'
 
 /** 后端 API 统一版本前缀，所有业务路径均以此开头，与后端路由 /api/v1 对齐 */
 export const API_PREFIX = '/api/v1'
@@ -234,6 +235,35 @@ export class ApiError extends Error {
   }
 }
 
+/** Invalid wire data never reaches callers or appears in user-facing errors. */
+export function invalidApiResponse(status: number): ApiError {
+  return new ApiError(status, 'invalid_response', t('services.invalidResponse'))
+}
+
+export function apiErrorFromResponse(status: number, raw: unknown): ApiError {
+  try {
+    const detail = parseApiErrorResponse(raw, ApiErrorDetailContract)
+    return new ApiError(status, detail.code, detail.message, detail.traceId)
+  } catch {
+    return invalidApiResponse(status)
+  }
+}
+
+/** A 204 has no envelope; its caller must explicitly expect an empty response. */
+export function decodeApiResponse<T>(status: number, raw: unknown, schema: ApiContract<T>): T {
+  if (status < 200 || status >= 300) throw apiErrorFromResponse(status, raw)
+  try {
+    if (status === 204) {
+      if (raw !== undefined && raw !== null && raw !== '') throw invalidApiResponse(status)
+      schema.check(undefined)
+      return undefined as T
+    }
+    return parseApiResponse(raw, schema)
+  } catch {
+    throw invalidApiResponse(status)
+  }
+}
+
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 interface RequestOptions {
@@ -266,9 +296,6 @@ export function resolveUrl(path: string): string {
   // #endif
 }
 
-interface ErrorBody {
-  error?: { code?: string; message?: string; traceId?: string }
-}
 
 /**
  * 执行单次 uni.request（Promise 化），负责内容类型与鉴权头注入。
@@ -383,8 +410,8 @@ export async function refreshAccessToken(): Promise<boolean> {
  * 1. 发送请求；
  * 2. 若响应为 401、此前未重试过、请求带鉴权、本地存在 refresh token 且已注册刷新器，
  *    则调用刷新器；刷新成功后以 _retry: true 递归重放同一请求（只重试一次）；
- * 3. 状态码不在 2xx 区间时，解析后端 { error: { code, message, traceId } } 错误体并抛出 ApiError；
- * 4. 成功时把响应体断言为泛型 T 返回（运行时不做 schema 校验，信任后端契约）。
+ * 3. 非 2xx 响应校验统一错误外壳并抛出 ApiError；
+ * 4. 成功响应解包并以调用方显式提供的契约校验，204 只允许空响应契约。
  * @param method HTTP 方法
  * @param path 以 /api/v1 开头的接口路径（或经 resolveUrl 兼容的地址）
  * @param data 请求体数据，GET/DELETE 不传
@@ -395,6 +422,7 @@ export async function refreshAccessToken(): Promise<boolean> {
 export async function request<T>(
   method: HttpMethod,
   path: string,
+  schema: ApiContract<T>,
   data?: unknown,
   options: RequestOptions = {},
 ): Promise<T> {
@@ -427,45 +455,40 @@ export async function request<T>(
   }
   const { status, data: body } = response
   assertApiContextCurrent(context)
+  const failure = status < 200 || status >= 300 ? apiErrorFromResponse(status, body) : null
+  if (failure?.code === 'invalid_response') throw failure
 
   if (status === 401 && !_retry && withAuth && getRefreshToken() && refreshHandler) {
     const refreshed = await refreshHandler()
     assertApiContextCurrent(context)
     if (refreshed) {
-      return request<T>(method, path, data, { withAuth, _retry: true, timeoutMs })
+      return request<T>(method, path, schema, data, { withAuth, _retry: true, timeoutMs })
     }
   }
 
-  if (status < 200 || status >= 300) {
-    const errorBody = (body ?? {}) as ErrorBody
-    const detail = errorBody.error ?? {}
+  if (failure) {
     if (status === 401 && withAuth) authenticationFailureHandler?.()
     if (status >= 500 && withAuth) authenticationUnavailableHandler?.()
-    throw new ApiError(
-      status,
-      detail.code || (status === 0 ? 'network_error' : 'internal_error'),
-      detail.message || t('services.requestFailed', { status }),
-      detail.traceId,
-    )
+    throw failure
   }
 
-  return body as T
+  return decodeApiResponse(status, body, schema)
 }
 
 /**
  * HTTP 动词快捷方法集合。
- * - get/delete 的第二参为 withAuth（默认 true）；
- * - post/put/patch 的第二参为请求体（缺省发送空对象以满足后端 JSON 解析），第三参为 withAuth。
+ * - 每次调用必须提供响应契约；get/delete 在契约后传 withAuth。
+ * - post/put/patch 在契约后传请求体与 withAuth。
  * 路径均为以 /api/v1 开头的后端相对路径。
  */
 export const http = {
-  get: <T>(path: string, withAuth = true, timeoutMs?: number) =>
-    request<T>('GET', path, undefined, { withAuth, timeoutMs }),
-  post: <T>(path: string, body?: unknown, withAuth = true) =>
-    request<T>('POST', path, body ?? {}, { withAuth }),
-  put: <T>(path: string, body?: unknown, withAuth = true) =>
-    request<T>('PUT', path, body ?? {}, { withAuth }),
-  patch: <T>(path: string, body?: unknown, withAuth = true) =>
-    request<T>('PATCH', path, body ?? {}, { withAuth }),
-  delete: <T>(path: string, withAuth = true) => request<T>('DELETE', path, undefined, { withAuth }),
+  get: <T>(path: string, schema: ApiContract<T>, withAuth = true, timeoutMs?: number) =>
+    request<T>('GET', path, schema, undefined, { withAuth, timeoutMs }),
+  post: <T>(path: string, schema: ApiContract<T>, body?: unknown, withAuth = true) =>
+    request<T>('POST', path, schema, body ?? {}, { withAuth }),
+  put: <T>(path: string, schema: ApiContract<T>, body?: unknown, withAuth = true) =>
+    request<T>('PUT', path, schema, body ?? {}, { withAuth }),
+  patch: <T>(path: string, schema: ApiContract<T>, body?: unknown, withAuth = true) =>
+    request<T>('PATCH', path, schema, body ?? {}, { withAuth }),
+  delete: <T>(path: string, schema: ApiContract<T>, withAuth = true) => request<T>('DELETE', path, schema, undefined, { withAuth }),
 }

@@ -70,17 +70,17 @@ dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj --filter 'Cat
 - 冷却推进不等待真实分钟；故障隔离测试仍使用短秒级真实预算验证非协作超时。
 - 未标记 `SourceDownloadAcceptance` 的既有测试不属于该筛选集；全量运行可能包含按环境变量启用的外部集成测试，跳过不能视为通过。
 
-## 本地一键全量回归
+## 本地后端主测试项目回归
 
 本机已有 Docker 和 `postgres:16-alpine` 镜像时，可从仓库根目录运行下面的脚本，支持 Windows PowerShell 5.1 和 PowerShell 7。脚本创建独立的临时 PostgreSQL 容器和随机测试库，仅绑定本机地址；测试结束后还原进程环境并清理该容器，不读取 `.env`。镜像未准备时，先显式执行 `docker pull postgres:16-alpine`。
 
 ```powershell
-./scripts/Test-Backend.ps1 -Full
+./scripts/Test-Backend.ps1
 # 端口占用或使用其他 FFmpeg 安装时：
-./scripts/Test-Backend.ps1 -Full -PostgresPort 45440 -FfmpegBin 'C:\path\to\ffmpeg\bin'
+./scripts/Test-Backend.ps1 -PostgresPort 45440 -FfmpegBin 'C:\path\to\ffmpeg\bin'
 ```
 
-日常验证应按改动使用 `-TestFilter`，将下面的示例测试类替换为相关场景；完整回归需显式指定 `-Full`，不作为默认提交前检查。Windows 下用独立进程执行，退出码涵盖准备环境、隔离 Release 测试图构建、测试和清理失败；默认由 Docker 分配空闲 localhost 端口。
+该脚本默认运行主测试项目全部用例（包含规模测试），不包含独立 `ToolTests`、前端和浏览器检查，也没有 `-Full` 参数。日常可按改动使用 `-TestFilter`，将下面的示例测试类替换为相关场景；完整的全模块预检使用[统一 CI 入口](../../../README.md#提交前-ci-预检)，不要求每次本地提交都执行完整回归。Windows 下用独立进程执行，退出码涵盖准备环境、隔离 Release 测试图构建、测试和清理失败；默认由 Docker 分配空闲 localhost 端口。
 
 ```powershell
 powershell.exe -NoProfile -File .\scripts\Test-Backend.ps1 -TestFilter 'FullyQualifiedName~ProviderOrchestratorTests'

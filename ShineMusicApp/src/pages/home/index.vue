@@ -21,6 +21,7 @@ import { useCapabilities } from '@/services/capabilities'
 import { refreshUnreadCount, unreadCount } from '@/services/notifications'
 import { usePlayer } from '@/services/player'
 import type { ApiCollectionSummary, ApiPlaylistSummary, Track } from '@/types/music'
+import { ApiAlbumSummaryContract, ApiArtistSummaryContract, ApiPageResultContract } from '@/services/api-contracts'
 
 const { t } = useI18n()
 const capabilities = useCapabilities()
@@ -74,7 +75,7 @@ function openDirectory(mode: Directory) { directory.value = mode; query.value = 
 const artistPreview = ref<{ id:string; name:string } | null>(null)
 const artistError = ref(false)
 let discoverLoaded = false
-async function loadArtist() { artistError.value = false; try { const result = await http.get<{items:{id:string;name:string}[]}>(`${API_PREFIX}/artists?page=1&pageSize=1`,false); artistPreview.value = result.items[0] ?? null } catch { artistError.value = true } }
+async function loadArtist() { artistError.value = false; try { const result = await http.get(`${API_PREFIX}/artists?page=1&pageSize=1`, ApiPageResultContract(ApiArtistSummaryContract), false); artistPreview.value = result.items[0] ?? null } catch { artistError.value = true } }
 
 // Search is isolated from the finite library overview; stale requests cannot replace newer results.
 const query = ref(''), searchResults = ref<Track[]>([]), searchPending = ref(false), searchError = ref(false), searched = ref(false)
@@ -92,13 +93,13 @@ function runSearch() {
     const q = encodeURIComponent(keyword)
     const results = await Promise.allSettled([
       searchTracks(keyword),
-      http.get<{items:{id:string;name:string}[]}>(`${API_PREFIX}/artists?q=${q}&page=1&pageSize=5`,false),
-      http.get<{items:{id:string;title:string}[]}>(`${API_PREFIX}/albums?q=${q}&page=1&pageSize=5`,false),
+      http.get(`${API_PREFIX}/artists?q=${q}&page=1&pageSize=5`, ApiPageResultContract(ApiArtistSummaryContract), false),
+      http.get(`${API_PREFIX}/albums?q=${q}&page=1&pageSize=5`, ApiPageResultContract(ApiAlbumSummaryContract), false),
     ])
     if (seq !== searchSequence) return
     if (results[0].status === 'fulfilled') searchResults.value = results[0].value
-    if (results[1].status === 'fulfilled') searchArtists.value = results[1].value.items
-    if (results[2].status === 'fulfilled') searchAlbums.value = results[2].value.items
+    if (results[1].status === 'fulfilled') searchArtists.value = [...results[1].value.items]
+    if (results[2].status === 'fulfilled') searchAlbums.value = [...results[2].value.items]
     searchError.value = results.some(result => result.status === 'rejected')
     searched.value = true; searchPending.value = false
   },280)

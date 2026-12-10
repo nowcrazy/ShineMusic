@@ -180,16 +180,29 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 
 ## 提交前 CI 预检
 
-本地 CI 用于在推送前提前发现 GitHub CI 可能失败的问题，需要时运行。两端通过 [Invoke-CI.ps1](scripts/Invoke-CI.ps1) 共用检查计划和命令定义。
+日常提交不要求每次在本机重跑整套 CI，也不要求每次人工逐页点击验收。开发时按改动完成相关验证；需要在推送前提前发现问题时，启动下面的一条预检命令，脚本会自动执行所选检查。
 
-从仓库根目录使用 PowerShell 7（`pwsh`），按即将触发的 GitHub 检查选择模式。PR 默认使用 `quick`：
+| 你的操作 | 自动发生的检查 | 你需要做的事 |
+|---|---|---|
+| 只在本机执行 `git commit` | 不触发 GitHub CI | 正常提交；是否提前本地预检按改动决定 |
+| 创建或更新以 `main` 为目标的 PR | GitHub 自动运行 `quick` | 查看该提交的 CI 结果，失败后修复 |
+| 推送到 `main` | GitHub 自动运行 `full`，包含浏览器回归 | 查看该提交的 CI 结果，失败后修复 |
+| 改动涉及真实账号、原生能力或视觉交互 | 自动检查覆盖部分行为 | 针对受影响流程安排账号、页面或真机验收 |
+
+**本地预检直接复制下面的命令，按用途选一条即可。** 在仓库根目录使用 PowerShell 7（`pwsh`）；环境要求见本节末尾。
 
 ```powershell
-# 将 origin/main 替换为实际目标分支；本地引用需先更新。
+# 在 main 推送前，完整功能预检（包含浏览器，不包含规模测试）
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile full
+
+# 准备 PR 时，按改动预检；origin/main 应是已更新的实际目标分支引用
 pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile quick -BaseRef origin/main
+
+# 需要验证数据库规模时，另行运行
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile scale
 ```
 
-需要先查看范围时，在上述命令后加 `-PlanOnly`。计划绑定生成时的提交与工作区源码指纹；源码、锁文件、配置或文档补记改变指纹后，须重新生成计划，不能沿用旧计划。
+每条命令会生成当前工作区的计划并自动执行相应的构建、测试及检查，不需要逐条运行 `dotnet`、`yarn` 或先手动保存计划。`scale` 仅在需要规模验证时追加，日常提交不要求三个命令都跑。两端共用 [Invoke-CI.ps1](scripts/Invoke-CI.ps1) 的计划与命令定义。
 
 | 模式 | 检查范围 | 使用场景 |
 |---|---|---|
@@ -198,16 +211,11 @@ pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile quick -BaseRef origin/mai
 | `full` | 全模块功能回归，不包含 `Category=Scale` | 预跑推送到 `main` 后的 GitHub 检查 |
 | `scale` | 单独运行 `Category=Scale` 的规模用例 | 按需检查数据库规模问题 |
 
-```powershell
-pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile full
-pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile scale
-```
-
 `quick` 和 `preflight` 根据基准提交、暂存区、工作区和未跟踪文件选择范围；无法识别的改动或无法解析的基准会扩大范围。可解析基准下，纯文档改动不启动运行测试。检查结果只代表实际执行的范围。
 
 执行时会显示检查计划、当前步骤、进度和临时输出路径。运行锁、`summary-*.json` 和后端 TRX 测试报告放在系统临时目录 `shinemusic-ci/<工作区标识>/`（TRX 位于其 `test-results/` 子目录），GitHub 上使用 `RUNNER_TEMP`。后端隔离编译缓存复用 `ShineMusicApi/obj/ci/`，保持测试从编译目录查找仓库的行为；可在相关构建和测试进程退出后手动清理，入口不会默认自动删除该缓存。GitHub 保存后端结果摘要和测试报告，App/Web 另外上传已有构建产物，浏览器检查失败时保存 Playwright 报告。CI 不再在源码目录创建 `.artifacts`。
 
-GitHub 的 PR 更新运行 `quick`，推送到 `main` 运行 `full`，也可在 Actions 中手动选择模式。本地预检按需要执行；修改后重跑失败项及相关检查即可。Windows 本地通过仍不能覆盖 Ubuntu 的路径大小写、shell 和系统依赖差异。
+本地预检按需要执行；修改后重跑失败项及相关检查即可。Windows 本地通过仍不能覆盖 GitHub Ubuntu 的路径大小写、shell 和系统依赖差异。
 
 带日期的 [本地 CI 验证记录](scripts/CI-Verification.md) 保存 2026-12-08 的 `full`、`scale` 与 E2E 验证证据、历史源码指纹及验证边界。它只说明记录时实际执行的本地范围，不代表文档补记后当前工作区已重新通过整套回归，也不替代 GitHub Ubuntu、真实账号或真机验收；后续修改须按新指纹生成计划。
 
@@ -221,6 +229,8 @@ GitHub 的 PR 更新运行 `quick`，推送到 `main` 运行 `full`，也可在 
 环境要求：.NET 10、Node 22、Yarn、PowerShell 7；数据库或媒体检查需要 FFmpeg／ffprobe。设置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 时使用专用测试库；未设置时需要 Docker 已启动且本机已有 `postgres:16-alpine`，脚本会创建并清理隔离数据库容器。前端检查安装锁定依赖，浏览器检查安装所需 Chromium。
 
 [后端隔离脚本说明](scripts/Test-Backend.README.md) 提供单独复现后端问题的 `Test-Backend.ps1`。它默认运行主测试项目，包含规模用例；完整的 GitHub 检查范围以统一入口所选计划为准。
+
+只想查看范围时，在预检命令后加 `-PlanOnly`。保存的计划绑定生成时的提交与工作区源码指纹；源码、锁文件、配置或公共文档改变后，须重新生成计划。日常直接运行上面的命令会自动生成新计划。
 
 ## 地址配置
 

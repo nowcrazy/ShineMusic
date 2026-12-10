@@ -125,7 +125,7 @@ public sealed class ClientNetworkAuditIntegrationTests(SessionRevocationFactory 
         Assert.Equal(login.ClientIp, operation.ClientIp);
 
         var loginSearch = login.DirectIp ?? loginName;
-        var loginPage = await client.GetFromJsonAsync<PageResult<LoginAuditItem>>(
+        var loginPage = await client.GetApiDataAsync<PageResult<LoginAuditItem>>(
             $"/api/v1/admin/logs/login?query={Uri.EscapeDataString(loginSearch)}&pageSize=1000");
         var loginItem = Assert.Single(Assert.IsType<PageResult<LoginAuditItem>>(loginPage).Items, e => e.Id == login.Id);
         Assert.Equal(login.DirectIp, loginItem.DirectIp);
@@ -139,7 +139,7 @@ public sealed class ClientNetworkAuditIntegrationTests(SessionRevocationFactory 
         Assert.Equal(login.LocalIpv4Reason, loginItem.LocalIpv4Reason);
         Assert.Equal(login.LocalIpv4Source, loginItem.LocalIpv4Source);
         var operationSearch = operation.DirectIp ?? resourceId.ToString();
-        var operationPage = await client.GetFromJsonAsync<PageResult<OperationAuditItem>>(
+        var operationPage = await client.GetApiDataAsync<PageResult<OperationAuditItem>>(
             $"/api/v1/admin/logs/operations?query={Uri.EscapeDataString(operationSearch)}&pageSize=1000");
         var operationItem = Assert.Single(Assert.IsType<PageResult<OperationAuditItem>>(operationPage).Items, e => e.Id == operation.Id);
         Assert.Equal(operation.DirectIp, operationItem.DirectIp);
@@ -154,10 +154,10 @@ public sealed class ClientNetworkAuditIntegrationTests(SessionRevocationFactory 
         Assert.Equal(operation.LocalIpv4Source, operationItem.LocalIpv4Source);
         if (expectedLocals.Length > 1)
         {
-            var candidateLoginPage = await client.GetFromJsonAsync<PageResult<LoginAuditItem>>(
+            var candidateLoginPage = await client.GetApiDataAsync<PageResult<LoginAuditItem>>(
                 $"/api/v1/admin/logs/login?query={expectedLocals[1]}&pageSize=1000");
             Assert.Equal(expectedLocals, Assert.Single(candidateLoginPage!.Items, e => e.Id == login.Id).LocalIpv4s);
-            var candidateOperationPage = await client.GetFromJsonAsync<PageResult<OperationAuditItem>>(
+            var candidateOperationPage = await client.GetApiDataAsync<PageResult<OperationAuditItem>>(
                 $"/api/v1/admin/logs/operations?query={expectedLocals[1]}&pageSize=1000");
             Assert.Equal(expectedLocals, Assert.Single(candidateOperationPage!.Items, e => e.Id == operation.Id).LocalIpv4s);
         }
@@ -214,12 +214,12 @@ public sealed class ClientNetworkAuditIntegrationTests(SessionRevocationFactory 
         Assert.Equal(expectedStatus, operation.LocalIpv4Status);
         Assert.Equal("共享地址 100.110.31.122", login.ClientIp);
         Assert.Equal(login.ClientIp, operation.ClientIp);
-        var loginPage = await client.GetFromJsonAsync<PageResult<LoginAuditItem>>(
+        var loginPage = await client.GetApiDataAsync<PageResult<LoginAuditItem>>(
             $"/api/v1/admin/logs/login?query={loginName}");
         var loginItem = Assert.Single(loginPage!.Items);
         Assert.Equal(expectedList, loginItem.LocalIpv4s);
         Assert.Equal(expectedList.FirstOrDefault(), loginItem.LocalIpv4);
-        var operationPage = await client.GetFromJsonAsync<PageResult<OperationAuditItem>>(
+        var operationPage = await client.GetApiDataAsync<PageResult<OperationAuditItem>>(
             $"/api/v1/admin/logs/operations?query={resource}");
         var operationItem = Assert.Single(operationPage!.Items);
         Assert.Equal(expectedList, operationItem.LocalIpv4s);

@@ -15,10 +15,15 @@
 import { API_PREFIX, http } from './http'
 import { uploadApiImage } from './file-requests'
 import type { ApiMe } from '@/types/music'
+import { ApiMeContract, contract } from './api-contracts'
+
+const AvatarUploadContract = contract.object<{ avatarUrl: string }>({
+  avatarUrl: { contract: contract.string },
+})
 
 /** 修改展示昵称（1-100 字符）。返回更新后的用户资料。 */
 export function updateDisplayName(displayName: string): Promise<ApiMe> {
-  return http.patch<ApiMe>(`${API_PREFIX}/me`, { displayName })
+  return http.patch<ApiMe>(`${API_PREFIX}/me`, ApiMeContract, { displayName })
 }
 
 /**
@@ -29,12 +34,12 @@ export function updateDisplayName(displayName: string): Promise<ApiMe> {
  * 认证、401 刷新和会话切换保护统一交由文件请求层处理。
  */
 export function uploadAvatar(filePath: string): Promise<{ avatarUrl: string }> {
-  return uploadApiImage(`${API_PREFIX}/me/avatar`, filePath, 'avatar', 'avatar.jpg')
+  return uploadApiImage(`${API_PREFIX}/me/avatar`, AvatarUploadContract, filePath, 'avatar', 'avatar.jpg')
 }
 
 /** 删除当前头像（幂等：无头像也返回成功）。 */
 export function deleteAvatar(): Promise<void> {
-  return http.delete<void>(`${API_PREFIX}/me/avatar`)
+  return http.delete<void>(`${API_PREFIX}/me/avatar`, contract.empty)
 }
 
 /**
@@ -42,5 +47,5 @@ export function deleteAvatar(): Promise<void> {
  * 成功后当前会话保持有效，无需重新登录。
  */
 export function changePassword(currentPassword: string, newPassword: string): Promise<void> {
-  return http.post<void>(`${API_PREFIX}/me/password`, { currentPassword, newPassword })
+  return http.post<void>(`${API_PREFIX}/me/password`, contract.empty, { currentPassword, newPassword })
 }

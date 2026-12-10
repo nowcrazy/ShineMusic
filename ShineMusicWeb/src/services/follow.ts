@@ -10,6 +10,7 @@
  */
 import type { ApiFollowState, ApiPageResult, ApiUserBrief } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiFollowStatusContract, ApiPageResultContract, ApiUserSummaryContract, contract } from '@/types/api.validation.generated'
 
 /**
  * 获取当前用户的关注列表（分页）。
@@ -19,6 +20,7 @@ import { API_PREFIX, http } from './http'
 export async function getFollowing(page = 1, pageSize = 20) {
   return http.get<ApiPageResult<ApiUserBrief>>(
     `${API_PREFIX}/me/following?page=${page}&pageSize=${pageSize}`,
+    ApiPageResultContract(ApiUserSummaryContract),
   )
 }
 
@@ -30,6 +32,7 @@ export async function getFollowing(page = 1, pageSize = 20) {
 export async function getFollowers(page = 1, pageSize = 20) {
   return http.get<ApiPageResult<ApiUserBrief>>(
     `${API_PREFIX}/me/followers?page=${page}&pageSize=${pageSize}`,
+    ApiPageResultContract(ApiUserSummaryContract),
   )
 }
 
@@ -38,7 +41,7 @@ export async function getFollowers(page = 1, pageSize = 20) {
  * @param userId 目标用户 id
  */
 export async function followUser(userId: string) {
-  return http.put(`${API_PREFIX}/me/following/${userId}`)
+  return http.put(`${API_PREFIX}/me/following/${userId}`, contract.empty)
 }
 
 /**
@@ -46,7 +49,7 @@ export async function followUser(userId: string) {
  * @param userId 目标用户 id
  */
 export async function unfollowUser(userId: string) {
-  return http.delete(`${API_PREFIX}/me/following/${userId}`)
+  return http.delete(`${API_PREFIX}/me/following/${userId}`, contract.empty)
 }
 
 /**
@@ -55,5 +58,5 @@ export async function unfollowUser(userId: string) {
  * @returns 是否已关注 + 该用户粉丝数 + 该用户关注数
  */
 export async function getFollowSummary(userId: string) {
-  return http.get<ApiFollowState>(`${API_PREFIX}/users/${userId}/follow-summary`)
+  return http.get<ApiFollowState>(`${API_PREFIX}/users/${userId}/follow-summary`, ApiFollowStatusContract)
 }

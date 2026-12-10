@@ -15,6 +15,7 @@
 import { ref } from 'vue'
 import { API_PREFIX, http } from './http'
 import { isAuthenticated } from './session-state'
+import { arrayContract, contract, stringEnumContract } from './api-contracts'
 
 /** 收听事件类型。 */
 export type PlayEventType = 'play' | 'complete' | 'skip'
@@ -33,6 +34,12 @@ interface ApiUserFeedback {
   updatedAtUtc: string
 }
 
+const UserFeedbackContract = contract.object<ApiUserFeedback>({
+  trackId: { contract: contract.string },
+  kind: { contract: stringEnumContract<FeedbackKind>(['like', 'dislike', 'not_interested']) },
+  updatedAtUtc: { contract: contract.string },
+})
+
 /**
  * 上报一条收听事件（fire-and-forget）。
  * 未登录或请求失败时静默忽略，不抛出、不阻塞。
@@ -43,7 +50,7 @@ interface ApiUserFeedback {
 export function reportPlayEvent(trackId: string, eventType: PlayEventType, positionMs?: number): void {
   if (!isAuthenticated.value || !trackId) return
   void http
-    .post(`${API_PREFIX}/me/play-events`, {
+    .post(`${API_PREFIX}/me/play-events`, contract.empty, {
       trackId,
       eventType,
       positionMs: typeof positionMs === 'number' ? Math.max(0, Math.round(positionMs)) : null,
@@ -65,7 +72,7 @@ export async function setFeedback(trackId: string, kind: FeedbackKind): Promise<
   next.set(trackId, kind)
   feedbackMap.value = next
   try {
-    await http.put(`${API_PREFIX}/me/feedback/${trackId}`, { kind })
+    await http.put(`${API_PREFIX}/me/feedback/${trackId}`, contract.empty, { kind })
   } catch (error) {
     if (generation !== feedbackGeneration) throw error
     const rollback = new Map(feedbackMap.value)
@@ -88,7 +95,7 @@ export async function clearFeedback(trackId: string): Promise<void> {
   next.delete(trackId)
   feedbackMap.value = next
   try {
-    await http.delete(`${API_PREFIX}/me/feedback/${trackId}`)
+    await http.delete(`${API_PREFIX}/me/feedback/${trackId}`, contract.empty)
   } catch (error) {
     if (generation !== feedbackGeneration) throw error
     const rollback = new Map(feedbackMap.value)
@@ -119,7 +126,7 @@ export async function loadFeedback(): Promise<void> {
   if (!isAuthenticated.value) return
   const generation = feedbackGeneration
   try {
-    const items = await http.get<ApiUserFeedback[]>(`${API_PREFIX}/me/feedback`)
+    const items = await http.get<ApiUserFeedback[]>(`${API_PREFIX}/me/feedback`, arrayContract(UserFeedbackContract))
     const map = new Map<string, FeedbackKind>()
     for (const item of items) map.set(item.trackId, item.kind)
     if (generation === feedbackGeneration) feedbackMap.value = map

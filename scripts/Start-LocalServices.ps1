@@ -25,7 +25,10 @@ function Test-LocalServiceReady {
         $probeAddress = if ($Name -eq 'api') { "$Address/health" } else { $Address }
         $response = Invoke-WebRequest -Uri $probeAddress -UseBasicParsing -TimeoutSec 2
         if ($response.StatusCode -ne 200) { return $false }
-        if ($Name -eq 'api') { return ($response.Content | ConvertFrom-Json).status -eq 'ok' }
+        if ($Name -eq 'api') {
+            $health = $response.Content | ConvertFrom-Json
+            return $null -eq $health.error -and $health.data.status -eq 'ok'
+        }
         return $response.Content -match 'ShineMusic|/src/main.ts|/@vite/client'
     } catch { return $false }
 }

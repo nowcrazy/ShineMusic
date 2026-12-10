@@ -1,5 +1,6 @@
 /** Web multipart transport; authentication and retries stay in the HTTP layer. */
 import { resolveBrowserFile } from '@/platform/files'
+import type { ApiContract } from '@/types/api.validation.generated'
 import { assertAuthenticatedRequestAllowed, assertSessionRevisionCurrent, captureSessionRevision,
   fetchWithSession, readJsonResponse, resolveUrl } from './http'
 
@@ -11,6 +12,7 @@ export interface MultipartFile {
 
 export async function uploadMultipart<T>(
   path: string,
+  valueContract: ApiContract<T>,
   files: MultipartFile[],
   fields: Record<string, string> = {},
   revision = captureSessionRevision(),
@@ -27,5 +29,5 @@ export async function uploadMultipart<T>(
     form.append(entry.field, file, entry.filename ?? (file instanceof File ? file.name : 'upload.bin'))
   }
   const response = await fetchWithSession(url, { method: 'POST', body: form, signal }, revision)
-  return readJsonResponse<T>(response, revision)
+  return readJsonResponse(response, valueContract, revision)
 }

@@ -52,7 +52,9 @@ async function fulfillJson(route: Route, body: unknown, status = 200) {
   await route.fulfill({
     status,
     contentType: 'application/json; charset=utf-8',
-    body: JSON.stringify(body),
+    body: status === 204 ? '' : JSON.stringify(status >= 400
+      ? { data: null, error: { traceId: 'e2e-trace', ...(body as { error: object }).error } }
+      : { data: body, error: null }),
   })
 }
 
@@ -150,12 +152,12 @@ async function mockApi(page: Page, options: MockOptions = {}) {
 
     if (method === 'PUT' && /\/me\/favorites\/[^/]+$/.test(path)) {
       favorites.set(track.id, track)
-      return fulfillJson(route, {})
+      return route.fulfill({ status: 204 })
     }
 
     if (method === 'DELETE' && /\/me\/favorites\/[^/]+$/.test(path)) {
       favorites.delete(track.id)
-      return fulfillJson(route, {})
+      return route.fulfill({ status: 204 })
     }
 
     if (method === 'GET' && path.endsWith('/me/playlists')) {
@@ -167,6 +169,7 @@ async function mockApi(page: Page, options: MockOptions = {}) {
         id: 'playlist-qa-1',
         name: String((body as { name?: unknown } | undefined)?.name ?? ''),
         trackCount: 0,
+        updatedAt: '2026-12-06T00:00:00Z',
       }
       playlists.push(playlist)
       return fulfillJson(route, playlist)
@@ -174,11 +177,13 @@ async function mockApi(page: Page, options: MockOptions = {}) {
 
     if (method === 'GET' && path.endsWith('/me/feedback')) return fulfillJson(route, [])
     if (method === 'GET' && path.endsWith('/me/theme')) {
-      return fulfillJson(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null })
+      return fulfillJson(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null, wallpaperUrl: null })
     }
     if (method === 'GET' && path.endsWith('/me/notifications/unread-count')) return fulfillJson(route, { count: 0 })
     if (method === 'GET' && /\/tracks\/[^/]+$/.test(path)) return fulfillJson(route, track)
-    if (method === 'GET' && path.includes('/lyrics')) return fulfillJson(route, { items: [] })
+    if (method === 'GET' && path.includes('/lyrics')) return path.endsWith('/default')
+      ? fulfillJson(route, { error: { code: 'resource_not_found', message: 'No default lyric' } }, 404)
+      : fulfillJson(route, [])
 
     // Keep unrelated optional page requests deterministic; the tests assert the
     // target user-visible behavior and the focused calls above.

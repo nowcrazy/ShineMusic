@@ -24,6 +24,7 @@ import type {
 } from '@/types/music'
 import { API_PREFIX, assertAuthenticatedRequestAllowed, assertSessionRevisionCurrent, captureSessionRevision, http, isSessionRevisionCurrent } from './http'
 import { uploadMultipart } from './files'
+import { ApiPageResultContract, ApiUploadPrecheckResponseContract, ApiUserLibraryItemContract, ApiUserUploadResponseContract, contract } from '@/types/api.validation.generated'
 
 // ---- 我的曲库状态（module 级单例，全局共享） ----
 // 已引用曲目列表（后端 UserLibraryItemDto 原样，页面侧按需映射）
@@ -41,7 +42,7 @@ export const myLibraryLoading = ref(false)
  * @throws 网络或后端错误
  */
 export async function precheckUploads(files: ApiPrecheckRequest['files']): Promise<ApiPrecheckResponse> {
-  return http.post<ApiPrecheckResponse>(`${API_PREFIX}/me/uploads/precheck`, { files })
+  return http.post<ApiPrecheckResponse>(`${API_PREFIX}/me/uploads/precheck`, ApiUploadPrecheckResponseContract, { files })
 }
 
 /**
@@ -56,7 +57,7 @@ export async function precheckUploads(files: ApiPrecheckRequest['files']): Promi
  * @throws 网络或后端错误（非 2xx 时抛出，消息取自后端 error.message）
  */
 export function uploadFiles(files: Array<{ path: string; name: string }>): Promise<ApiUserUploadResponse> {
-  return uploadMultipart(`${API_PREFIX}/me/uploads`, files.map(file => ({
+  return uploadMultipart(`${API_PREFIX}/me/uploads`, ApiUserUploadResponseContract, files.map(file => ({
     field: 'files', source: file.path, filename: file.name,
   })))
 }
@@ -69,7 +70,7 @@ export function uploadFiles(files: Array<{ path: string; name: string }>): Promi
  * @throws 网络或后端错误
  */
 export async function addToLibrary(trackIds: string[]) {
-  return http.post<void>(`${API_PREFIX}/me/library`, { trackIds })
+  return http.post<void>(`${API_PREFIX}/me/library`, contract.empty, { trackIds })
 }
 
 /**
@@ -87,14 +88,9 @@ export async function loadMyLibrary(force = false) {
   const revision = captureSessionRevision()
   myLibraryLoading.value = true
   try {
-    const result = await http.get<{
-      items: ApiUserLibraryItem[]
-      page: number
-      pageSize: number
-      total: number
-    }>(`${API_PREFIX}/me/library?pageSize=200`)
+    const result = await http.get(`${API_PREFIX}/me/library?pageSize=200`, ApiPageResultContract(ApiUserLibraryItemContract))
     assertSessionRevisionCurrent(revision)
-    myLibraryItems.value = result.items
+    myLibraryItems.value = [...result.items]
     myLibraryLoaded.value = true
   } finally {
     if (isSessionRevisionCurrent(revision)) myLibraryLoading.value = false
@@ -110,7 +106,7 @@ export async function loadMyLibrary(force = false) {
  */
 export async function removeFromLibrary(trackId: string) {
   const revision = captureSessionRevision()
-  await http.delete(`${API_PREFIX}/me/library/${trackId}`)
+  await http.delete(`${API_PREFIX}/me/library/${trackId}`, contract.empty)
   assertSessionRevisionCurrent(revision)
   myLibraryItems.value = myLibraryItems.value.filter((item) => item.trackId !== trackId)
 }

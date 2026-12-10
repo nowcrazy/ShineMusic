@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
 import * as Vue from 'vue'
+import { apiContracts } from './api-test-contracts.mjs'
 
 const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); await Vue.nextTick() }
 const deferred = () => {
@@ -35,6 +36,7 @@ function execute(file, dependencies, expose = [], globals = {}) {
     console, URLSearchParams, AbortController, Blob, ...globals,
   }, { filename: file })(name => {
     if (name in dependencies) return dependencies[name]
+    if (name === '@/types/api.validation.generated') return apiContracts
     if (name.endsWith('.vue') || name === '@element-plus/icons-vue') return {}
     throw new Error(`Unexpected dependency ${name}`)
   }, module, module.exports)
@@ -58,7 +60,7 @@ async function page(t, options = {}) {
       if (path.includes('/source-downloads/tasks?')) return { items: [], total: 0 }
       throw new Error(`Unexpected GET ${path}`)
     },
-    async post(path, body) { posts.push({ path, body }); return { created: [{ id: 'download-task' }], skippedDuplicates: [] } },
+    async post(path, valueContract, body) { assert.equal(typeof valueContract.check, 'function'); posts.push({ path, body }); return { created: [{ id: 'download-task' }], skippedDuplicates: [] } },
   }
   const service = execute('services/admin-source-download.ts', {
     './http': {

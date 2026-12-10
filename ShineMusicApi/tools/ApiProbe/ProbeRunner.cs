@@ -254,7 +254,16 @@ public sealed class ProbeRunner
             JsonNode? parsed = null;
             try { parsed = JsonNode.Parse(text); }
             catch (JsonException) { /* Non-JSON responses fail the relevant body assertions. */ }
-            return new Reply((int)response.StatusCode, parsed);
+            var status = (int)response.StatusCode;
+            if (status is 204 or 304) return new Reply(status, null);
+            var valid = parsed is JsonObject envelope && envelope.ContainsKey("data") && envelope.ContainsKey("error")
+                && (response.IsSuccessStatusCode
+                    ? envelope["error"] is null
+                    : envelope["data"] is null && envelope["error"] is JsonObject error
+                        && !string.IsNullOrWhiteSpace(Text(error, "code"))
+                        && !string.IsNullOrWhiteSpace(Text(error, "message"))
+                        && !string.IsNullOrWhiteSpace(Text(error, "traceId")));
+            return new Reply(status, response.IsSuccessStatusCode && valid ? parsed!["data"] : parsed, valid);
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or OperationCanceledException)
         {
@@ -266,9 +275,9 @@ public sealed class ProbeRunner
     private void Record(string name, string method, string path, string expected, Reply reply, int[] acceptable,
         bool condition = true, string note = "")
     {
-        var ok = reply.Status < 500 && acceptable.Contains(reply.Status) && condition;
+        var ok = reply.Status < 500 && acceptable.Contains(reply.Status) && condition && reply.EnvelopeValid;
         steps.Add(new Step(name, method, path, expected, reply.Status, ok,
-            reply.Status >= 500 ? "服务端 5xx，必须排查" : ok ? "" : note));
+            reply.Status >= 500 ? "服务端 5xx，必须排查" : !reply.EnvelopeValid ? "响应不符合统一 JSON 信封协议" : ok ? "" : note));
     }
 
     private void PrintResults()
@@ -301,6 +310,6 @@ public sealed class ProbeRunner
         ".ogg" => "audio/ogg", ".aac" => "audio/aac", _ => "application/octet-stream"
     };
 
-    private sealed record Reply(int Status, JsonNode? Body);
+    private sealed record Reply(int Status, JsonNode? Body, bool EnvelopeValid = true);
     private sealed record Step(string Name, string Method, string Path, string Expected, int Status, bool Ok, string Note);
 }

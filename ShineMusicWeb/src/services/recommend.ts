@@ -10,9 +10,11 @@
  * 缓存策略：模块级内存缓存 + stale-while-revalidate。
  * 同一自然日内结果不变，跨日时静默刷新即可。
  */
-import type { ApiTrack, Track } from '@/types/music'
+import type { Track } from '@/types/music'
+import type { ApiDailyRecommendation } from '@/types/api.generated'
 import { API_PREFIX, assertSessionRevisionCurrent, captureSessionRevision, http } from './http'
 import { mapTrack } from './catalog'
+import { ApiDailyRecommendationContract } from '@/types/api.validation.generated'
 
 /** 每日推荐结果视图模型。 */
 export interface DailyRecommendation {
@@ -21,12 +23,6 @@ export interface DailyRecommendation {
   tracks: Track[] // 映射后的曲目列表
 }
 
-/** 后端返回的每日推荐 DTO。 */
-interface ApiDailyRecommendation {
-  date: string
-  personalized: boolean
-  tracks: ApiTrack[]
-}
 
 // ============ 模块级内存缓存（stale-while-revalidate）============
 let _dailyCache: DailyRecommendation | null = null
@@ -39,6 +35,7 @@ async function fetchDailyRaw(limit?: number): Promise<DailyRecommendation> {
     : `${API_PREFIX}/recommendations/daily?limit=${limit}`
   const data = await http.get<ApiDailyRecommendation>(
     path,
+    ApiDailyRecommendationContract,
     false,
   )
   assertSessionRevisionCurrent(revision)

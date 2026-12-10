@@ -11,7 +11,7 @@ docker compose up -d --build netease-enhanced
 docker compose ps netease-enhanced
 ```
 
-镜像从 `upstream/` 构建，使用 Node.js 22、pnpm 9.15.9 和随源码保存的依赖锁安装生产依赖，禁用安装脚本，以非 root 用户运行。宿主仅开放 `127.0.0.1:3001`，不会发布到局域网。容器健康检查只表示本地端口已就绪，不代表外部网易接口或单曲音频可用。
+镜像采用多阶段构建：依赖安装只由 `package.json` 和 `pnpm-lock.yaml` 决定，普通源码修改可复用依赖层；最终镜像不包含 pnpm 安装器。容器使用非 root 用户、移除 Linux capabilities、禁止提权，并将 Docker JSON 日志限制为每个 10 MiB、保留 3 个文件。健康检查通过本机 HTTP 请求验证 API 首页可响应；这只代表服务进程及 HTTP 页面已就绪，不代表外部网易接口或某首歌曲可用。宿主仅开放 `127.0.0.1:3001`，不会发布到局域网。
 
 也可使用本机 Node.js 22 或更新版本，首次安装依赖后在后台启动源码：
 

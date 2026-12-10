@@ -16,7 +16,9 @@ async function mockHome(page: Page, options: MockOptions = {}) {
   let artistsFailed = false
   const items = options.empty ? [] : tracks
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({
-    status, contentType: 'application/json; charset=utf-8', body: JSON.stringify(body),
+    status, contentType: 'application/json; charset=utf-8', body: JSON.stringify(status >= 400
+      ? { data: null, error: { message: 'Temporary failure', traceId: 'e2e-trace', ...(body as { error: object }).error } }
+      : { data: body, error: null }),
   })
   await page.route('https://ipv4.icanhazip.com/**', route => route.fulfill({ status: 200, body: '8.8.8.8' }))
   await page.route('**/api/v1/**', async route => {
@@ -39,7 +41,7 @@ async function mockHome(page: Page, options: MockOptions = {}) {
     if (path.endsWith('/genres')) return json(route, paged(options.empty ? [] : ['流行', '电子']))
     if (path.endsWith('/recommendations/daily')) return json(route, { date: '2026-12-06', personalized: false, tracks: items })
     if (path.endsWith('/charts/external')) return json(route, { source: 'netease', items: [] })
-    if (path.endsWith('/charts')) return json(route, { items: options.empty ? [] : [{ id: 'weekly-plays', title: '本周播放榜', description: '', tracks: items.slice(0, 3) }] })
+    if (path.endsWith('/charts')) return json(route, { items: options.empty ? [] : [{ id: 'weekly-plays', title: '本周播放榜', description: '', source: 'internal', metric: 'listeners', computedAtUtc: '2026-12-06T00:00:00Z', entries: [], tracks: items.slice(0, 3) }] })
     if (path.endsWith('/artists')) {
       if (options.failArtistsOnce && !artistsFailed) { artistsFailed = true; return json(route, { error: { code: 'temporary_failure' } }, 503) }
       return json(route, paged(items.map(item => item.artists[0])))
@@ -48,7 +50,7 @@ async function mockHome(page: Page, options: MockOptions = {}) {
     if (path.endsWith('/tracks')) return json(route, paged(items))
     if (path.endsWith('/auth/login') || path.endsWith('/auth/refresh')) return json(route, { accessToken: 'redesign-token', refreshToken: 'redesign-refresh', tokenType: 'Bearer', expiresIn: 3600 })
     if (path === '/api/v1/me') return json(route, { id: 'redesign-user', displayName: 'Shine 测试', email: 'test@example.test', roles: ['user'] })
-    if (path.endsWith('/me/theme')) return json(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null })
+    if (path.endsWith('/me/theme')) return json(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null, wallpaperUrl: null })
     if (path.endsWith('/me/feedback')) return json(route, [])
     if (path.endsWith('/me/notifications/unread-count')) return json(route, { count: 0 })
     return json(route, paged([]))

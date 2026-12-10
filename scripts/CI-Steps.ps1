@@ -269,6 +269,9 @@ function Invoke-CIModule {
         Invoke-CIStep -Name 'App H5 mobile and desktop browser regression' -FilePath yarn -Arguments @('test:e2e') -WorkingDirectory $ciFrontendRoot -TimeoutSeconds 1200
         return
     }
+    Invoke-CIStep -Name "$Module generated runtime response contracts" -FilePath node -Arguments @(
+        '--test', (Join-Path $ciRoot 'scripts/Test-ApiResponseContracts.mjs')
+    ) -WorkingDirectory $ciFrontendRoot -TimeoutSeconds 180
 
     $ciScripts = if ($Module -eq 'app') {
         @('typecheck', 'test:session', 'test:requests', 'test:client-public-ip', 'test:client-local-ip', 'test:music-notification',

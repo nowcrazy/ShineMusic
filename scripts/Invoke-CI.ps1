@@ -97,12 +97,12 @@ else {
                 if ($ciFile -match '\.md$|^docs/') { continue }
                 if ($ciFile -match '^ShineMusicApp/') {
                     $ciSelected.app = $true; $ciSelected.e2e = $true
-                    if ($ciFile -match '/api\.generated\.ts$') { $ciSelected.contracts = $true }
+                    if ($ciFile -match '/api(?:\.validation)?\.generated\.ts$') { $ciSelected.contracts = $true }
                     continue
                 }
                 if ($ciFile -match '^ShineMusicWeb/') {
                     $ciSelected.web = $true
-                    if ($ciFile -match '/api\.generated\.ts$') { $ciSelected.contracts = $true }
+                    if ($ciFile -match '/api(?:\.validation)?\.generated\.ts$') { $ciSelected.contracts = $true }
                     continue
                 }
                 if ($ciFile -match '^ShineMusicApi/') {

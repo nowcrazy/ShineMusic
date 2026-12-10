@@ -86,7 +86,7 @@ public sealed class SessionRevocationTests : IClassFixture<SessionRevocationFact
             clientType = "app"
         });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
-        var issued = await login.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        var issued = await login.Content.ReadApiDataAsync<AuthTokenResponse>();
         Assert.NotNull(issued);
         var firstRow = await _factory.Db.Queryable<RefreshToken>()
             .FirstAsync(token => token.TokenHash == TokenService.HashToken(issued.RefreshToken));
@@ -96,7 +96,7 @@ public sealed class SessionRevocationTests : IClassFixture<SessionRevocationFact
         var refreshAt = DateTime.UtcNow;
         using var refresh = await client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = issued.RefreshToken });
         Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
-        var rotated = await refresh.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        var rotated = await refresh.Content.ReadApiDataAsync<AuthTokenResponse>();
         Assert.NotNull(rotated);
         var rotatedRow = await _factory.Db.Queryable<RefreshToken>()
             .FirstAsync(token => token.TokenHash == TokenService.HashToken(rotated.RefreshToken));
@@ -120,7 +120,7 @@ public sealed class SessionRevocationTests : IClassFixture<SessionRevocationFact
             clientType = "web"
         });
         Assert.Equal(HttpStatusCode.OK, webLogin.StatusCode);
-        var webTokens = await webLogin.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        var webTokens = await webLogin.Content.ReadApiDataAsync<AuthTokenResponse>();
         Assert.NotNull(webTokens);
         var webRow = await _factory.Db.Queryable<RefreshToken>()
             .FirstAsync(token => token.TokenHash == TokenService.HashToken(webTokens.RefreshToken));
@@ -135,7 +135,7 @@ public sealed class SessionRevocationTests : IClassFixture<SessionRevocationFact
             clientType = "app"
         });
         Assert.Equal(HttpStatusCode.OK, adminLogin.StatusCode);
-        var adminTokens = await adminLogin.Content.ReadFromJsonAsync<AuthTokenResponse>();
+        var adminTokens = await adminLogin.Content.ReadApiDataAsync<AuthTokenResponse>();
         Assert.NotNull(adminTokens);
         var adminRow = await _factory.Db.Queryable<RefreshToken>()
             .FirstAsync(token => token.TokenHash == TokenService.HashToken(adminTokens.RefreshToken));

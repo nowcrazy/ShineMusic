@@ -5,6 +5,7 @@ import { ChevronRight, Music2, UserRound } from 'lucide-vue-next'
 import { getGenres } from '@/services/catalog'
 import { API_PREFIX, http } from '@/services/http'
 import type { ApiAlbumSummary, ApiArtistSummary, ApiPageResult } from '@/types/api.generated'
+import { ApiAlbumSummaryContract, ApiArtistSummaryContract, ApiPageResultContract } from '@/services/api-contracts'
 
 const props = defineProps<{
   mode: 'artists' | 'albums' | 'genres'
@@ -41,13 +42,13 @@ async function load(reset = true) {
       count = items.length
     } else if (mode === 'artists') {
       const result = await http.get<ApiPageResult<ApiArtistSummary>>(
-        `${API_PREFIX}/artists?page=${nextPage}&pageSize=${pageSize}`, false,
+        `${API_PREFIX}/artists?page=${nextPage}&pageSize=${pageSize}`, ApiPageResultContract(ApiArtistSummaryContract), false,
       )
       items = result.items.map(item => ({ id: item.id, label: item.name }))
       count = result.total
     } else {
       const result = await http.get<ApiPageResult<ApiAlbumSummary>>(
-        `${API_PREFIX}/albums?page=${nextPage}&pageSize=${pageSize}`, false,
+        `${API_PREFIX}/albums?page=${nextPage}&pageSize=${pageSize}`, ApiPageResultContract(ApiAlbumSummaryContract), false,
       )
       items = result.items.map(item => ({ id: item.id, label: item.title }))
       count = result.total

@@ -13,6 +13,7 @@
 import type { ApiTrack, Track } from '@/types/music'
 import { API_PREFIX, http } from './http'
 import { mapTrack } from './catalog'
+import { ApiTrackContract, contract } from './api-contracts'
 
 /** 每日推荐结果视图模型。 */
 export interface DailyRecommendation {
@@ -28,6 +29,12 @@ interface ApiDailyRecommendation {
   tracks: ApiTrack[]
 }
 
+const DailyRecommendationContract = contract.object<ApiDailyRecommendation>({
+  date: { contract: contract.string },
+  personalized: { contract: contract.boolean },
+  tracks: { contract: contract.array(ApiTrackContract) },
+})
+
 // ============ 模块级内存缓存（stale-while-revalidate）============
 let _dailyCache: DailyRecommendation | null = null
 let _dailyInFlight: Promise<DailyRecommendation> | null = null
@@ -39,6 +46,7 @@ async function fetchDailyRaw(limit?: number): Promise<DailyRecommendation> {
     : `${API_PREFIX}/recommendations/daily?limit=${limit}`
   const data = await http.get<ApiDailyRecommendation>(
     path,
+    DailyRecommendationContract,
     false,
   )
   return {

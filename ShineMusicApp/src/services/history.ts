@@ -9,6 +9,7 @@
 import type { ApiHistoryItem, ApiPageResult, Track } from '@/types/music'
 import { API_PREFIX, http } from './http'
 import { mapTrack } from './catalog'
+import { ApiPageResultContract, ApiHistoryItemContract } from './api-contracts'
 
 /** 播放历史单条（曲目已扁平化映射，供播放器与列表直接消费）。 */
 export interface HistoryEntry {
@@ -29,6 +30,7 @@ export interface HistoryEntry {
 export async function getListeningHistory(page = 1, pageSize = 20) {
   const result = await http.get<ApiPageResult<ApiHistoryItem>>(
     `${API_PREFIX}/me/history?page=${page}&pageSize=${pageSize}`,
+    ApiPageResultContract(ApiHistoryItemContract),
   )
   const items: HistoryEntry[] = result.items.map((item) => ({
     track: mapTrack(item.track),

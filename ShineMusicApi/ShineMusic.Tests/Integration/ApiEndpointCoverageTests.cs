@@ -132,7 +132,7 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
             using var accountResponse = await _host.Client.SendAsync(accountRequest);
             Assert.Equal(HttpStatusCode.OK, accountResponse.StatusCode);
             var accountBody = await accountResponse.Content.ReadAsStringAsync();
-            using var account = JsonDocument.Parse(accountBody);
+            using var account = ApiResponseTestExtensions.ParseApiData(accountBody);
             Assert.True(account.RootElement.GetProperty("configured").GetBoolean());
             Assert.False(account.RootElement.GetProperty("authenticated").GetBoolean());
 
@@ -141,7 +141,7 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
             using var createResponse = await _host.Client.SendAsync(createRequest);
             Assert.Equal(HttpStatusCode.OK, createResponse.StatusCode);
             var createBody = await createResponse.Content.ReadAsStringAsync();
-            using var qr = JsonDocument.Parse(createBody);
+            using var qr = ApiResponseTestExtensions.ParseApiData(createBody);
             var key = qr.RootElement.GetProperty("key").GetString();
             Assert.Equal(NeteaseApiHttpMessageHandler.QrKey, key);
             Assert.StartsWith("data:image/png;base64,", qr.RootElement.GetProperty("qrImage").GetString());
@@ -151,7 +151,7 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
             using var pollResponse = await _host.Client.SendAsync(pollRequest);
             Assert.Equal(HttpStatusCode.OK, pollResponse.StatusCode);
             var pollBody = await pollResponse.Content.ReadAsStringAsync();
-            using var poll = JsonDocument.Parse(pollBody);
+            using var poll = ApiResponseTestExtensions.ParseApiData(pollBody);
             Assert.Equal("waiting", poll.RootElement.GetProperty("status").GetString());
 
             using var disconnectRequest = new HttpRequestMessage(HttpMethod.Delete, accountPath);
@@ -223,7 +223,21 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
         if (response.Content.Headers.ContentType?.MediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) != true)
             return;
         var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
-        try { using var _ = JsonDocument.Parse(body); }
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            Assert.True(root.TryGetProperty("data", out var data), $"{method} {path} has no data field.");
+            Assert.True(root.TryGetProperty("error", out var error), $"{method} {path} has no error field.");
+            if (response.IsSuccessStatusCode) Assert.Equal(JsonValueKind.Null, error.ValueKind);
+            else
+            {
+                Assert.Equal(JsonValueKind.Null, data.ValueKind);
+                Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("code").GetString()));
+                Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("message").GetString()));
+                Assert.False(string.IsNullOrWhiteSpace(error.GetProperty("traceId").GetString()));
+            }
+        }
         catch (JsonException exception)
         {
             Assert.Fail($"{method} {path} returned invalid JSON for {response.StatusCode}: {exception.Message}; body={body}");

@@ -110,7 +110,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         {
             using var response = await client.GetAsync($"/api/v1/admin/logs/operations?query={keyword}&pageSize=1000");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var page = await response.Content.ReadFromJsonAsync<PageResult<OperationAuditItem>>();
+            var page = await response.Content.ReadApiDataAsync<PageResult<OperationAuditItem>>();
             var item = Assert.Single(Assert.IsType<PageResult<OperationAuditItem>>(page).Items, row => row.Id == saved.Id);
             Assert.Equal(saved.PublicIpv4, item.PublicIpv4);
             Assert.Equal(saved.LocalIpv4, item.LocalIpv4);
@@ -128,7 +128,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         {
             using var response = await client.GetAsync($"/api/v1/admin/logs/login?query={keyword}&pageSize=1000");
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var page = await response.Content.ReadFromJsonAsync<PageResult<LoginAuditItem>>();
+            var page = await response.Content.ReadApiDataAsync<PageResult<LoginAuditItem>>();
             var item = Assert.Single(Assert.IsType<PageResult<LoginAuditItem>>(page).Items, row => row.Id == login.Id);
             Assert.Equal(login.PublicIpv4, item.PublicIpv4);
             Assert.Equal(login.LocalIpv4, item.LocalIpv4);
@@ -143,7 +143,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
         };
         await factory.Db.Insertable(legacy).ExecuteCommandAsync();
         using var legacyResponse = await client.GetAsync($"/api/v1/admin/logs/login?query={legacy.Login}");
-        var legacyPage = await legacyResponse.Content.ReadFromJsonAsync<PageResult<LoginAuditItem>>();
+        var legacyPage = await legacyResponse.Content.ReadApiDataAsync<PageResult<LoginAuditItem>>();
         Assert.Null(Assert.Single(Assert.IsType<PageResult<LoginAuditItem>>(legacyPage).Items).PublicIpv4);
         Assert.Null(Assert.Single(legacyPage.Items).LocalIpv4);
         var legacyItem = Assert.Single(legacyPage.Items);
@@ -164,7 +164,7 @@ public sealed class PublicIpv4AuditIntegrationTests(SessionRevocationFactory fac
                 TraceId = "legacy", LocalIpv4 = single, LocalIpv4sJson = null
             };
             await factory.Db.Insertable(legacyOperation).ExecuteCommandAsync();
-            var operationPage = await client.GetFromJsonAsync<PageResult<OperationAuditItem>>(
+            var operationPage = await client.GetApiDataAsync<PageResult<OperationAuditItem>>(
                 $"/api/v1/admin/logs/operations?query={legacyOperation.ResourceId}");
             var operationItem = Assert.Single(operationPage!.Items);
             Assert.Equal(single is null ? Array.Empty<string>() : new[] { single }, operationItem.LocalIpv4s);

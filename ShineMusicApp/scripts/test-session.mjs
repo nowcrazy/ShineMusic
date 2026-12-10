@@ -13,14 +13,19 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import ts from 'typescript'
 import * as Vue from 'vue'
+import { apiContracts, successEnvelope, errorEnvelope } from './api-contract-fixtures.mjs'
+
+const trackPageContract = apiContracts.ApiPageResultContract(apiContracts.ApiTrackContract)
+const playlistPageContract = apiContracts.ApiPageResultContract(apiContracts.ApiPlaylistSummaryContract)
+const emptyPage = () => ({ items: [], page: 1, pageSize: 100, total: 0 })
 
 const servicesDir = fileURLToPath(new URL('../src/services/', import.meta.url))
 const activeSessions = new Set()
 const origin = 'https://session.test'
-const ok = (data = {}, status = 200) => ({ status, data })
-const rejected = (status, code = 'authentication_failed') => ok({ error: { code, message: code } }, status)
+const ok = (data = {}, status = 200) => ({ status, data: status === 204 ? undefined : successEnvelope(data) })
+const rejected = (status, code = 'authentication_failed') => ({ status, data: errorEnvelope(code) })
 const user = id => ({ id, email: `${id}@example.test`, displayName: id, roles: ['user'] })
-const tokenPair = id => ({ accessToken: `access-${id}`, refreshToken: `refresh-${id}` })
+const tokenPair = id => ({ accessToken: `access-${id}`, refreshToken: `refresh-${id}`, tokenType: 'Bearer', expiresIn: 3600 })
 const deferred = () => {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
@@ -53,6 +58,7 @@ function harness({ libraryHttp, realVueAndCollections = false, withoutUrl = fals
       watch: () => () => {},
     },
     '@/locale': { t: key => key },
+    '@/types/api.validation.generated': apiContracts,
     './client-public-ip': {
       detectPublicIpv4: async () => null,
       cachedPublicIpv4: () => null,
@@ -147,7 +153,7 @@ function harness({ libraryHttp, realVueAndCollections = false, withoutUrl = fals
     respond = request => {
       if (request.pathname === '/api/v1/auth/login') return ok(tokenPair(id))
       if (request.pathname === '/api/v1/me') return ok(user(id))
-      if (request.pathname === '/api/v1/auth/logout') return ok()
+      if (request.pathname === '/api/v1/auth/logout') return ok(undefined, 204)
       throw new Error(`Unexpected request ${request.pathname}`)
     }
     await session.login(`${id}@example.test`, 'test-password')
@@ -176,8 +182,8 @@ test('App login and server changes work without browser URL or Array.at globals'
   h.http.setApiBaseOverride('HTTPS://NODE.TAIL78B610.TS.NET:443/')
   assert.equal(h.http.currentApiBase(), 'https://node.tail78b610.ts.net')
   assert.equal(h.tokens.getAccessToken(), '')
-  h.setRespond(() => ok())
-  await h.http.http.get('/health', false)
+  h.setRespond(() => ok({ status: 'ok' }))
+  await h.http.http.get('/health', apiContracts.ApiHealthStatusContract, false)
   assert.equal(h.requests.at(-1).url, 'https://node.tail78b610.ts.net/health')
 })
 
@@ -200,14 +206,14 @@ for (const [name, urlImplementation] of incompleteUrlImplementations) {
     assert.equal(h.requests[1].header.Authorization, 'Bearer access-A')
     const before = h.requests.length
     for (const address of ['https://session.test.evil/api/v1/me', 'http://session.test/api/v1/me', 'https://session.test:444/api/v1/me', 'https://session.test@evil.test/api/v1/me']) {
-      await assert.rejects(h.http.http.get(address), error => ['untrusted_origin', 'invalid_url'].includes(error.code))
+      await assert.rejects(h.http.http.get(address, apiContracts.ApiCurrentUserContract), error => ['untrusted_origin', 'invalid_url'].includes(error.code))
     }
     assert.equal(h.requests.length, before)
     h.http.setApiBaseOverride('HTTPS://NODE.TAIL78B610.TS.NET:443/')
     assert.equal(h.http.currentApiBase(), 'https://node.tail78b610.ts.net')
     assert.equal(h.tokens.getAccessToken(), '')
-    h.setRespond(() => ok())
-    await h.http.http.get('/health', false)
+    h.setRespond(() => ok({ status: 'ok' }))
+    await h.http.http.get('/health', apiContracts.ApiHealthStatusContract, false)
     assert.equal(h.requests.at(-1).url, 'https://node.tail78b610.ts.net/health')
     assert.equal(h.parseHttpUrl('../login', 'https://node.tail78b610.ts.net/api/v1/me').href, 'https://node.tail78b610.ts.net/api/login')
   })
@@ -218,7 +224,7 @@ test('App fallback preserves origin isolation before dispatch', async () => {
   await h.authenticate('A')
   const before = h.requests.length
   for (const address of ['https://session.test.evil/api/v1/me', 'http://session.test/api/v1/me', 'https://session.test:444/api/v1/me', 'https://session.test@evil.test/api/v1/me', 'https://session.test\\@evil.test/api/v1/me']) {
-    await assert.rejects(h.http.http.get(address), error => ['untrusted_origin', 'invalid_url'].includes(error.code))
+    await assert.rejects(h.http.http.get(address, apiContracts.ApiCurrentUserContract), error => ['untrusted_origin', 'invalid_url'].includes(error.code))
   }
   assert.equal(h.requests.length, before)
   for (const address of ['https://user:secret@session.test', 'https://session.test/path', 'https://session.test?query=1', 'http://127.1', 'http://0x7f000001']) {
@@ -254,7 +260,7 @@ test('offline startup retains credentials and blocks authenticated actions', asy
   assert.equal(h.session.isAuthenticated.value, false)
   assert.equal(h.session.currentUser.value, null)
   const before = h.requests.length
-  await assert.rejects(h.http.http.get('/api/v1/me/favorites'))
+  await assert.rejects(h.http.http.get('/api/v1/me/favorites', trackPageContract))
   assert.equal(h.requests.length, before, 'the guard must block protected requests before dispatch')
 })
 
@@ -268,12 +274,12 @@ test('App login requests the App-specific persistent-session policy', async () =
     if (request.pathname === '/api/v1/me/favorites') {
       return request.header.Authorization === 'Bearer access-A'
         ? rejected(401)
-        : ok({ favoriteIds: [] })
+        : ok(emptyPage())
     }
     if (request.pathname === '/api/v1/auth/refresh') return ok(tokenPair('B'))
     throw new Error(`Unexpected request ${request.pathname}`)
   })
-  await h.http.http.get('/api/v1/me/favorites')
+  await h.http.http.get('/api/v1/me/favorites', trackPageContract)
   const refreshRequest = h.requests.find(request => request.pathname === '/api/v1/auth/refresh')
   assert.equal(refreshRequest?.data?.clientType, 'app')
 })
@@ -297,7 +303,7 @@ for (const failure of ['network', '503']) {
       if (failure === 'network') throw new Error('offline')
       return rejected(503, 'temporary_failure')
     })
-    await assert.rejects(h.http.http.get('/api/v1/me/playlists'), error => error.status === (failure === 'network' ? 0 : 503))
+    await assert.rejects(h.http.http.get('/api/v1/me/playlists', playlistPageContract), error => error.status === (failure === 'network' ? 0 : 503))
     assert.equal(h.session.sessionStatus.value, 'unavailable')
     assert.equal(h.session.isAuthenticated.value, false)
     assert.equal(h.session.currentUser.value, null)
@@ -311,7 +317,7 @@ test('refresh 503 propagates the real error instead of the original 401', async 
   await h.authenticate()
   h.setRespond(request => request.pathname === '/api/v1/auth/refresh'
     ? rejected(503, 'refresh_unavailable') : rejected(401))
-  await assert.rejects(h.http.http.get('/api/v1/me/favorites'), error => error.status === 503 && error.code === 'refresh_unavailable')
+  await assert.rejects(h.http.http.get('/api/v1/me/favorites', trackPageContract), error => error.status === 503 && error.code === 'refresh_unavailable')
   assert.equal(h.tokens.getRefreshToken(), 'refresh-A')
   assert.equal(h.session.sessionStatus.value, 'unavailable')
   assert.equal(h.session.isAuthenticated.value, false)
@@ -324,7 +330,7 @@ test('refresh network failure retains tokens and reports a network error', async
     if (request.pathname === '/api/v1/auth/refresh') throw new Error('refresh offline')
     return rejected(401)
   })
-  await assert.rejects(h.http.http.get('/api/v1/me/favorites'), error => error.status === 0 && error.code === 'network_error')
+  await assert.rejects(h.http.http.get('/api/v1/me/favorites', trackPageContract), error => error.status === 0 && error.code === 'network_error')
   assert.equal(h.tokens.getRefreshToken(), 'refresh-A')
   assert.equal(h.session.sessionStatus.value, 'unavailable')
 })
@@ -349,7 +355,7 @@ test('explicit refresh rejection ends the session and clears personal state', as
   h.library.favoriteIds.value = new Set(['private-A'])
   const resetCount = h.resets.get('notifications') ?? 0
   h.setRespond(() => rejected(401))
-  await assert.rejects(h.http.http.get('/api/v1/me/favorites'))
+  await assert.rejects(h.http.http.get('/api/v1/me/favorites', trackPageContract))
   assert.equal(h.tokens.hasSession(), false)
   assert.equal(h.session.sessionStatus.value, 'anonymous')
   assert.equal(h.session.currentUser.value, null)
@@ -363,7 +369,7 @@ test('access-token-only 401 clears the session without attempting refresh', asyn
   h.tokens.saveTokens('access-A', '', origin)
   h.setRespond(() => rejected(401))
   const before = h.requests.length
-  await assert.rejects(h.http.http.get('/api/v1/me/playlists'), error => error.status === 401)
+  await assert.rejects(h.http.http.get('/api/v1/me/playlists', playlistPageContract), error => error.status === 401)
   assert.equal(h.requests.length, before + 1)
   assert.equal(h.tokens.hasSession(), false)
   assert.equal(h.session.sessionStatus.value, 'anonymous')
@@ -380,7 +386,7 @@ test('a replayed request returning 401 after a successful refresh clears the ses
     attempts++
     return rejected(401)
   })
-  await assert.rejects(h.http.http.get('/api/v1/me/playlists'), error => error.status === 401)
+  await assert.rejects(h.http.http.get('/api/v1/me/playlists', playlistPageContract), error => error.status === 401)
   assert.equal(refreshes, 1)
   assert.equal(attempts, 2)
   assert.equal(h.tokens.hasSession(), false)
@@ -475,16 +481,16 @@ test('concurrent 401 responses share one refresh and retry with the new token', 
   let refreshCount = 0
   h.setRespond(request => {
     if (request.pathname === '/api/v1/auth/refresh') { refreshCount++; return refresh.promise }
-    return request.header.Authorization === 'Bearer access-new' ? ok({ success: true }) : rejected(401)
+    return request.header.Authorization === 'Bearer access-new' ? ok(emptyPage()) : rejected(401)
   })
-  const first = h.http.http.get('/api/v1/me/favorites')
-  const second = h.http.http.get('/api/v1/me/playlists')
+  const first = h.http.http.get('/api/v1/me/favorites', trackPageContract)
+  const second = h.http.http.get('/api/v1/me/playlists', playlistPageContract)
   await until(() => refreshCount > 0, 'shared refresh')
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(refreshCount, 1)
   refresh.resolve(ok(tokenPair('new')))
   const values = await Promise.all([first, second])
-  assert.ok(values.every(value => value.success === true))
+  assert.ok(values.every(value => value.items.length === 0 && value.total === 0))
   assert.equal(refreshCount, 1)
   assert.equal(h.tokens.getRefreshToken(), 'refresh-new')
 })
@@ -561,4 +567,72 @@ test('an old failed optimistic update cannot roll back the next account favorite
   assert.ok((await pending).error)
   assert.deepEqual([...h.library.favoriteIds.value], ['same-track'])
   assert.equal(h.library.favoritesTotal.value, 1)
+})
+
+test('JSON responses require both envelope fields and validate nested DTOs without leaking data', async () => {
+  const h = harness()
+  const track = { id: 'track', title: 'Track', artists: [{ id: 'artist', name: 'Artist' }], genres: ['Pop'] }
+  const page = { ...emptyPage(), items: [track], total: 1 }
+  const malformed = [
+    page,
+    { data: page },
+    { error: null },
+    { data: page, error: {} },
+    successEnvelope({ ...page, items: [{ ...track, artists: [{ id: 'artist', name: 123 }] }] }),
+    successEnvelope({ ...page, items: [{ ...track, genres: 'private-secret-payload' }] }),
+    successEnvelope({ ...page, total: '1' }),
+    '<html>private-secret-payload</html>',
+  ]
+  for (const body of malformed) {
+    h.setRespond(() => ({ status: 200, data: body }))
+    await assert.rejects(h.http.http.get('/api/v1/tracks', trackPageContract, false), error =>
+      error instanceof h.http.ApiError && error.status === 200 && error.code === 'invalid_response' &&
+      error.message === 'services.invalidResponse' && !String(error).includes('private-secret-payload'))
+  }
+  h.setRespond(() => ok({ ...page, futureField: true }))
+  assert.equal((await h.http.http.get('/api/v1/tracks', trackPageContract, false)).items[0].id, 'track')
+})
+
+test('error envelopes validate both discriminator fields and the error detail', async () => {
+  const h = harness()
+  for (const body of [
+    { error: { code: 'failed', message: 'secret', traceId: 'trace' } },
+    { data: {}, error: { code: 'failed', message: 'secret', traceId: 'trace' } },
+    { data: null, error: { code: 'failed', message: 9, traceId: 'trace' } },
+    { data: null, error: { code: 'failed', message: 'secret' } },
+    { data: null, error: null },
+  ]) {
+    h.setRespond(() => ({ status: 422, data: body }))
+    await assert.rejects(h.http.http.get('/api/v1/tracks', trackPageContract, false), error =>
+      error.status === 422 && error.code === 'invalid_response' && error.message === 'services.invalidResponse')
+  }
+  h.setRespond(() => ({ status: 422, data: errorEnvelope('validation_error', 'Invalid title', 'trace-422') }))
+  await assert.rejects(h.http.http.get('/api/v1/tracks', trackPageContract, false), error =>
+    error.status === 422 && error.code === 'validation_error' && error.traceId === 'trace-422')
+})
+
+test('204 accepts only an empty body and an explicitly empty response contract', async () => {
+  const h = harness()
+  for (const data of [undefined, '', null]) {
+    h.setRespond(() => ({ status: 204, data }))
+    assert.equal(await h.http.http.delete('/api/v1/test', apiContracts.contract.empty, false), undefined)
+  }
+  h.setRespond(() => ({ status: 204, data: successEnvelope({}) }))
+  await assert.rejects(h.http.http.delete('/api/v1/test', apiContracts.contract.empty, false), error => error.code === 'invalid_response')
+  h.setRespond(() => ({ status: 204, data: '' }))
+  await assert.rejects(h.http.http.get('/health', apiContracts.ApiHealthStatusContract, false), error => error.code === 'invalid_response')
+  h.setRespond(() => ok({}))
+  await assert.rejects(h.http.http.delete('/api/v1/test', apiContracts.contract.empty, false), error => error.code === 'invalid_response')
+  h.setRespond(() => ok(null))
+  await assert.rejects(h.http.http.delete('/api/v1/test', apiContracts.contract.empty, false), error => error.code === 'invalid_response')
+})
+
+test('health unwraps the generated DTO and rejects SPA fallback and legacy payloads', async () => {
+  const h = harness()
+  h.setRespond(() => ok({ status: 'ok' }))
+  assert.equal((await h.http.http.get('/health', apiContracts.ApiHealthStatusContract, false)).status, 'ok')
+  for (const data of ['<!doctype html>', { status: 'ok' }, successEnvelope({ status: true })]) {
+    h.setRespond(() => ({ status: 200, data }))
+    await assert.rejects(h.http.http.get('/health', apiContracts.ApiHealthStatusContract, false), error => error.code === 'invalid_response')
+  }
 })

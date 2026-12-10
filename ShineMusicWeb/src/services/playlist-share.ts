@@ -1,6 +1,7 @@
 import type { ApiPlaylistDetail } from '@/types/music'
 import type { ApiPlaylistShare } from '@/types/api.generated'
 import { API_PREFIX, assertSessionRevisionCurrent, captureSessionRevision, currentApiBase, http } from './http'
+import { ApiPlaylistDetailContract, ApiPlaylistShareContract } from '@/types/api.validation.generated'
 
 export type PlaylistShareResult = ApiPlaylistShare
 
@@ -25,13 +26,13 @@ export function playlistShareLink(sharePath: string): string {
 
 /** Owner-only on the server; callers offer this only for the current user's own playlists. */
 export async function createPlaylistShare(playlistId: string): Promise<PlaylistShareResult> {
-  return http.post<PlaylistShareResult>(`${API_PREFIX}/me/playlists/${encodeURIComponent(playlistId)}/share`)
+  return http.post<PlaylistShareResult>(`${API_PREFIX}/me/playlists/${encodeURIComponent(playlistId)}/share`, ApiPlaylistShareContract)
 }
 
 /** Uses the existing authenticated PlaylistDetailDto, including published tracks and pending rows. */
 export async function getPlaylistShare(token: string): Promise<ApiPlaylistDetail> {
   const revision = captureSessionRevision()
-  const detail = await http.get<ApiPlaylistDetail>(`${API_PREFIX}/playlist-shares/${encodeURIComponent(token)}`)
+  const detail = await http.get<ApiPlaylistDetail>(`${API_PREFIX}/playlist-shares/${encodeURIComponent(token)}`, ApiPlaylistDetailContract)
   assertSessionRevisionCurrent(revision)
   return detail
 }

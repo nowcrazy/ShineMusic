@@ -182,6 +182,18 @@ public sealed class ApiProbeTests
         Assert.Empty(handler.StreamRanges);
     }
 
+    [Fact]
+    public async Task Smoke_rejects_successful_legacy_json_without_the_response_envelope()
+    {
+        using var handler = new FakeApiHandler { LegacyEnvelope = true };
+        using var client = CreateClient(handler);
+        using var output = new StringWriter(CultureInfo.InvariantCulture);
+        var result = await new ProbeRunner(client, output, Credentials()).RunSmokeAsync();
+
+        Assert.Equal(1, result);
+        Assert.Contains("响应不符合统一 JSON", output.ToString(), StringComparison.Ordinal);
+    }
+
     private static ProbeOptions Credentials(string? audioPath = null) => new(
         Username: "test-admin", Password: Password, TestAudio: audioPath,
         PollTimeout: TimeSpan.FromSeconds(2), PollInterval: TimeSpan.FromMilliseconds(1));
@@ -207,6 +219,7 @@ public sealed class ApiProbeTests
         public List<SeenRequest> Requests { get; } = [];
         public List<string?> StreamRanges { get; } = [];
         public bool RejectLogin { get; init; }
+        public bool LegacyEnvelope { get; init; }
         public bool MissingTrackId { get; init; }
         public bool PollBeforeReady { get; init; }
         public bool ReusedUpload { get; init; }
@@ -247,7 +260,7 @@ public sealed class ApiProbeTests
             {
                 var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
                 playlistName = body?["name"]?.GetValue<string>() ?? playlistName;
-                return Json(HttpStatusCode.Created, "{\"data\":{\"playlistId\":\"test-playlist\"}}");
+                return Json(HttpStatusCode.Created, "{\"playlistId\":\"test-playlist\"}");
             }
             if (path == "/api/v1/me/playlists")
                 return Json(HttpStatusCode.OK, new JsonObject { ["items"] = new JsonArray(new JsonObject { ["id"] = "test-playlist", ["name"] = playlistName }) }.ToJsonString());
@@ -298,9 +311,22 @@ public sealed class ApiProbeTests
             return Json(HttpStatusCode.OK, "{}");
         }
 
-        private static HttpResponseMessage Json(HttpStatusCode status, string body) => new(status)
+        private HttpResponseMessage Json(HttpStatusCode status, string body)
         {
-            Content = new StringContent(body, Encoding.UTF8, "application/json")
-        };
+            if (status != HttpStatusCode.NoContent && !LegacyEnvelope)
+            {
+                var payload = JsonNode.Parse(body);
+                var error = (int)status >= 400 ? new JsonObject
+                {
+                    ["code"] = status == HttpStatusCode.Unauthorized ? "authentication_required" : "internal_error",
+                    ["message"] = "Synthetic request failed.", ["traceId"] = "test-trace"
+                } : null;
+                body = new JsonObject { ["data"] = error is null ? payload : null, ["error"] = error }.ToJsonString();
+            }
+            return new HttpResponseMessage(status)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+        }
     }
 }

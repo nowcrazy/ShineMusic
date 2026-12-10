@@ -7,6 +7,7 @@
  * - POST /import  导入生成新歌单
  */
 import { API_PREFIX, request } from './http'
+import { ApiPlaylistDownloadQueueContract, ApiPlaylistImportResponseContract, ApiPlaylistRematchContract, contract } from '@/types/api.validation.generated'
 
 /** 平台标识（与后端 IPlaylistParser.Platform 对齐） */
 export type PlaylistImportPlatform = 'netease' | 'qqmusic' | 'kuwo' | 'kugou' | 'ytmusic' | 'shinemusic'
@@ -71,9 +72,20 @@ export interface PlaylistRematchResult {
   unchanged: number
 }
 
+const playlistPreviewTrackContract = contract.object<PlaylistImportPreviewTrack>({
+  title: { contract: contract.string }, artists: { contract: contract.array(contract.string) },
+  albumTitle: { contract: contract.nullable(contract.string) }, durationMs: { contract: contract.nullable(contract.number) },
+  matched: { contract: contract.boolean }, matchedTrackId: { contract: contract.nullable(contract.string) },
+})
+const playlistParseContract = contract.object<PlaylistImportParseResult>({
+  platform: { contract: contract.string }, name: { contract: contract.string }, coverUrl: { contract: contract.nullable(contract.string) },
+  total: { contract: contract.number }, tracks: { contract: contract.array(playlistPreviewTrackContract) },
+  snapshotId: { contract: contract.nullable(contract.string), optional: true },
+})
+
 /** 解析歌单预览（外部平台请求较慢，超时放宽到 60s）。 */
 export async function parsePlaylistImport(url: string): Promise<PlaylistImportParseResult> {
-  return request<PlaylistImportParseResult>('POST', `${API_PREFIX}/me/playlist-imports/parse`, { url }, {
+  return request<PlaylistImportParseResult>('POST', `${API_PREFIX}/me/playlist-imports/parse`, playlistParseContract, { url }, {
     timeoutMs: 60000,
   })
 }
@@ -84,7 +96,7 @@ export async function queuePlaylistDownloads(
   selectedIndices: number[],
   snapshotId?: string | null,
 ): Promise<PlaylistDownloadQueueResult> {
-  return request<PlaylistDownloadQueueResult>('POST', `${API_PREFIX}/me/playlist-imports/queue`, { url, selectedIndices, snapshotId }, {
+  return request<PlaylistDownloadQueueResult>('POST', `${API_PREFIX}/me/playlist-imports/queue`, ApiPlaylistDownloadQueueContract, { url, selectedIndices, snapshotId }, {
     timeoutMs: 120000,
   })
 }
@@ -102,7 +114,7 @@ export async function importPlaylist(
   name?: string,
   downloadMissing = true,
 ): Promise<PlaylistImportResult> {
-  return request<PlaylistImportResult>('POST', `${API_PREFIX}/me/playlist-imports/import`, {
+  return request<PlaylistImportResult>('POST', `${API_PREFIX}/me/playlist-imports/import`, ApiPlaylistImportResponseContract, {
     url,
     name,
     downloadMissing,
@@ -121,6 +133,7 @@ export async function rematchPlaylist(playlistId: string): Promise<PlaylistRemat
   return request<PlaylistRematchResult>(
     'POST',
     `${API_PREFIX}/me/playlist-imports/playlists/${playlistId}/rematch`,
+    ApiPlaylistRematchContract,
     undefined,
     { timeoutMs: 120000 },
   )

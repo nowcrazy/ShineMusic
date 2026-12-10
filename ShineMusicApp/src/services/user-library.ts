@@ -24,6 +24,7 @@ import type { ApiUserUploadBatch } from '@/types/api.generated'
 import { API_PREFIX, assertApiContextCurrent, captureApiContext, http } from './http'
 import { uploadApiFile } from './file-requests'
 import { t } from '@/locale'
+import { ApiPageResultContract, ApiPrecheckResponseContract, ApiUserLibraryItemContract, ApiUserUploadBatchContract, ApiUserUploadResponseContract, contract } from './api-contracts'
 
 // ---- 我的曲库状态（module 级单例，全局共享） ----
 // 已引用曲目列表（后端 UserLibraryItemDto 原样，页面侧按需映射）
@@ -43,7 +44,7 @@ let myLibraryGeneration = 0
  */
 export async function precheckUploads(files: ApiPrecheckRequest['files']): Promise<ApiPrecheckResponse> {
   const context = captureApiContext()
-  const result = await http.post<ApiPrecheckResponse>(`${API_PREFIX}/me/uploads/precheck`, { files })
+  const result = await http.post<ApiPrecheckResponse>(`${API_PREFIX}/me/uploads/precheck`, ApiPrecheckResponseContract, { files })
   assertApiContextCurrent(context)
   return result
 }
@@ -65,26 +66,22 @@ export async function uploadFiles(
   participatesInPublicReview = false,
 ): Promise<ApiUserUploadResponse> {
   const context = captureApiContext()
-  const response = await uploadApiFile<ApiUserUploadResponse>(`${API_PREFIX}/me/uploads`, {
+  const response = await uploadApiFile<ApiUserUploadResponse>(`${API_PREFIX}/me/uploads`, ApiUserUploadResponseContract, {
     name: 'files',
     files: files.map(file => ({ name: file.name, uri: file.path })),
     formData: { participatesInPublicReview: String(participatesInPublicReview) },
     timeoutMs: 120000,
     retry: !retry,
     timeoutMessage: t('libraryPage.uploadTimeout'),
-    parseMessage: t('services.uploadSuccessButParseFailed'),
   }, context)
   assertApiContextCurrent(context)
-  if (!response || !Array.isArray(response.referenced) || !Array.isArray(response.queued) || !Array.isArray(response.rejected)) {
-    throw new Error(t('services.uploadSuccessButParseFailed'))
-  }
   return response
 }
 
 /** 查询本人的上传批次，区分文件已接收与后台处理完成。 */
 export function getUploadBatch(batchId: string): Promise<ApiUserUploadBatch> {
   const context = captureApiContext()
-  return http.get<ApiUserUploadBatch>(`${API_PREFIX}/me/uploads/${encodeURIComponent(batchId)}`).then((result) => {
+  return http.get<ApiUserUploadBatch>(`${API_PREFIX}/me/uploads/${encodeURIComponent(batchId)}`, ApiUserUploadBatchContract).then((result) => {
     assertApiContextCurrent(context)
     return result
   })
@@ -99,7 +96,7 @@ export function getUploadBatch(batchId: string): Promise<ApiUserUploadBatch> {
  */
 export async function addToLibrary(trackIds: string[]) {
   const context = captureApiContext()
-  const result = await http.post<void>(`${API_PREFIX}/me/library`, { trackIds })
+  const result = await http.post<void>(`${API_PREFIX}/me/library`, contract.empty, { trackIds })
   assertApiContextCurrent(context)
   return result
 }
@@ -119,15 +116,10 @@ export async function loadMyLibrary(force = false) {
   const context = captureApiContext()
   myLibraryLoading.value = true
   try {
-    const result = await http.get<{
-      items: ApiUserLibraryItem[]
-      page: number
-      pageSize: number
-      total: number
-    }>(`${API_PREFIX}/me/library?pageSize=200`)
+    const result = await http.get(`${API_PREFIX}/me/library?pageSize=200`, ApiPageResultContract(ApiUserLibraryItemContract))
     assertApiContextCurrent(context)
     if (generation === myLibraryGeneration) {
-      myLibraryItems.value = result.items
+      myLibraryItems.value = [...result.items]
       myLibraryLoaded.value = true
     }
   } finally {
@@ -145,7 +137,7 @@ export async function loadMyLibrary(force = false) {
 export async function removeFromLibrary(trackId: string) {
   const context = captureApiContext()
   const generation = myLibraryGeneration
-  await http.delete(`${API_PREFIX}/me/library/${trackId}`)
+  await http.delete(`${API_PREFIX}/me/library/${trackId}`, contract.empty)
   assertApiContextCurrent(context)
   if (generation === myLibraryGeneration) {
     myLibraryItems.value = myLibraryItems.value.filter((item) => item.trackId !== trackId)

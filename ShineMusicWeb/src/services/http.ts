@@ -19,6 +19,7 @@ import { clientInfoHeaders } from './client-info'
 import { detectPublicIpv4 } from './client-public-ip'
 import { detectLocalIpv4 } from './client-local-ip'
 import { detectDirectIp } from './client-direct-ip'
+import { ApiErrorDetailContract, contract, parseApiErrorResponse, parseApiResponse, type ApiContract } from '@/types/api.validation.generated'
 
 // A revision identifies one local authentication attempt, including anonymous
 // attempts. Token rotation intentionally keeps the same revision.
@@ -79,10 +80,6 @@ export async function fetchWithSession(url: string, options: RequestInit = {}, r
     response = await send()
     assertCurrent()
   }
-  if (response.status === 401) {
-    unauthorizedHandler?.()
-    throw new ApiError(401, 'unauthorized', '登录凭据已失效，请重新登录')
-  } else if (response.status >= 500) unavailableHandler?.()
   for (const method of ['arrayBuffer', 'blob', 'formData', 'json', 'text'] as const) {
     const read = response[method].bind(response)
     Object.defineProperty(response, method, { value: async () => {
@@ -91,6 +88,15 @@ export async function fetchWithSession(url: string, options: RequestInit = {}, r
       assertCurrent()
       return value
     } })
+  }
+  if (response.status < 200 || response.status >= 300) {
+    // Read errors before the handler can invalidate this session revision.
+    let failure: unknown
+    try { await readJsonResponse(response, contract.empty, revision) } catch (error) { failure = error }
+    assertCurrent()
+    if (response.status === 401) unauthorizedHandler?.()
+    else if (response.status >= 500) unavailableHandler?.()
+    throw failure ?? new ApiError(response.status, 'invalid_response', '服务器响应格式异常，请稍后重试')
   }
   return response
 }
@@ -109,10 +115,22 @@ export const API_BASE_URL: string =
 /** 用户自定义服务器地址的本地存储键（设置页写入；删除该键即恢复内置地址） */
 export const SERVER_BASE_STORAGE_KEY = 'sm-server-base'
 
-/** 规范化服务器地址：去空白与尾部斜杠，未带协议时补 http:// */
+/** 规范化服务器源地址：仅允许协议、主机与可选端口。 */
 function normalizeServerBase(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '')
-  return !trimmed || /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  let parsed: URL
+  try {
+    parsed = new URL(candidate)
+  } catch {
+    throw new Error(t('services.invalidServerAddress'))
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+      (parsed.pathname !== '/' && parsed.pathname !== '') || parsed.search || parsed.hash) {
+    throw new Error(t('services.serverOriginOnly'))
+  }
+  return parsed.origin
 }
 
 /** 运行时覆盖地址：设置页保存后立即生效，无需重启 App */
@@ -133,7 +151,7 @@ function loadServerOverride() {
 /** 当前生效的服务器地址：用户自定义 > 构建期内置 */
 export function currentApiBase(): string {
   loadServerOverride()
-  return overrideBase || API_BASE_URL
+  return overrideBase || API_BASE_URL.replace(/\/+$/, '')
 }
 
 /** 读取用户自定义地址（设置页回显用），未自定义时为空串 */
@@ -232,34 +250,50 @@ function assertApiRequestUrl(url: string, base = currentApiBase()): void {
   }
 }
 
-/** Parse upload JSON and backend errors once, preserving the session boundary. */
-export async function readJsonResponse<T>(response: Response, revision = captureSessionRevision()): Promise<T> {
+/** Validate the wire envelope and payload before exposing a response to callers. */
+export function parseResponse<T>(status: number, body: unknown, valueContract: ApiContract<T>): T {
+  try {
+    if (status < 200 || status >= 300) {
+      const detail = parseApiErrorResponse(body, ApiErrorDetailContract)
+      throw new ApiError(status, detail.code, detail.message, detail.traceId)
+    }
+    if (status === 204) {
+      // uni.request represents an empty body as either an empty string or undefined.
+      if (body !== undefined && body !== '') throw new Error('Unexpected response body')
+      valueContract.check(undefined, '$.data')
+      return undefined as T
+    }
+    return parseApiResponse(body, valueContract)
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    // Never expose the received payload or contract diagnostics to the page.
+    throw new ApiError(status, 'invalid_response', '服务器响应格式异常，请稍后重试')
+  }
+}
+
+/** Upload and fetch JSON use the same validation and session boundary as uni.request. */
+export async function readJsonResponse<T>(response: Response, valueContract: ApiContract<T>, revision = captureSessionRevision()): Promise<T> {
   let body: unknown
-  try { body = await response.json() } catch {
-    assertSessionRevisionCurrent(revision)
-    if (response.ok) throw new ApiError(response.status, 'invalid_response', t('services.uploadResponseParseFailed'))
+  if (response.status !== 204) {
+    try { body = await response.json() } catch (error) {
+      assertSessionRevisionCurrent(revision)
+      if ((error as { name?: string })?.name === 'AbortError') throw error
+      throw new ApiError(response.status, 'invalid_response', '服务器响应格式异常，请稍后重试')
+    }
   }
   assertSessionRevisionCurrent(revision)
-  if (!response.ok) {
-    const detail = (body as ErrorBody | undefined)?.error
-    throw new ApiError(response.status, detail?.code || 'internal_error',
-      detail?.message || t('services.requestFailed', { status: response.status }), detail?.traceId)
-  }
-  return body as T
+  return parseResponse(response.status, body, valueContract)
 }
 
 /** Authenticated binary read; object URL ownership belongs to the caller. */
 export async function downloadBlob(path: string, revision = captureSessionRevision(), signal?: AbortSignal): Promise<Blob> {
   const response = await fetchWithSession(resolveUrl(path), { signal }, revision)
-  if (!response.ok) await readJsonResponse<never>(response, revision)
+  if (!response.ok) await readJsonResponse(response, contract.empty, revision)
   const blob = await response.blob()
   assertSessionRevisionCurrent(revision)
   return blob
 }
 
-interface ErrorBody {
-  error?: { code?: string; message?: string; traceId?: string }
-}
 
 /**
  * 执行单次 uni.request（Promise 化），负责内容类型与鉴权头注入。
@@ -316,8 +350,8 @@ export async function refreshAccessToken(): Promise<boolean> {
  * 1. 发送请求；
  * 2. 若响应为 401、此前未重试过、请求带鉴权、本地存在 refresh token 且已注册刷新器，
  *    则调用刷新器；刷新成功后以 _retry: true 递归重放同一请求（只重试一次）；
- * 3. 状态码不在 2xx 区间时，解析后端 { error: { code, message, traceId } } 错误体并抛出 ApiError；
- * 4. 成功时把响应体断言为泛型 T 返回（运行时不做 schema 校验，信任后端契约）。
+ * 3. 校验失败响应的统一外壳和错误对象并抛出 ApiError；
+ * 4. 校验成功响应的外壳和接口 contract，返回解包后的业务数据。
  * @param method HTTP 方法
  * @param path 以 /api/v1 开头的接口路径（或经 resolveUrl 兼容的地址）
  * @param data 请求体数据，GET/DELETE 不传
@@ -328,6 +362,7 @@ export async function refreshAccessToken(): Promise<boolean> {
 export async function request<T>(
   method: HttpMethod,
   path: string,
+  valueContract: ApiContract<T>,
   data?: unknown,
   options: RequestOptions = {},
 ): Promise<T> {
@@ -358,39 +393,32 @@ export async function request<T>(
     const refreshed = await refreshHandler()
     assertSessionRevisionCurrent(revision)
     if (refreshed) {
-      return request<T>(method, path, data, { withAuth, timeoutMs, _retry: true })
+      return request(method, path, valueContract, data, { withAuth, timeoutMs, _retry: true })
     }
   }
 
   if (status < 200 || status >= 300) {
     if (status === 401 && withAuth) unauthorizedHandler?.()
     else if (status >= 500 && withAuth) unavailableHandler?.()
-    const errorBody = (body ?? {}) as ErrorBody
-    const detail = errorBody.error ?? {}
-    throw new ApiError(
-      status,
-      detail.code || (status === 0 ? 'network_error' : 'internal_error'),
-      detail.message || t('services.requestFailed', { status }),
-      detail.traceId,
-    )
+    return parseResponse(status, body, valueContract)
   }
 
-  return body as T
+  return parseResponse(status, body, valueContract)
 }
 
 /**
  * HTTP 动词快捷方法集合。
- * - get/delete 的第二参为 withAuth（默认 true）；
- * - post/put/patch 的第二参为请求体（缺省发送空对象以满足后端 JSON 解析），第三参为 withAuth。
+ * - 所有动词第二参必须提供运行时响应 contract；
+ * - post/put/patch 的第三参为请求体，末参控制鉴权。
  * 路径均为以 /api/v1 开头的后端相对路径。
  */
 export const http = {
-  get: <T>(path: string, withAuth = true) => request<T>('GET', path, undefined, { withAuth }),
-  post: <T>(path: string, body?: unknown, withAuth = true) =>
-    request<T>('POST', path, body ?? {}, { withAuth }),
-  put: <T>(path: string, body?: unknown, withAuth = true) =>
-    request<T>('PUT', path, body ?? {}, { withAuth }),
-  patch: <T>(path: string, body?: unknown, withAuth = true) =>
-    request<T>('PATCH', path, body ?? {}, { withAuth }),
-  delete: <T>(path: string, withAuth = true) => request<T>('DELETE', path, undefined, { withAuth }),
+  get: <T>(path: string, valueContract: ApiContract<T>, withAuth = true) => request('GET', path, valueContract, undefined, { withAuth }),
+  post: <T>(path: string, valueContract: ApiContract<T>, body?: unknown, withAuth = true) =>
+    request('POST', path, valueContract, body ?? {}, { withAuth }),
+  put: <T>(path: string, valueContract: ApiContract<T>, body?: unknown, withAuth = true) =>
+    request('PUT', path, valueContract, body ?? {}, { withAuth }),
+  patch: <T>(path: string, valueContract: ApiContract<T>, body?: unknown, withAuth = true) =>
+    request('PATCH', path, valueContract, body ?? {}, { withAuth }),
+  delete: <T>(path: string, valueContract: ApiContract<T>, withAuth = true) => request('DELETE', path, valueContract, undefined, { withAuth }),
 }

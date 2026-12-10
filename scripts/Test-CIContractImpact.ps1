@@ -26,7 +26,10 @@ function Assert-Impact {
 
 try {
     [void][IO.Directory]::CreateDirectory($impactTestRoot)
-    $impactTestOutputs = @('ShineMusicApp/src/types/api.generated.ts', 'ShineMusicWeb/src/types/api.generated.ts')
+    $impactTestOutputs = @(
+        'ShineMusicApp/src/types/api.generated.ts', 'ShineMusicWeb/src/types/api.generated.ts',
+        'ShineMusicApp/src/types/api.validation.generated.ts', 'ShineMusicWeb/src/types/api.validation.generated.ts'
+    )
     foreach ($impactTestOutput in $impactTestOutputs) {
         $impactTestPath = Join-Path $impactTestRoot $impactTestOutput
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($impactTestPath))
@@ -49,6 +52,11 @@ try {
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($impactNewController))
     [IO.File]::WriteAllText($impactNewController, '// untracked contract source')
     Assert-Impact -Name 'Untracked contract source cannot bypass drift validation' -Files @($impactController) -Consumers $false -RequiresCheck $true
+    $impactValidationPath = Join-Path $impactTestRoot $impactTestOutputs[2]
+    $impactOriginalValidation = [IO.File]::ReadAllText($impactValidationPath)
+    [IO.File]::WriteAllText($impactValidationPath, "export const ApiExampleContract = {};`n")
+    Assert-Impact -Name 'Runtime validation change selects consumers' -Files @($impactTestOutputs[2]) -Consumers $true -RequiresCheck $true
+    [IO.File]::WriteAllText($impactValidationPath, $impactOriginalValidation)
     [IO.File]::WriteAllText((Join-Path $impactTestRoot $impactTestOutputs[0]), "export interface ApiChanged {}`n")
     Assert-Impact -Name 'Uncommitted output change selects consumers' -Files @($impactController) -Consumers $true -RequiresCheck $true
     $null = Invoke-ImpactTestGit @('add', '--all')

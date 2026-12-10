@@ -159,7 +159,7 @@ public sealed class PlaylistArtworkTests(ApiTestHost host) : IClassFixture<ApiTe
         request.As(session);
         using var response = await host.Client.SendAsync(request);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return Assert.IsType<T>(await response.Content.ReadFromJsonAsync<T>());
+        return Assert.IsType<T>(await response.Content.ReadApiDataAsync<T>());
     }
 
     private static string? Url(Guid? artworkId) => artworkId.HasValue ? $"/api/v1/artwork/{artworkId.Value}" : null;

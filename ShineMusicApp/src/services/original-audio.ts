@@ -12,12 +12,9 @@ export async function downloadMyOriginalAudio(trackId: string, title: string): P
   if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
     const context = captureApiContext()
     const { blob, name } = await withApiFetch(`${API_PREFIX}/me/library/${encodeURIComponent(trackId)}/original`, { redirect: 'error' }, async response => {
+      // Error envelopes are validated by withApiFetch; successful media stays binary.
       if (response.status !== 200) {
-        if (response.status === 404) throw new ApiError(404, 'original_unavailable', t('homePage.originalUnavailable'))
-        if (response.status === 401) throw new ApiError(401, 'authentication_required', t('errors.authenticationRequired'))
-        const body = await response.json().catch(() => null)
-        assertApiContextCurrent(context)
-        throw new ApiError(response.status, body?.error?.code ?? 'original_download_failed', body?.error?.message ?? t('homePage.originalDownloadFailed'))
+        throw new ApiError(response.status, 'invalid_original_response', t('homePage.originalDownloadFailed'))
       }
       if (!isOriginalAudioContentType(response.headers.get('Content-Type')))
         throw new ApiError(200, 'invalid_original_response', t('homePage.originalDownloadFailed'))

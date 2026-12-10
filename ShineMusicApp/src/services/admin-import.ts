@@ -17,6 +17,8 @@ import { t } from '@/locale'
 import { API_PREFIX, assertApiRequestOrigin, captureApiContext, http, resolveUrl } from './http'
 import { getAccessToken } from './tokens'
 import { uploadApiFile, uploadApiForm } from './file-requests'
+import { ApiPageResultContract, contract, type ApiContract } from './api-contracts'
+import { BulkReviewResultContract, EnrichImportItemContract, LibraryImportBatchContract, LibraryImportItemContract, PublishImportItemContract } from './import-contracts'
 
 /** 导入源文件信息 */
 export interface ImportSourceFile {
@@ -162,7 +164,7 @@ export async function uploadImportFiles(filePaths: string[], songRequestId?: str
   // 因此循环调用上传接口会创建多个批次——为保持单批次，这里只传第一个文件。
   const filePath = filePaths[0]
   return uploadJson<LibraryImportBatch>(
-    `${API_PREFIX}/admin/library/imports`, filePath, 'files',
+    `${API_PREFIX}/admin/library/imports`, LibraryImportBatchContract, filePath, 'files',
     songRequestId ? { songRequestId } : undefined,
     t('importReview.networkError'),
   )
@@ -185,7 +187,7 @@ export async function uploadImportFilesBatch(files: File[], songRequestId?: stri
   for (const file of files) form.append('files', file, file.name)
   if (songRequestId) form.append('songRequestId', songRequestId)
 
-  return uploadApiForm<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports`, form)
+  return uploadApiForm<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports`, LibraryImportBatchContract, form)
 }
 
 /**
@@ -204,17 +206,17 @@ export async function getImportBatches(
   if (status) params.set('status', status)
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
-  return http.get<ApiPageResult<LibraryImportBatch>>(`${API_PREFIX}/admin/library/imports?${params.toString()}`)
+  return http.get<ApiPageResult<LibraryImportBatch>>(`${API_PREFIX}/admin/library/imports?${params.toString()}`, ApiPageResultContract(LibraryImportBatchContract))
 }
 
 /** 获取单个批次详情 */
 export async function getImportBatch(batchId: string): Promise<LibraryImportBatch> {
-  return http.get<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports/${batchId}`)
+  return http.get<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports/${batchId}`, LibraryImportBatchContract)
 }
 
 /** 获取单个导入条目详情 */
 export async function getImportItem(itemId: string): Promise<LibraryImportItem> {
-  return http.get<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`)
+  return http.get<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, LibraryImportItemContract)
 }
 
 /** 获取试听地址（转码后的 m4a 流）。
@@ -238,6 +240,7 @@ export function getPreviewUrl(itemId: string): string {
 export function uploadLyricsFile(itemId: string, filePath: string): Promise<LibraryImportItem> {
   return uploadJson<LibraryImportItem>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/lyrics-file`,
+    LibraryImportItemContract,
     filePath,
     'file',
     undefined,
@@ -262,7 +265,7 @@ export async function updateImportItem(
     extensionMetadata?: Record<string, unknown> | null
   },
 ): Promise<LibraryImportItem> {
-  return http.patch<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, update)
+  return http.patch<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, LibraryImportItemContract, update)
 }
 
 /**
@@ -280,12 +283,13 @@ export async function publishImportItem(
   const query = params.toString()
   return http.post<{ trackId: string; status: string }>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/publish${query ? `?${query}` : ''}`,
+    PublishImportItemContract,
   )
 }
 
 /** 拒绝导入条目，删除隔离区文件 */
 export async function rejectImportItem(itemId: string): Promise<void> {
-  return http.delete<void>(`${API_PREFIX}/admin/library/import-items/${itemId}`)
+  return http.delete<void>(`${API_PREFIX}/admin/library/import-items/${itemId}`, contract.empty)
 }
 
 /**
@@ -297,6 +301,7 @@ export async function enrichImportItem(
 ): Promise<{ item: LibraryImportItem; filled: string[] }> {
   return http.post<{ item: LibraryImportItem; filled: string[] }>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/enrich`,
+    EnrichImportItemContract,
   )
 }
 
@@ -307,6 +312,7 @@ export async function enrichImportItem(
 export async function unlinkImportItemSongRequest(itemId: string): Promise<LibraryImportItem> {
   return http.delete<LibraryImportItem>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/song-request`,
+    LibraryImportItemContract,
   )
 }
 
@@ -315,12 +321,12 @@ export async function unlinkImportItemSongRequest(itemId: string): Promise<Libra
  * 仅对终态条目（已拒绝/已发布/处理失败）生效。
  */
 export async function dismissImportItem(itemId: string): Promise<void> {
-  return http.post<void>(`${API_PREFIX}/admin/library/import-items/${itemId}/dismiss`)
+  return http.post<void>(`${API_PREFIX}/admin/library/import-items/${itemId}/dismiss`, contract.empty)
 }
 
 /** Record only the fields the administrator explicitly checked. */
 export function verifyImportScore(itemId: string, request: ApiVerifyImportScore): Promise<LibraryImportItem> {
-  return http.post<LibraryImportItem>(`${API_PREFIX}/admin/import-items/${itemId}/verify-score`, request)
+  return http.post<LibraryImportItem>(`${API_PREFIX}/admin/import-items/${itemId}/verify-score`, LibraryImportItemContract, request)
 }
 
 /** 批量审核动作：approve=通过 / reject=拒绝 */
@@ -357,6 +363,7 @@ export interface BulkReviewResult {
 export async function bulkReviewImportItems(payload: BulkReviewPayload): Promise<BulkReviewResult> {
   return http.post<BulkReviewResult>(
     `${API_PREFIX}/admin/library/import-items/bulk-review`,
+    BulkReviewResultContract,
     payload,
   )
 }
@@ -364,10 +371,11 @@ export async function bulkReviewImportItems(payload: BulkReviewPayload): Promise
 /** Business-specific fields and messages; transport owns auth and cancellation. */
 function uploadJson<T>(
   path: string,
+  schema: ApiContract<T>,
   filePath: string,
   name: string,
   formData?: Record<string, string>,
   networkMessage = t('services.uploadFailed'),
 ): Promise<T> {
-  return uploadApiFile<T>(path, { filePath, name, formData, networkMessage })
+  return uploadApiFile<T>(path, schema, { filePath, name, formData, networkMessage })
 }

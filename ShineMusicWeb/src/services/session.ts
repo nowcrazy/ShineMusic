@@ -17,6 +17,7 @@ import { computed, reactive, ref } from 'vue'
 import type { ApiAuthTokens, ApiInvitationValidation, ApiMe } from '@/types/music'
 import { t } from '@/locale'
 import { ApiError, assertSessionRevisionCurrent, captureSessionRevision, http, invalidateSessionRequests, isSessionRevisionCurrent, setRefreshHandler, setSessionRequestGuard } from './http'
+import { ApiAuthTokenContract, ApiCurrentUserContract, ApiInvitationValidationContract, contract } from '@/types/api.validation.generated'
 import { syncRemoteTheme } from './user-theme'
 import { clearTokens, getRefreshToken, hasSession, restoreTokens, saveTokens } from './tokens'
 import { clearActivity, hasIdleExpired, markActivity } from './idle-session'
@@ -129,6 +130,7 @@ setRefreshHandler(() => {
       if (!refreshToken) return false
       const tokens = await http.post<ApiAuthTokens>(
         '/api/v1/auth/refresh',
+        ApiAuthTokenContract,
         { refreshToken, clientType: 'web' },
         false,
       )
@@ -159,6 +161,7 @@ setRefreshHandler(() => {
 export async function validateInvitation(invitationToken: string) {
   return http.post<ApiInvitationValidation>(
     '/api/v1/auth/invitations/validate',
+    ApiInvitationValidationContract,
     { invitationToken },
     false,
   )
@@ -171,6 +174,13 @@ export interface RegisteredUser {
   displayName: string // 展示昵称
   role: string // 初始角色码
 }
+
+const registeredUserContract = contract.object<RegisteredUser>({
+  id: { contract: contract.string },
+  email: { contract: contract.string },
+  displayName: { contract: contract.string },
+  role: { contract: contract.string },
+})
 
 /**
  * 凭邀请令牌完成注册。
@@ -188,7 +198,7 @@ export async function registerWithInvitation(input: {
   email?: string // 仅 CDK/注册码邀请时必填（后端按 issued 状态要求自填邮箱）
 }) {
   // 注册成功不直接返回凭证，注册页用返回的邮箱调用 login 完成登录。
-  return http.post<RegisteredUser>('/api/v1/auth/register', input, false)
+  return http.post<RegisteredUser>('/api/v1/auth/register', registeredUserContract, input, false)
 }
 
 /**
@@ -204,6 +214,7 @@ export async function login(email: string, password: string) {
   const revision = captureSessionRevision()
   const tokens = await http.post<ApiAuthTokens>(
     '/api/v1/auth/login',
+    ApiAuthTokenContract,
     { email: email.trim(), password, clientType: 'web' },
     false,
   )
@@ -225,7 +236,7 @@ export async function login(email: string, password: string) {
 export async function loadCurrentUser() {
   const revision = captureSessionRevision()
   try {
-    const me = await http.get<ApiMe>('/api/v1/me')
+    const me = await http.get<ApiMe>('/api/v1/me', ApiCurrentUserContract)
     assertSessionRevisionCurrent(revision)
     state.user = me
     state.status = 'authenticated'
@@ -251,7 +262,7 @@ export async function logout() {
   // Local logout completes before any remote request or offline timeout.
   endSession()
   // Completion never waits for the network, and never mutates a later login.
-  if (refreshToken) void http.post('/api/v1/auth/logout', { refreshToken }, false).catch(() => undefined)
+  if (refreshToken) void http.post('/api/v1/auth/logout', contract.empty, { refreshToken }, false).catch(() => undefined)
 }
 
 /**

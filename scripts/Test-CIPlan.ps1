@@ -69,6 +69,7 @@ foreach ($consumer in @('ShineMusicApp', 'ShineMusicWeb')) {
     $fixtureContractDirectory = Join-Path $planTestSandbox "$consumer/src/types"
     [void][IO.Directory]::CreateDirectory($fixtureContractDirectory)
     [IO.File]::WriteAllText((Join-Path $fixtureContractDirectory 'api.generated.ts'), "export interface Example {}`n")
+    [IO.File]::WriteAllText((Join-Path $fixtureContractDirectory 'api.validation.generated.ts'), "export const ExampleContract = {};`n")
 }
 [IO.File]::WriteAllText((Join-Path $planTestSandbox '.gitignore'), "ci-plan.json`n")
 [IO.File]::WriteAllText((Join-Path $planTestSandbox 'README.md'), "# Isolated CI plan fixture`n")
@@ -88,6 +89,8 @@ try {
     Test-ChangedPath -Name 'Token service contracts select drift and consumer checks' -RelativePath 'ShineMusicApi/ShineMusic.Service/TokenService.cs' -Expected @('api', 'contracts', 'app', 'web', 'e2e')
     Test-ChangedPath -Name 'Generated App contracts are checked' -RelativePath 'ShineMusicApp/src/types/api.generated.ts' -Expected @('app', 'e2e', 'contracts')
     Test-ChangedPath -Name 'Generated Web contracts are checked' -RelativePath 'ShineMusicWeb/src/types/api.generated.ts' -Expected @('web', 'contracts')
+    Test-ChangedPath -Name 'Generated App validation is checked' -RelativePath 'ShineMusicApp/src/types/api.validation.generated.ts' -Expected @('app', 'e2e', 'contracts')
+    Test-ChangedPath -Name 'Generated Web validation is checked' -RelativePath 'ShineMusicWeb/src/types/api.validation.generated.ts' -Expected @('web', 'contracts')
     Test-ChangedPath -Name 'Unknown shared path fails open to complete coverage' -RelativePath 'shared.config.json' -Expected $planTestModules
     Assert-PlanModules -Name 'Invalid base selects complete coverage' -Plan (Get-TestPlan -BaseRef '__ci_plan_missing_reference__') -Expected $planTestModules
     Assert-PlanModules -Name 'Full means all functional modules without scale' -Plan (Get-TestPlan -Profile full) -Expected @('api', 'app', 'web', 'contracts', 'e2e')

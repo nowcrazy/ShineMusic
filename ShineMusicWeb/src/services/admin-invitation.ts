@@ -10,6 +10,7 @@
  */
 import type { ApiPageResult } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiPageResultContract, contract } from '@/types/api.validation.generated'
 
 /** 邀请记录 DTO */
 export interface Invitation {
@@ -28,13 +29,22 @@ export interface InvitationCode {
   invitation: Invitation
 }
 
+const invitationContract = contract.object<Invitation>({
+  id: { contract: contract.string }, email: { contract: contract.nullable(contract.string) },
+  status: { contract: contract.string }, createdAt: { contract: contract.string }, expiresAt: { contract: contract.string },
+  sentAt: { contract: contract.nullable(contract.string) }, redeemedAt: { contract: contract.nullable(contract.string) },
+})
+const invitationCodeContract = contract.object<InvitationCode>({
+  code: { contract: contract.string }, invitation: { contract: invitationContract },
+})
+
 /**
  * 创建邀请并向指定邮箱发送邀请邮件。
  * @param email 受邀邮箱
  * @returns 新建的邀请记录
  */
 export async function createInvitation(email: string): Promise<Invitation> {
-  return http.post<Invitation>(`${API_PREFIX}/admin/invitations`, { email })
+  return http.post<Invitation>(`${API_PREFIX}/admin/invitations`, invitationContract, { email })
 }
 
 /**
@@ -42,7 +52,7 @@ export async function createInvitation(email: string): Promise<Invitation> {
  * @returns 明文注册码（仅此一次）+ 邀请记录（状态 issued）
  */
 export async function createInvitationCode(): Promise<InvitationCode> {
-  return http.post<InvitationCode>(`${API_PREFIX}/admin/invitations/code`)
+  return http.post<InvitationCode>(`${API_PREFIX}/admin/invitations/code`, invitationCodeContract)
 }
 
 /**
@@ -60,7 +70,7 @@ export async function getInvitations(
   if (status) params.set('status', status)
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
-  return http.get<ApiPageResult<Invitation>>(`${API_PREFIX}/admin/invitations?${params.toString()}`)
+  return http.get<ApiPageResult<Invitation>>(`${API_PREFIX}/admin/invitations?${params.toString()}`, ApiPageResultContract(invitationContract))
 }
 
 /**
@@ -69,7 +79,7 @@ export async function getInvitations(
  * @returns 更新后的邀请记录
  */
 export async function resendInvitation(invitationId: string): Promise<Invitation> {
-  return http.post<Invitation>(`${API_PREFIX}/admin/invitations/${invitationId}/resend`)
+  return http.post<Invitation>(`${API_PREFIX}/admin/invitations/${invitationId}/resend`, invitationContract)
 }
 
 /**
@@ -77,5 +87,5 @@ export async function resendInvitation(invitationId: string): Promise<Invitation
  * @param invitationId 邀请 ID
  */
 export async function revokeInvitation(invitationId: string): Promise<void> {
-  return http.delete<void>(`${API_PREFIX}/admin/invitations/${invitationId}`)
+  return http.delete<void>(`${API_PREFIX}/admin/invitations/${invitationId}`, contract.empty)
 }

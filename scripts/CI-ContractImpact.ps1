@@ -52,7 +52,10 @@ function Get-CIContractImpact {
     if ($impactShared.Count -gt 0) {
         return [pscustomobject]@{ consumers = $true; requiresCheck = $true; reason = 'Shared configuration or an unclassified source path requires conservative consumer coverage.' }
     }
-    $impactGenerated = @('ShineMusicApp/src/types/api.generated.ts', 'ShineMusicWeb/src/types/api.generated.ts')
+    $impactGenerated = @(
+        'ShineMusicApp/src/types/api.generated.ts', 'ShineMusicWeb/src/types/api.generated.ts',
+        'ShineMusicApp/src/types/api.validation.generated.ts', 'ShineMusicWeb/src/types/api.validation.generated.ts'
+    )
     $impactSources = @($impactFiles | Where-Object {
         $_ -match '^ShineMusicApi/(ShineMusic.Model/|ShineMusic.Api/Controllers/|ShineMusic.Service/TokenService\.cs$|tools/ContractGenerator/)'
     })
@@ -87,6 +90,7 @@ function Get-CIContractImpact {
             $impactCurrentOutputs.Add($impactCurrent)
         }
         if ($impactCurrentOutputs[0] -cne $impactCurrentOutputs[1]) { throw 'App and Web generated contracts disagree.' }
+        if ($impactCurrentOutputs[2] -cne $impactCurrentOutputs[3]) { throw 'App and Web generated validators disagree.' }
         return [pscustomobject]@{
             consumers = $false; requiresCheck = $true
             reason = 'Generated contracts match the comparison base; consumer checks may be skipped only after ContractGenerator --check succeeds for this source stamp.'

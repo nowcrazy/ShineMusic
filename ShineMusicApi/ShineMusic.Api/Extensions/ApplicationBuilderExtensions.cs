@@ -1,7 +1,7 @@
 // Program.cs 的中间件管道扩展：把异常处理、兜底错误体、响应压缩、路由、CORS、
 // 操作日志、认证、授权、限流、端点映射等管道配置收敛为 WebApplication 扩展方法。
 // 管道顺序敏感，务必保持：ForwardedHeaders → RequestClientContext → DualStackApiFaces → ExceptionHandler →
-// 兜底错误体 → ResponseCompression → Routing → CORS → OperationLogging → Authentication →
+// ResponseCompression → JSON 信封 → Routing → CORS → OperationLogging → Authentication →
 // Authorization → RateLimiter → MapControllers。
 
 using Microsoft.AspNetCore.Diagnostics;
@@ -39,30 +39,16 @@ public static class ApplicationBuilderExtensions
                 .LogError(exception, "Unhandled exception on {Method} {Path} (TraceId={TraceId}).",
                     context.Request.Method, context.Request.Path, context.TraceIdentifier);
             context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            if (HttpMethods.IsHead(context.Request.Method)) return;
             await Results.Json(new ApiErrorResponse(
                 new ApiErrorDetail(ErrorCodes.InternalError, "An unexpected error occurred.", context.TraceIdentifier)))
                 .ExecuteAsync(context);
         }));
 
-        // 兜底错误体：把「没有响应体」的失败状态（404/405 等）补齐成自定义错误体。
-        app.Use(async (context, next) =>
-        {
-            await next();
-            var response = context.Response;
-            if (response.StatusCode < StatusCodes.Status400BadRequest) return;
-            if (response.HasStarted) return;
-            if (!string.IsNullOrEmpty(response.ContentType)) return;
-            if (response.ContentLength is > 0) return;
-
-            response.ContentType = "application/json";
-            await response.WriteAsJsonAsync(new ApiErrorResponse(
-                new ApiErrorDetail(
-                    ResolveStatusCodeCode(response.StatusCode),
-                    $"接口不存在或请求方式不被支持（HTTP {response.StatusCode}）。",
-                    context.TraceIdentifier)));
-        });
 
         app.UseResponseCompression();
+        // 在压缩之前规范 JSON；只缓冲 JSON，音频/文件直接透传。
+        app.UseMiddleware<ApiResponseEnvelopeMiddleware>();
         app.UseRouting();
         app.UseCors("Client");
         // 操作日志中间件注册在认证之前，使 401/403 也被记录。
@@ -74,20 +60,4 @@ public static class ApplicationBuilderExtensions
         return app;
     }
 
-    /// <summary>兜底错误体的状态码 → 错误码映射（与 Contracts/ErrorCodes 保持一致）。</summary>
-    private static string ResolveStatusCodeCode(int statusCode) => statusCode switch
-    {
-        400 => ErrorCodes.ValidationError,
-        401 => ErrorCodes.AuthenticationRequired,
-        403 => ErrorCodes.PermissionDenied,
-        404 => ErrorCodes.ResourceNotFound,
-        405 => ErrorCodes.ResourceNotFound,
-        406 => ErrorCodes.UnsupportedMediaFormat,
-        408 => ErrorCodes.InternalError,
-        413 => ErrorCodes.PayloadTooLarge,
-        415 => ErrorCodes.UnsupportedMediaFormat,
-        429 => ErrorCodes.RateLimited,
-        >= 500 => ErrorCodes.InternalError,
-        _ => ErrorCodes.ResourceNotFound
-    };
 }

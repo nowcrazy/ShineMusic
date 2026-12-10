@@ -2,8 +2,9 @@
 import { t } from '@/locale'
 import { clientInfoHeaders } from './client-info'
 import { getAccessToken } from './tokens'
+import { type ApiContract } from '@/types/api.validation.generated'
 import {
-  ApiContextChangedError, ApiError, assertApiContextCurrent, assertApiRequestOrigin,
+  ApiContextChangedError, ApiError, apiErrorFromResponse, decodeApiResponse, invalidApiResponse, assertApiContextCurrent, assertApiRequestOrigin,
   captureApiContext, isApiContextCurrent, refreshAccessToken, resolveUrl, trackApiRequest,
   type ApiRequestContext,
 } from './http'
@@ -39,11 +40,21 @@ export async function withApiFetch<T>(
   try {
     let response = await send()
     assertApiContextCurrent(context)
+    const readFailure = async () => {
+      if (response.ok) return null
+      const raw = await response.text()
+      assertApiContextCurrent(context)
+      try { return apiErrorFromResponse(response.status, JSON.parse(raw)) } catch { return invalidApiResponse(response.status) }
+    }
+    let failure = await readFailure()
+    if (failure?.code === 'invalid_response') throw failure
     if (response.status === 401 && retry && await refreshAccessToken()) {
       assertApiContextCurrent(context)
       response = await send()
       assertApiContextCurrent(context)
+      failure = await readFailure()
     }
+    if (failure) throw failure
     controller.signal.throwIfAborted()
     const result = await consume(response)
     assertApiContextCurrent(context)
@@ -67,20 +78,14 @@ interface UploadOptions {
   retry?: boolean
   networkMessage?: string
   timeoutMessage?: string
-  parseMessage?: string
 }
 
-function uploadBody<T>(status: number, raw: unknown, parseMessage?: string): T {
-  let body: any
-  try { body = typeof raw === 'string' ? JSON.parse(raw) : raw } catch {
-    if (status >= 200 && status < 300) throw new Error(parseMessage || t('services.uploadResponseParseFailed'))
+function uploadBody<T>(status: number, raw: unknown, schema: ApiContract<T>): T {
+  let body: unknown = raw
+  if (typeof raw === 'string' && !(status === 204 && raw === '')) {
+    try { body = JSON.parse(raw) } catch { throw invalidApiResponse(status) }
   }
-  if (status < 200 || status >= 300) {
-    const detail = body?.error
-    throw new ApiError(status, detail?.code || (status === 413 ? 'upload_too_large' : 'internal_error'),
-      detail?.message || t('services.uploadFailedWithStatus', { status }), detail?.traceId)
-  }
-  return body as T
+  return decodeApiResponse(status, body, schema)
 }
 
 /** Promise/abort bridge shared by uni upload and download. Late files are discarded. */
@@ -118,7 +123,7 @@ function fileTask<T>(
 }
 
 /** Same-origin multipart upload; native paths and multi-file payloads stay with uni. */
-export async function uploadApiFile<T>(path: string, options: UploadOptions, context = captureApiContext()): Promise<T> {
+export async function uploadApiFile<T>(path: string, schema: ApiContract<T>, options: UploadOptions, context = captureApiContext()): Promise<T> {
   const target = resolveUrl(path)
   // #ifdef H5
   if (options.files?.length) {
@@ -138,7 +143,7 @@ export async function uploadApiFile<T>(path: string, options: UploadOptions, con
       return await withApiFetch(path, {
         method: 'POST', body: form, signal: controller.signal,
         timeoutMs: options.timeoutMs, retry: options.retry,
-      }, async response => uploadBody<T>(response.status, await response.text(), options.parseMessage), context)
+      }, async response => uploadBody(response.status, await response.text(), schema), context)
     } catch (error) {
       assertApiContextCurrent(context)
       throw error
@@ -161,23 +166,30 @@ export async function uploadApiFile<T>(path: string, options: UploadOptions, con
   }
   let response = await send()
   assertApiContextCurrent(context)
+  if (response.statusCode < 200 || response.statusCode >= 300) {
+    // Validate errors before deciding whether a native upload can be replayed.
+    let body: unknown
+    try { body = JSON.parse(response.data) } catch { throw invalidApiResponse(response.statusCode) }
+    const failure = apiErrorFromResponse(response.statusCode, body)
+    if (failure.code === 'invalid_response' || response.statusCode !== 401) throw failure
+  }
   if (response.statusCode === 401 && options.retry !== false && await refreshAccessToken()) {
     assertApiContextCurrent(context)
     response = await send()
     assertApiContextCurrent(context)
   }
   assertApiContextCurrent(context)
-  return uploadBody<T>(response.statusCode, response.data, options.parseMessage)
+  return uploadBody(response.statusCode, response.data, schema)
 }
 
 /** Browser multipart transport also used for mixed audio/lyrics import batches. */
-export function uploadApiForm<T>(path: string, form: FormData, context = captureApiContext()): Promise<T> {
+export function uploadApiForm<T>(path: string, schema: ApiContract<T>, form: FormData, context = captureApiContext()): Promise<T> {
   return withApiFetch(path, { method: 'POST', body: form }, async response =>
-    uploadBody<T>(response.status, await response.text()), context)
+    uploadBody(response.status, await response.text(), schema), context)
 }
 
 /** Images use browser Blob loading on H5 and native file paths on App. */
-export async function uploadApiImage<T>(path: string, filePath: string, name: string, filename: string): Promise<T> {
+export async function uploadApiImage<T>(path: string, schema: ApiContract<T>, filePath: string, name: string, filename: string): Promise<T> {
   const context = captureApiContext()
   // #ifdef H5
   const controller = new AbortController()
@@ -189,7 +201,7 @@ export async function uploadApiImage<T>(path: string, filePath: string, name: st
     assertApiContextCurrent(context)
     const form = new FormData()
     form.append(name, blob, filename)
-    return await uploadApiForm<T>(path, form, context)
+    return await uploadApiForm<T>(path, schema, form, context)
   } catch (error) {
     assertApiContextCurrent(context)
     throw error
@@ -199,7 +211,7 @@ export async function uploadApiImage<T>(path: string, filePath: string, name: st
   }
   // #endif
   // #ifndef H5
-  return uploadApiFile<T>(path, { filePath, name }, context)
+  return uploadApiFile<T>(path, schema, { filePath, name }, context)
   // #endif
 }
 

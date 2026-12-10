@@ -839,6 +839,7 @@ export const zhCN: LocaleMessages = {
   },
   services: {
     networkError: '网络连接失败',
+    invalidResponse: '服务器响应格式无效，请重试或更新应用',
     sessionUnavailable: '暂时无法验证登录状态，请联网后重试',
     requestFailed: '请求失败：{status}',
     apiContextChanged: '服务器或登录用户已切换，请重试当前操作',
@@ -1686,6 +1687,7 @@ export const en: LocaleMessages = {
   },
   services: {
     networkError: 'Network connection failed',
+    invalidResponse: 'The server response is invalid. Please retry or update the app.',
     sessionUnavailable: 'Sign-in cannot be verified right now. Reconnect and try again.',
     requestFailed: 'Request failed: {status}',
     apiContextChanged: 'The server or signed-in account changed. Please retry.',
@@ -2533,6 +2535,7 @@ export const ja: LocaleMessages = {
   },
   services: {
     networkError: 'ネットワーク接続に失敗しました',
+    invalidResponse: 'サーバーの応答形式が無効です。再試行するか、アプリを更新してください。',
     sessionUnavailable: '現在ログインを確認できません。接続を回復してから再試行してください。',
     requestFailed: 'リクエストに失敗しました：{status}',
     apiContextChanged: 'サーバーまたはログインアカウントが切り替わりました。もう一度お試しください。',

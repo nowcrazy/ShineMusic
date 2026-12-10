@@ -2,6 +2,7 @@ import type { ApiChart, ApiChartsResponse, ApiExternalChart, ApiExternalChartEnt
 import type { Track } from '@/types/music'
 import { API_PREFIX, http } from './http'
 import { mapTrack } from './catalog'
+import { ApiChartsResponseContract, ApiExternalChartsContract } from './api-contracts'
 
 export type MusicChart = Omit<ApiChart, 'tracks'> & { tracks: Track[] }
 export type ExternalSource = 'netease' | 'qq'
@@ -10,11 +11,11 @@ export type ExternalChart = Omit<ApiExternalChart, 'tracks'> & { tracks: Externa
 
 /** Preserve server ranking and empty charts; never fill them with unrelated tracks. */
 export async function getCharts(genre?: string): Promise<MusicChart[]> {
-  const result = await http.get<ApiChartsResponse>(`${API_PREFIX}/charts${genre ? `?genre=${encodeURIComponent(genre)}` : ''}`, false)
+  const result = await http.get<ApiChartsResponse>(`${API_PREFIX}/charts${genre ? `?genre=${encodeURIComponent(genre)}` : ''}`, ApiChartsResponseContract, false)
   return result.items.map(chart => ({ ...chart, tracks: chart.tracks.map(mapTrack) }))
 }
 export async function getExternalCharts(source: ExternalSource): Promise<ExternalChart[]> {
-  const result = await http.get<ApiExternalCharts>(`${API_PREFIX}/charts/external?source=${source}`, false, 20000)
+  const result = await http.get<ApiExternalCharts>(`${API_PREFIX}/charts/external?source=${source}`, ApiExternalChartsContract, false, 20000)
   return result.items.map(chart => ({ ...chart, tracks: chart.tracks.map(entry => ({
     ...entry, track: entry.track ? mapTrack(entry.track) : null,
   })) }))

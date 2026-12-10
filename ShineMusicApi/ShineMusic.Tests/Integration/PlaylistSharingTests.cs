@@ -449,23 +449,23 @@ public sealed class PlaylistSharingTests(ApiTestHost host) : IClassFixture<ApiTe
     {
         using var response = await SendAsync(HttpMethod.Post, $"/api/v1/me/playlists/{playlist.Id}/share", session);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        using var json = ApiResponseTestExtensions.ParseApiData(await response.Content.ReadAsStringAsync());
         Assert.Equal(new[] { "playlistId", "sharePath", "shareToken" }, json.RootElement.EnumerateObject().Select(item => item.Name).Order());
-        return Assert.IsType<PlaylistShareDto>(await response.Content.ReadFromJsonAsync<PlaylistShareDto>());
+        return Assert.IsType<PlaylistShareDto>(await response.Content.ReadApiDataAsync<PlaylistShareDto>());
     }
 
     private async Task<T> PostAsync<T>(string operation, object body, ApiSession session, HttpStatusCode status = HttpStatusCode.OK)
     {
         using var response = await SendAsync(HttpMethod.Post, Imports + operation, session, body);
         Assert.True(response.StatusCode == status, $"{operation}: {(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}");
-        return Assert.IsType<T>(await response.Content.ReadFromJsonAsync<T>());
+        return Assert.IsType<T>(await response.Content.ReadApiDataAsync<T>());
     }
 
     private async Task<T> GetAsync<T>(string path, ApiSession session)
     {
         using var response = await SendAsync(HttpMethod.Get, path, session);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        return Assert.IsType<T>(await response.Content.ReadFromJsonAsync<T>());
+        return Assert.IsType<T>(await response.Content.ReadApiDataAsync<T>());
     }
 
     private async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, ApiSession? session, object? body = null)

@@ -7,6 +7,8 @@
  */
 import type { ApiPageResult, ApiSongRequest, SongRequestStatus } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiPageResultContract } from '@/types/api.validation.generated'
+import { ApiSongRequestContract } from '@/types/api.contracts'
 
 export interface AdminRequestQuery {
   /** 按状态过滤；空字符串/undefined 表示全部 */
@@ -29,6 +31,7 @@ export async function getAdminSongRequests(query: AdminRequestQuery = {}) {
   params.set('pageSize', String(query.pageSize ?? 50))
   return http.get<ApiPageResult<ApiSongRequest>>(
     `${API_PREFIX}/admin/song-requests?${params.toString()}`,
+    ApiPageResultContract(ApiSongRequestContract),
   )
 }
 
@@ -37,7 +40,7 @@ export async function updateSongRequestStatus(
   requestId: string,
   input: { status: SongRequestStatus; adminNote?: string; matchedTrackId?: string | null },
 ) {
-  return http.patch<ApiSongRequest>(`${API_PREFIX}/admin/song-requests/${requestId}`, input)
+  return http.patch<ApiSongRequest>(`${API_PREFIX}/admin/song-requests/${requestId}`, ApiSongRequestContract, input)
 }
 
 /**
@@ -47,5 +50,5 @@ export async function updateSongRequestStatus(
  * POST /admin/song-requests/{id}/reopen
  */
 export async function reopenSongRequest(requestId: string, reason: string) {
-  return http.post<ApiSongRequest>(`${API_PREFIX}/admin/song-requests/${requestId}/reopen`, { reason })
+  return http.post<ApiSongRequest>(`${API_PREFIX}/admin/song-requests/${requestId}/reopen`, ApiSongRequestContract, { reason })
 }

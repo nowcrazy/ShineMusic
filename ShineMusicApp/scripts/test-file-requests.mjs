@@ -6,6 +6,12 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import ts from 'typescript'
+import { apiContracts, successEnvelope, errorEnvelope } from './api-contract-fixtures.mjs'
+
+const okContract = apiContracts.contract.object({ ok: { contract: apiContracts.contract.boolean } })
+const batchContract = apiContracts.contract.object({ id: { contract: apiContracts.contract.string } })
+const json = data => JSON.stringify(successEnvelope(data))
+const unauthorized = () => JSON.stringify(errorEnvelope('authentication_required'))
 
 const source = fileURLToPath(new URL('../src/services/', import.meta.url))
 const observe = promise => promise.then(value => ({ value }), error => ({ error }))
@@ -23,8 +29,8 @@ function harness({ browser = false } = {}) {
     static revokeObjectURL(url) { revoked.push(url) }
   }
   const token = { access: 'A' }
-  let response = () => ({ statusCode: 200, data: '{"ok":true}' })
-  let fetchResponse = async () => new Response('{"ok":true}')
+  let response = () => ({ statusCode: 200, data: json({ ok: true }) })
+  let fetchResponse = async () => new Response(json({ ok: true }))
   let timerId = 0
   const uni = {
     getStorageSync: () => '',
@@ -74,6 +80,7 @@ function harness({ browser = false } = {}) {
     }).outputText
     const require = dependency => {
       if (dependency === '@/locale') return { t: key => key }
+      if (dependency === '@/types/api.validation.generated') return apiContracts
       if (dependency === 'vue') return { ref: value => ({ value }), computed: get => ({ get value() { return get() } }), watch: () => {} }
       if (dependency === './session-state') return { currentUser: { value: { id: 'user-A', avatarUrl: '/api/v1/me/avatar' } }, isAuthenticated: { value: true } }
       if (dependency === './theme') return { MAX_MASK_OPACITY: 1, currentTheme: { value: 'default' } }
@@ -102,8 +109,8 @@ test('native multipart retries 401 once with fresh headers, preserving files and
   const h = harness()
   let refreshed = 0
   h.http.setRefreshHandler(async () => { refreshed++; h.token.access = 'B'; return true })
-  h.respond(() => h.calls.length === 1 ? { statusCode: 401, data: '<html>expired</html>' } : { statusCode: 200, data: '{"id":"batch"}' })
-  const result = await h.api.uploadApiFile('/api/v1/files', { name: 'files', files: [{ name: 'song.flac', uri: '/local/audio' }], formData: { review: 'false' } })
+  h.respond(() => h.calls.length === 1 ? { statusCode: 401, data: unauthorized() } : { statusCode: 200, data: json({ id: 'batch' }) })
+  const result = await h.api.uploadApiFile('/api/v1/files', batchContract, { name: 'files', files: [{ name: 'song.flac', uri: '/local/audio' }], formData: { review: 'false' } })
   assert.equal(result.id, 'batch')
   assert.equal(refreshed, 1)
   assert.deepEqual(h.calls.map(call => call.options.header.Authorization), ['Bearer A', 'Bearer B'])
@@ -117,8 +124,8 @@ test('replayed native 401 stops after one refresh', async () => {
   const h = harness()
   let refreshed = 0
   h.http.setRefreshHandler(async () => { refreshed++; return true })
-  h.respond(() => ({ statusCode: 401, data: '' }))
-  await assert.rejects(h.api.uploadApiFile('/api/v1/files', { name: 'file', filePath: '/local' }), error => error.status === 401)
+  h.respond(() => ({ statusCode: 401, data: unauthorized() }))
+  await assert.rejects(h.api.uploadApiFile('/api/v1/files', okContract, { name: 'file', filePath: '/local' }), error => error.status === 401)
   assert.equal(h.calls.length, 2)
   assert.equal(refreshed, 1)
 })
@@ -126,8 +133,8 @@ test('replayed native 401 stops after one refresh', async () => {
 test('account changes while native refresh is pending prevent replay with the new account', async () => {
   const h = harness(), refresh = deferred()
   h.http.setRefreshHandler(() => refresh.promise)
-  h.respond(() => ({ statusCode: 401, data: '{}' }))
-  const pending = observe(h.api.uploadApiFile('/api/v1/files', { name: 'file' }))
+  h.respond(() => ({ statusCode: 401, data: unauthorized() }))
+  const pending = observe(h.api.uploadApiFile('/api/v1/files', okContract, { name: 'file' }))
   await until(() => h.calls.length === 1)
   h.http.setApiUserId('user-B')
   h.token.access = 'B'
@@ -139,11 +146,11 @@ test('account changes while native refresh is pending prevent replay with the ne
 test('native upload cancellation settles immediately and ignores a late success', async () => {
   const h = harness()
   h.respond(() => undefined)
-  const pending = observe(h.api.uploadApiFile('/api/v1/files', { name: 'file' }))
+  const pending = observe(h.api.uploadApiFile('/api/v1/files', okContract, { name: 'file' }))
   h.http.invalidateApiSession()
   assert.equal((await pending).error.code, 'api_context_changed')
   assert.equal(h.calls[0].aborted, true)
-  h.calls[0].options.success({ statusCode: 200, data: '{}' })
+  h.calls[0].options.success({ statusCode: 200, data: json({ ok: true }) })
 })
 
 test('native downloads delete both expired-401 and failed-result temporary files', async () => {
@@ -177,9 +184,9 @@ test('download completing just before a context change cleans its returned file'
 test('malformed success uploads and structured 413 errors retain useful diagnostics', async () => {
   const h = harness()
   h.respond(() => ({ statusCode: 200, data: 'not json' }))
-  await assert.rejects(h.api.uploadApiFile('/api/v1/files', { name: 'file', parseMessage: 'Invalid upload response' }), /Invalid upload response/)
-  h.respond(() => ({ statusCode: 413, data: '{"error":{"message":"Too large","traceId":"trace"}}' }))
-  await assert.rejects(h.api.uploadApiFile('/api/v1/files', { name: 'file' }), error => error.status === 413 && error.code === 'upload_too_large' && error.traceId === 'trace')
+  await assert.rejects(h.api.uploadApiFile('/api/v1/files', okContract, { name: 'file' }), error => error.code === 'invalid_response' && error.message === 'services.invalidResponse')
+  h.respond(() => ({ statusCode: 413, data: JSON.stringify(errorEnvelope('upload_too_large', 'Too large', 'trace')) }))
+  await assert.rejects(h.api.uploadApiFile('/api/v1/files', okContract, { name: 'file' }), error => error.status === 413 && error.code === 'upload_too_large' && error.traceId === 'trace')
   h.http.invalidateApiSession()
   assert.ok(h.calls.every(call => !call.aborted))
 })
@@ -187,14 +194,14 @@ test('malformed success uploads and structured 413 errors retain useful diagnost
 test('user-library retains response-shape validation after transport extraction', async () => {
   const h = harness(), library = h.load('user-library')
   h.respond(() => ({ statusCode: 200, data: '{}' }))
-  await assert.rejects(library.uploadFiles([{ name: 'song', path: '/local' }]), /services.uploadSuccessButParseFailed/)
+  await assert.rejects(library.uploadFiles([{ name: 'song', path: '/local' }]), error => error.code === 'invalid_response')
 })
 
 for (const browser of [false, true]) test(`${browser ? 'H5' : 'native'} cross-origin requests fail before credentials are sent`, async () => {
   const h = harness({ browser })
   const request = browser
     ? h.api.withApiFetch('https://other.test/private', {}, response => response.text())
-    : h.api.uploadApiFile('https://other.test/files', { name: 'file' })
+    : h.api.uploadApiFile('https://other.test/files', okContract, { name: 'file' })
   await assert.rejects(request, error => error.code === 'untrusted_origin')
   assert.equal(h.calls.length, 0)
 })
@@ -203,8 +210,8 @@ test('H5 multipart retries a replayable form with refreshed credentials and no m
   const h = harness({ browser: true }), form = new FormData()
   form.append('audio', new Blob(['audio']), 'song.flac')
   h.http.setRefreshHandler(async () => { h.token.access = 'B'; return true })
-  h.fetchRespond(async () => new Response('{"ok":true}', { status: h.calls.length === 1 ? 401 : 200 }))
-  assert.equal((await h.api.uploadApiForm('/api/v1/files', form)).ok, true)
+  h.fetchRespond(async () => new Response(h.calls.length === 1 ? unauthorized() : json({ ok: true }), { status: h.calls.length === 1 ? 401 : 200 }))
+  assert.equal((await h.api.uploadApiForm('/api/v1/files', okContract, form)).ok, true)
   assert.deepEqual(h.calls.map(call => call.options.headers.get('Authorization')), ['Bearer A', 'Bearer B'])
   assert.ok(h.calls.every(call => call.options.body === form && !call.options.headers.has('Content-Type')))
   assert.equal(h.timers.size, 0)
@@ -212,7 +219,7 @@ test('H5 multipart retries a replayable form with refreshed credentials and no m
 
 test('H5 context invalidation during body consumption aborts and rejects stale data', async () => {
   const h = harness({ browser: true })
-  h.fetchRespond(async () => ({ status: 200, text: async () => { h.http.invalidateApiSession(); return 'old-account' } }))
+  h.fetchRespond(async () => ({ status: 200, ok: true, text: async () => { h.http.invalidateApiSession(); return 'old-account' } }))
   await assert.rejects(h.api.withApiFetch('/api/v1/private', {}, response => response.text()), error => error.code === 'api_context_changed')
   assert.equal(h.calls[0].options.signal.aborted, true)
   assert.equal(h.timers.size, 0)
@@ -229,7 +236,7 @@ test('H5 pre-aborted signal prevents network dispatch', async () => {
 test('H5 caller cancellation during refresh prevents a retry', async () => {
   const h = harness({ browser: true }), refresh = deferred(), controller = new AbortController()
   h.http.setRefreshHandler(() => refresh.promise)
-  h.fetchRespond(async () => new Response('{}', { status: 401 }))
+  h.fetchRespond(async () => new Response(unauthorized(), { status: 401 }))
   const pending = observe(h.api.withApiFetch('/api/v1/private', { signal: controller.signal }, response => response.text()))
   await until(() => h.calls.length === 1)
   controller.abort()
@@ -241,7 +248,7 @@ test('H5 caller cancellation during refresh prevents a retry', async () => {
 test('H5 local-image read belongs to the original context and sends no auth to the source URL', async () => {
   const h = harness({ browser: true })
   h.fetchRespond(async () => ({ blob: async () => { h.http.invalidateApiSession(); return new Blob(['old image']) } }))
-  await assert.rejects(h.api.uploadApiImage('/api/v1/avatar', 'blob:local', 'avatar', 'avatar.jpg'), error => error.code === 'api_context_changed')
+  await assert.rejects(h.api.uploadApiImage('/api/v1/avatar', okContract, 'blob:local', 'avatar', 'avatar.jpg'), error => error.code === 'api_context_changed')
   assert.equal(h.calls.length, 1)
   assert.equal(h.calls[0].options.headers, undefined)
   assert.equal(h.calls[0].options.signal.aborted, true)
@@ -250,7 +257,7 @@ test('H5 local-image read belongs to the original context and sends no auth to t
 
 test('native image upload keeps filesystem paths and the original multipart field', async () => {
   const h = harness()
-  assert.equal((await h.api.uploadApiImage('/api/v1/avatar', '_doc/avatar.jpg', 'avatar', 'avatar.jpg')).ok, true)
+  assert.equal((await h.api.uploadApiImage('/api/v1/avatar', okContract, '_doc/avatar.jpg', 'avatar', 'avatar.jpg')).ok, true)
   assert.equal(h.calls[0].kind, 'uploadFile')
   assert.equal(h.calls[0].options.name, 'avatar')
   assert.equal(h.calls[0].options.filePath, '_doc/avatar.jpg')
@@ -289,4 +296,49 @@ for (const resource of ['avatar', 'wallpaper']) test(`H5 ${resource} still expos
   }
   assert.equal(h.created.length, 1)
   assert.equal(h.timers.size, 0)
+})
+
+for (const browser of [false, true]) test(`${browser ? 'H5' : 'native'} uploads reject malformed envelopes and invalid nested payloads`, async () => {
+  const h = harness({ browser })
+  const schema = apiContracts.contract.object({ items: { contract: apiContracts.contract.array(batchContract) } })
+  const send = () => browser
+    ? h.api.uploadApiForm('/api/v1/files', schema, new FormData())
+    : h.api.uploadApiFile('/api/v1/files', schema, { name: 'file' })
+  for (const body of [
+    { items: [] }, { data: { items: [] } },
+    successEnvelope({ items: [{ id: 7 }] }),
+    { data: { items: [] }, error: { code: 'failed' } },
+  ]) {
+    if (browser) h.fetchRespond(async () => new Response(JSON.stringify(body)))
+    else h.respond(() => ({ statusCode: 200, data: JSON.stringify(body) }))
+    await assert.rejects(send(), error => error.status === 200 && error.code === 'invalid_response')
+  }
+  const valid = json({ items: [{ id: 'batch' }] })
+  if (browser) h.fetchRespond(async () => new Response(valid))
+  else h.respond(() => ({ statusCode: 201, data: valid }))
+  assert.equal((await send()).items[0].id, 'batch')
+})
+
+test('malformed 401 upload errors do not trigger refresh', async () => {
+  const h = harness()
+  let refreshes = 0
+  h.http.setRefreshHandler(async () => { refreshes++; return true })
+  h.respond(() => ({ statusCode: 401, data: '<html>secret</html>' }))
+  await assert.rejects(h.api.uploadApiFile('/api/v1/files', okContract, { name: 'file' }), error =>
+    error.code === 'invalid_response' && error.message === 'services.invalidResponse')
+  assert.equal(refreshes, 0)
+})
+
+test('successful ranged media remains binary through the shared fetch transport', async () => {
+  const h = harness({ browser: true })
+  h.fetchRespond(async () => new Response(new Uint8Array([2, 4, 6]), { status: 206, headers: {
+    'Content-Type': 'audio/flac', 'Content-Range': 'bytes 3-5/6',
+  } }))
+  const bytes = await h.api.withApiFetch('/api/v1/tracks/track/stream', { headers: { Range: 'bytes=3-5' } }, response => {
+    assert.equal(response.status, 206)
+    assert.equal(response.headers.get('Content-Range'), 'bytes 3-5/6')
+    return response.arrayBuffer()
+  })
+  assert.deepEqual([...new Uint8Array(bytes)], [2, 4, 6])
+  assert.equal(h.calls[0].options.headers.get('Range'), 'bytes=3-5')
 })

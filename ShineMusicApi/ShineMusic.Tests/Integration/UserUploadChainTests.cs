@@ -61,7 +61,7 @@ public sealed class UserUploadChainTests
 
         using var uploaded = await UploadAsync(client, source);
         Assert.Equal(HttpStatusCode.Accepted, uploaded.StatusCode);
-        using var upload = JsonDocument.Parse(await uploaded.Content.ReadAsStringAsync());
+        using var upload = ApiResponseTestExtensions.ParseApiData(await uploaded.Content.ReadAsStringAsync());
         var batchId = upload.RootElement.GetProperty("batchId").GetGuid();
         var itemId = Assert.Single(upload.RootElement.GetProperty("queued").EnumerateArray()).GetProperty("itemId").GetGuid();
         Assert.Contains(factory.Bus.Messages, message => message.Queue == QueueNames.Imports && message.Id == itemId);
@@ -73,7 +73,7 @@ public sealed class UserUploadChainTests
         using (var queuedResponse = await client.GetAsync($"/api/v1/me/uploads/{batchId}"))
         {
             Assert.Equal(HttpStatusCode.OK, queuedResponse.StatusCode);
-            using var queued = JsonDocument.Parse(await queuedResponse.Content.ReadAsStringAsync());
+            using var queued = ApiResponseTestExtensions.ParseApiData(await queuedResponse.Content.ReadAsStringAsync());
             Assert.Equal("uploaded", Assert.Single(queued.RootElement.GetProperty("items").EnumerateArray()).GetProperty("status").GetString());
         }
         using (var scope = factory.Services.CreateScope())
@@ -91,7 +91,7 @@ public sealed class UserUploadChainTests
         using (var statusResponse = await client.GetAsync($"/api/v1/me/uploads/{batchId}"))
         {
             Assert.Equal(HttpStatusCode.OK, statusResponse.StatusCode);
-            using var status = JsonDocument.Parse(await statusResponse.Content.ReadAsStringAsync());
+            using var status = ApiResponseTestExtensions.ParseApiData(await statusResponse.Content.ReadAsStringAsync());
             var item = Assert.Single(status.RootElement.GetProperty("items").EnumerateArray());
             Assert.Equal("published", item.GetProperty("status").GetString());
             Assert.Equal(trackId, item.GetProperty("trackId").GetGuid());
@@ -99,7 +99,7 @@ public sealed class UserUploadChainTests
         using (var libraryResponse = await client.GetAsync("/api/v1/me/library"))
         {
             Assert.Equal(HttpStatusCode.OK, libraryResponse.StatusCode);
-            using var library = JsonDocument.Parse(await libraryResponse.Content.ReadAsStringAsync());
+            using var library = ApiResponseTestExtensions.ParseApiData(await libraryResponse.Content.ReadAsStringAsync());
             var item = Assert.Single(library.RootElement.GetProperty("items").EnumerateArray());
             Assert.Equal(trackId, item.GetProperty("trackId").GetGuid());
             Assert.False(item.GetProperty("isPublic").GetBoolean());
@@ -142,7 +142,7 @@ public sealed class UserUploadChainTests
         using (var repeated = await UploadAsync(client, source))
         {
             Assert.Equal(HttpStatusCode.Accepted, repeated.StatusCode);
-            using var repeat = JsonDocument.Parse(await repeated.Content.ReadAsStringAsync());
+            using var repeat = ApiResponseTestExtensions.ParseApiData(await repeated.Content.ReadAsStringAsync());
             Assert.Equal(trackId, Assert.Single(repeat.RootElement.GetProperty("referenced").EnumerateArray()).GetProperty("trackId").GetGuid());
             Assert.Empty(repeat.RootElement.GetProperty("queued").EnumerateArray());
         }

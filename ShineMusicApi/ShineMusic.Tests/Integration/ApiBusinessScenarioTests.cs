@@ -32,7 +32,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
 
         using var validate = await _host.Client.PostAsJsonAsync("/api/v1/auth/invitations/validate", new { invitationToken = code });
         Assert.Equal(HttpStatusCode.OK, validate.StatusCode);
-        using (var body = JsonDocument.Parse(await validate.Content.ReadAsStringAsync()))
+        using (var body = ApiResponseTestExtensions.ParseApiData(await validate.Content.ReadAsStringAsync()))
             Assert.Equal("code", body.RootElement.GetProperty("channel").GetString());
 
         var email = $"registered-{Guid.NewGuid():N}@example.test";
@@ -48,7 +48,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
 
         using var login = await _host.Client.PostAsJsonAsync("/api/v1/auth/login", new { email, password });
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
-        using var loginBody = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+        using var loginBody = ApiResponseTestExtensions.ParseApiData(await login.Content.ReadAsStringAsync());
         var access = loginBody.RootElement.GetProperty("accessToken").GetString()!;
         var refresh = loginBody.RootElement.GetProperty("refreshToken").GetString()!;
         Assert.Equal("Bearer", loginBody.RootElement.GetProperty("tokenType").GetString());
@@ -57,12 +57,12 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
         meRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", access);
         using var me = await _host.Client.SendAsync(meRequest);
         Assert.Equal(HttpStatusCode.OK, me.StatusCode);
-        using (var body = JsonDocument.Parse(await me.Content.ReadAsStringAsync()))
+        using (var body = ApiResponseTestExtensions.ParseApiData(await me.Content.ReadAsStringAsync()))
             Assert.Equal(email, body.RootElement.GetProperty("email").GetString());
 
         using var refreshed = await _host.Client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = refresh });
         Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
-        using var refreshedBody = JsonDocument.Parse(await refreshed.Content.ReadAsStringAsync());
+        using var refreshedBody = ApiResponseTestExtensions.ParseApiData(await refreshed.Content.ReadAsStringAsync());
         var rotatedAccess = refreshedBody.RootElement.GetProperty("accessToken").GetString()!;
         var rotatedRefresh = refreshedBody.RootElement.GetProperty("refreshToken").GetString()!;
 
@@ -87,7 +87,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
         using var createdResponse = await SendJsonAsync(HttpMethod.Post, "/api/v1/me/playlists",
             new { name = "Scenario playlist", description = "created over HTTP" }, owner.Session);
         Assert.Equal(HttpStatusCode.Created, createdResponse.StatusCode);
-        using var createdBody = JsonDocument.Parse(await createdResponse.Content.ReadAsStringAsync());
+        using var createdBody = ApiResponseTestExtensions.ParseApiData(await createdResponse.Content.ReadAsStringAsync());
         var playlistId = createdBody.RootElement.GetProperty("id").GetGuid();
 
         using var listed = await SendAsync(HttpMethod.Get, "/api/v1/me/playlists?page=1&pageSize=20", owner.Session);
@@ -106,7 +106,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
 
         using var detail = await SendAsync(HttpMethod.Get, $"/api/v1/me/playlists/{playlistId}", owner.Session);
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
-        using (var detailBody = JsonDocument.Parse(await detail.Content.ReadAsStringAsync()))
+        using (var detailBody = ApiResponseTestExtensions.ParseApiData(await detail.Content.ReadAsStringAsync()))
         {
             Assert.Equal("Renamed playlist", detailBody.RootElement.GetProperty("name").GetString());
             Assert.Single(detailBody.RootElement.GetProperty("tracks").EnumerateArray());
@@ -142,7 +142,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
         using var submitted = await SendJsonAsync(HttpMethod.Post, "/api/v1/song-requests",
             new { title, artistName = "Scenario Artist", albumTitle = (string?)null, note = "scenario" }, owner.Session);
         Assert.Equal(HttpStatusCode.Created, submitted.StatusCode);
-        using var submittedBody = JsonDocument.Parse(await submitted.Content.ReadAsStringAsync());
+        using var submittedBody = ApiResponseTestExtensions.ParseApiData(await submitted.Content.ReadAsStringAsync());
         var requestId = submittedBody.RootElement.GetProperty("id").GetGuid();
 
         using var duplicate = await SendJsonAsync(HttpMethod.Post, "/api/v1/song-requests",
@@ -157,7 +157,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
 
         using var detail = await SendAsync(HttpMethod.Get, $"/api/v1/song-requests/{requestId}", voter.Session);
         Assert.Equal(HttpStatusCode.OK, detail.StatusCode);
-        using (var detailBody = JsonDocument.Parse(await detail.Content.ReadAsStringAsync()))
+        using (var detailBody = ApiResponseTestExtensions.ParseApiData(await detail.Content.ReadAsStringAsync()))
         {
             Assert.Equal(1, detailBody.RootElement.GetProperty("voteCount").GetInt32());
             Assert.True(detailBody.RootElement.GetProperty("myVote").GetBoolean());
@@ -188,7 +188,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
 
         using var parsed = await SendJsonAsync(HttpMethod.Post, "/api/v1/me/playlist-imports/parse", new { url }, user.Session);
         Assert.Equal(HttpStatusCode.OK, parsed.StatusCode);
-        using (var parseBody = JsonDocument.Parse(await parsed.Content.ReadAsStringAsync()))
+        using (var parseBody = ApiResponseTestExtensions.ParseApiData(await parsed.Content.ReadAsStringAsync()))
         {
             Assert.Equal(1, parseBody.RootElement.GetProperty("total").GetInt32());
             Assert.Equal("Deterministic API playlist", parseBody.RootElement.GetProperty("name").GetString());
@@ -197,14 +197,14 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
         using var imported = await SendJsonAsync(HttpMethod.Post, "/api/v1/me/playlist-imports/import",
             new { url, name = "Imported API playlist", downloadMissing = false }, user.Session);
         Assert.Equal(HttpStatusCode.OK, imported.StatusCode);
-        using var importBody = JsonDocument.Parse(await imported.Content.ReadAsStringAsync());
+        using var importBody = ApiResponseTestExtensions.ParseApiData(await imported.Content.ReadAsStringAsync());
         var playlistId = importBody.RootElement.GetProperty("playlistId").GetGuid();
         Assert.Equal(1, importBody.RootElement.GetProperty("matched").GetInt32());
         Assert.Equal(0, importBody.RootElement.GetProperty("pending").GetInt32());
 
         using var playlist = await SendAsync(HttpMethod.Get, $"/api/v1/me/playlists/{playlistId}", user.Session);
         Assert.Equal(HttpStatusCode.OK, playlist.StatusCode);
-        using (var playlistBody = JsonDocument.Parse(await playlist.Content.ReadAsStringAsync()))
+        using (var playlistBody = ApiResponseTestExtensions.ParseApiData(await playlist.Content.ReadAsStringAsync()))
             Assert.Equal(track.Id, playlistBody.RootElement.GetProperty("tracks")[0].GetProperty("id").GetGuid());
 
         using var progress = await SendAsync(HttpMethod.Get, $"/api/v1/me/playlist-imports/playlists/{playlistId}/progress", user.Session);
@@ -213,7 +213,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
         _host.PlaylistParser.Result = new ParsedPlaylist("Queue API playlist", null, null,
             [new ParsedPlaylistTrack("Unmatched API Queue Track", ["Unmatched API Artist"], null, 210_000, "unmatched-track", "https://playlist.test/track/unmatched")]);
         using var queued = await SendJsonAsync(HttpMethod.Post, "/api/v1/me/playlist-imports/queue", new { url = "https://playlist.test/queue-fixture" }, user.Session);
-        using var queueBody = JsonDocument.Parse(await queued.Content.ReadAsStringAsync());
+        using var queueBody = ApiResponseTestExtensions.ParseApiData(await queued.Content.ReadAsStringAsync());
         Assert.Equal(HttpStatusCode.Accepted, queued.StatusCode);
         Assert.Equal(1, queueBody.RootElement.GetProperty("queued").GetInt32());
         Assert.Equal(1, _host.Db.Queryable<PlaylistDownloadQueueItem>()
@@ -236,7 +236,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
 
         using var count = await SendAsync(HttpMethod.Get, "/api/v1/me/notifications/unread-count", owner.Session);
         Assert.Equal(HttpStatusCode.OK, count.StatusCode);
-        using (var countBody = JsonDocument.Parse(await count.Content.ReadAsStringAsync()))
+        using (var countBody = ApiResponseTestExtensions.ParseApiData(await count.Content.ReadAsStringAsync()))
             Assert.Equal(1, countBody.RootElement.GetProperty("count").GetInt32());
 
         using var list = await SendAsync(HttpMethod.Get, "/api/v1/me/notifications?page=1&pageSize=10", owner.Session);
@@ -250,7 +250,7 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
         Assert.Equal(HttpStatusCode.NoContent, markRead.StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, repeatRead.StatusCode);
         using var afterRead = await SendAsync(HttpMethod.Get, "/api/v1/me/notifications/unread-count", owner.Session);
-        using (var countBody = JsonDocument.Parse(await afterRead.Content.ReadAsStringAsync()))
+        using (var countBody = ApiResponseTestExtensions.ParseApiData(await afterRead.Content.ReadAsStringAsync()))
             Assert.Equal(0, countBody.RootElement.GetProperty("count").GetInt32());
 
         using var otherDelete = await SendAsync(HttpMethod.Delete, $"/api/v1/me/notifications/{notice.Id}", other.Session);

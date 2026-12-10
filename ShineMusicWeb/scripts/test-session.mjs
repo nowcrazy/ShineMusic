@@ -5,6 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { okContract, wireBody, authTokens } from './api-test-contracts.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -77,7 +78,7 @@ function setup({ credentials = true } = {}) {
   const session = load('services/session')
   const http = load('services/http')
   const tokens = load('services/tokens')
-  const respond = (request, status, data = {}) => request.success({ statusCode: status, data })
+  const respond = (request, status, data = {}) => request.success({ statusCode: status, data: status === 204 ? '' : wireBody(data, status) })
   const fail = request => request.fail({ errMsg: 'request:fail timeout' })
   async function authenticate(id = 'A') {
     const p = session.restoreSession()
@@ -104,7 +105,7 @@ await test('offline startup retains tokens, blocks protected work and recovers',
   assert.equal(x.session.sessionStatus.value, 'unavailable')
   assert.equal(x.tokens.getRefreshToken(), 'refresh-A')
   assert.equal(x.storage.get('shine.auth.accessToken'), 'access-A')
-  await assert.rejects(x.http.http.post('/api/v1/admin/test'), e => e.code === 'session_unavailable')
+  await assert.rejects(x.http.http.post('/api/v1/admin/test', okContract), e => e.code === 'session_unavailable')
   assert.equal(x.requests.length, 1)
   await x.authenticate()
   assert.equal(x.session.isAuthenticated.value, true)
@@ -114,7 +115,7 @@ await test('offline startup retains tokens, blocks protected work and recovers',
 await test('refresh timeout stays a network error and can be retried', async () => {
   const x = setup()
   await x.authenticate()
-  const work = x.http.http.get('/api/v1/admin/test')
+  const work = x.http.http.get('/api/v1/admin/test', okContract)
   x.respond(x.requests.at(-1), 401)
   await flush()
   x.fail(x.requests.at(-1))
@@ -129,7 +130,7 @@ await test('refresh 503 retains credentials; explicit refresh 401 ends the sessi
   for (const status of [503, 401]) {
     const x = setup()
     await x.authenticate()
-    const work = x.http.http.get('/api/v1/admin/test')
+    const work = x.http.http.get('/api/v1/admin/test', okContract)
     x.respond(x.requests.at(-1), 401)
     await flush()
     x.respond(x.requests.at(-1), status)
@@ -142,14 +143,14 @@ await test('refresh 503 retains credentials; explicit refresh 401 ends the sessi
 await test('parallel 401s share one refresh and replay once', async () => {
   const x = setup()
   await x.authenticate()
-  const first = x.http.http.get('/api/v1/admin/first')
+  const first = x.http.http.get('/api/v1/admin/first', okContract)
   const firstRequest = x.requests.at(-1)
-  const second = x.http.http.get('/api/v1/admin/second')
+  const second = x.http.http.get('/api/v1/admin/second', okContract)
   x.respond(firstRequest, 401)
   x.respond(x.requests.at(-1), 401)
   await flush()
   assert.equal(x.requests.filter(r => r.url.endsWith('/auth/refresh')).length, 1)
-  x.respond(x.requests.at(-1), 200, { accessToken: 'rotated-A', refreshToken: 'rotated-refresh-A' })
+  x.respond(x.requests.at(-1), 200, authTokens('rotated-A', 'rotated-refresh-A'))
   await flush()
   const replay = x.requests.slice(-2)
   assert.ok(replay.every(r => r.header.Authorization === 'Bearer rotated-A'))
@@ -199,11 +200,11 @@ await test('late login A cannot replace a newer login B', async () => {
   const firstRequest = x.requests.at(-1)
   const second = x.session.login('B@test.invalid', 'not-a-real-password')
   await flush()
-  x.respond(x.requests.at(-1), 200, { accessToken: 'access-B', refreshToken: 'refresh-B' })
+  x.respond(x.requests.at(-1), 200, authTokens('access-B', 'refresh-B'))
   await flush()
   x.respond(x.requests.at(-1), 200, person('B'))
   await second
-  x.respond(firstRequest, 200, { accessToken: 'access-A', refreshToken: 'refresh-A' })
+  x.respond(firstRequest, 200, authTokens('access-A', 'refresh-A'))
   const error = await first
   assert.equal(error.code, 'session_changed')
   assert.equal(x.session.currentUser.value.id, 'B')
@@ -214,17 +215,17 @@ await test('old refresh failure cannot clear B and old refresh success cannot ov
   for (const status of [401, 200]) {
     const x = setup()
     await x.authenticate()
-    const old = x.http.http.get('/api/v1/admin/test').catch(e => e)
+    const old = x.http.http.get('/api/v1/admin/test', okContract).catch(e => e)
     x.respond(x.requests.at(-1), 401)
     await flush()
     const oldRefresh = x.requests.at(-1)
     const login = x.session.login('B@test.invalid', 'not-a-real-password')
     await flush()
-    x.respond(x.requests.at(-1), 200, { accessToken: 'access-B', refreshToken: 'refresh-B' })
+    x.respond(x.requests.at(-1), 200, authTokens('access-B', 'refresh-B'))
     await flush()
     x.respond(x.requests.at(-1), 200, person('B'))
     await login
-    x.respond(oldRefresh, status, { accessToken: 'late-A', refreshToken: 'late-refresh-A' })
+    x.respond(oldRefresh, status, authTokens('late-A', 'late-refresh-A'))
     await old
     assert.equal(x.session.currentUser.value.id, 'B')
     assert.equal(x.tokens.getAccessToken(), 'access-B')
@@ -286,13 +287,13 @@ await test('a missing refresh token does not latch future refresh attempts', asy
   assert.equal(await x.http.refreshAccessToken(), false)
   const login = x.session.login('B@test.invalid', 'not-a-real-password')
   await flush()
-  x.respond(x.requests.at(-1), 200, { accessToken: 'access-B', refreshToken: 'refresh-B' })
+  x.respond(x.requests.at(-1), 200, authTokens('access-B', 'refresh-B'))
   await flush()
   x.respond(x.requests.at(-1), 200, person('B'))
   await login
   const refresh = x.http.refreshAccessToken()
   await flush()
-  x.respond(x.requests.at(-1), 200, { accessToken: 'rotated-B', refreshToken: 'rotated-refresh-B' })
+  x.respond(x.requests.at(-1), 200, authTokens('rotated-B', 'rotated-refresh-B'))
   assert.equal(await refresh, true)
   assert.equal(x.tokens.getAccessToken(), 'rotated-B')
 })
@@ -305,7 +306,7 @@ await test('logout remote failure cannot clear a new login', async () => {
   const remoteLogout = x.requests.at(-1)
   const login = x.session.login('B@test.invalid', 'not-a-real-password')
   await flush()
-  x.respond(x.requests.at(-1), 200, { accessToken: 'access-B', refreshToken: 'refresh-B' })
+  x.respond(x.requests.at(-1), 200, authTokens('access-B', 'refresh-B'))
   await flush()
   x.respond(x.requests.at(-1), 200, person('B'))
   await login
@@ -327,7 +328,7 @@ await test('late wallpaper synchronization never applies a previous account them
   })
   const userTheme = x.load('services/user-theme')
   const sync = userTheme.syncRemoteTheme()
-  x.respond(x.requests.at(-1), 200, { enabled: true, wallpaperUrl: '/api/v1/me/theme/wallpaper', maskOpacity: 0.4 })
+  x.respond(x.requests.at(-1), 200, { accent: null, accent2: null, accent3: null, enabled: true, wallpaperUrl: '/api/v1/me/theme/wallpaper', maskOpacity: 0.4 })
   await flush()
   assert.equal(started, true)
   x.session.endSession()
@@ -339,7 +340,7 @@ await test('late wallpaper synchronization never applies a previous account them
 await test('protected 503 suspends permissions and unavailable sessions still expire', async () => {
   const x = setup()
   await x.authenticate()
-  const work = x.http.http.post('/api/v1/admin/test')
+  const work = x.http.http.post('/api/v1/admin/test', okContract)
   await flush()
   x.respond(x.requests.at(-1), 503)
   await assert.rejects(work, e => e.status === 503)
@@ -348,6 +349,65 @@ await test('protected 503 suspends permissions and unavailable sessions still ex
   x.storage.set('shine.auth.lastActivityAt', Date.now() - 31 * 60 * 1000)
   assert.equal(x.session.enforceIdleTimeout(), true)
   assert.equal(x.tokens.hasSession(), false)
+})
+
+await test('server overrides preserve ports, append fixed API paths and restore the default', async () => {
+  for (const [address, expected] of [
+    [' HTTPS://NODE.TAIL78B610.TS.NET:443/ ', 'https://node.tail78b610.ts.net'],
+    [' 100.101.102.103:5000/ ', 'http://100.101.102.103:5000'],
+    ['node.tail78b610.ts.net:5000', 'http://node.tail78b610.ts.net:5000'],
+    ['https://music.test:8443/', 'https://music.test:8443'],
+  ]) {
+    const x = setup({ credentials: false })
+    x.http.setApiBaseOverride(address)
+    assert.equal(x.http.currentApiBase(), expected)
+    assert.equal(x.http.getApiBaseOverride(), expected)
+    assert.equal(x.storage.get(x.http.SERVER_BASE_STORAGE_KEY), expected)
+    const work = x.http.http.get('/api/v1/tracks', okContract, false)
+    assert.equal(x.requests.at(-1).url, `${expected}/api/v1/tracks`)
+    x.respond(x.requests.at(-1), 200, { ok: true })
+    await work
+    x.http.setApiBaseOverride(' ')
+    assert.equal(x.http.currentApiBase(), '')
+    assert.equal(x.storage.has(x.http.SERVER_BASE_STORAGE_KEY), false)
+  }
+})
+
+await test('invalid server overrides preserve the current configuration and authenticated session', async () => {
+  const x = setup()
+  await x.authenticate()
+  const generation = x.session.sessionGeneration.value
+  for (const address of [
+    'https://music.test/api/v1', 'https://music.test/path/',
+    'https://music.test?query=1', 'https://music.test#fragment',
+    'https://user:secret@music.test', 'javascript:alert(1)', 'http://music.test:65536',
+  ]) assert.throws(() => x.http.setApiBaseOverride(address), address)
+  assert.equal(x.http.currentApiBase(), '')
+  assert.equal(x.storage.has(x.http.SERVER_BASE_STORAGE_KEY), false)
+  assert.equal(x.session.sessionGeneration.value, generation)
+  assert.equal(x.session.isAuthenticated.value, true)
+  assert.equal(x.tokens.getAccessToken(), 'access-A')
+})
+
+await test('the server dialog reports an invalid address without saving or testing it', async () => {
+  const x = setup()
+  await x.authenticate()
+  const requestsBefore = x.requests.length
+  const toasts = []
+  let modal
+  let changes = 0
+  let loading = 0
+  x.context.uni.showModal = options => { modal = options }
+  x.context.uni.showToast = options => toasts.push(options)
+  x.context.uni.showLoading = () => loading++
+  x.load('utils/server-base-dialog').promptServerBase(key => key, () => changes++)
+  assert.doesNotThrow(() => modal.success({ confirm: true, content: 'https://music.test/api/v1' }))
+  assert.equal(toasts.length, 1)
+  assert.equal(toasts[0].title, 'drawer.serverInvalidAddress')
+  assert.equal(changes, 0)
+  assert.equal(loading, 0)
+  assert.equal(x.requests.length, requestsBefore)
+  assert.equal(x.session.isAuthenticated.value, true)
 })
 
 await test('server changes end the active session and clear its personal state synchronously', async () => {
@@ -363,7 +423,7 @@ await test('server changes end the active session and clear its personal state s
   assert.equal(x.tokens.getRefreshToken(), '')
   assert.ok(x.session.sessionGeneration.value > generation)
   assert.deepEqual(Array.from(library.favoriteTracks.value), [])
-  await assert.rejects(x.http.http.get('/api/v1/me/library'), e => e.code === 'session_unavailable')
+  await assert.rejects(x.http.http.get('/api/v1/me/library', okContract), e => e.code === 'session_unavailable')
 })
 
 console.log(`A08 Web behavior: ${passed}/${passed} passed`)

@@ -11,6 +11,7 @@
  */
 import type { ApiCollectionSummary, ApiTrack, ApiPageResult } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiCollectionSummaryContract, ApiPageResultContract, ApiTrackContract, contract } from './api-contracts'
 
 /** 创建歌单入参 */
 export interface CreateCollectionInput {
@@ -30,22 +31,22 @@ export interface UpdateCollectionInput {
 
 /** 创建精选歌单，返回新建歌单摘要。 */
 export function createCollection(input: CreateCollectionInput): Promise<ApiCollectionSummary> {
-  return http.post<ApiCollectionSummary>(`${API_PREFIX}/admin/collections`, input)
+  return http.post<ApiCollectionSummary>(`${API_PREFIX}/admin/collections`, ApiCollectionSummaryContract, input)
 }
 
 /** 修改歌单信息（部分更新），返回更新后的歌单摘要。 */
 export function updateCollection(collectionId: string, input: UpdateCollectionInput): Promise<ApiCollectionSummary> {
-  return http.put<ApiCollectionSummary>(`${API_PREFIX}/admin/collections/${collectionId}`, input)
+  return http.put<ApiCollectionSummary>(`${API_PREFIX}/admin/collections/${collectionId}`, ApiCollectionSummaryContract, input)
 }
 
 /** 删除歌单（含集合内曲目关联，曲目本体不受影响）。 */
 export function deleteCollection(collectionId: string): Promise<void> {
-  return http.delete<void>(`${API_PREFIX}/admin/collections/${collectionId}`)
+  return http.delete<void>(`${API_PREFIX}/admin/collections/${collectionId}`, contract.empty)
 }
 
 /** 整体替换歌单曲目（按数组顺序重排），返回更新后的歌单摘要。 */
 export function replaceCollectionTracks(collectionId: string, trackIds: string[]): Promise<ApiCollectionSummary> {
-  return http.put<ApiCollectionSummary>(`${API_PREFIX}/admin/collections/${collectionId}/tracks`, { trackIds })
+  return http.put<ApiCollectionSummary>(`${API_PREFIX}/admin/collections/${collectionId}/tracks`, ApiCollectionSummaryContract, { trackIds })
 }
 
 /**
@@ -61,5 +62,5 @@ export function searchTracksForCollection(query: string, page = 1, pageSize = 50
   if (query.trim()) params.set('q', query.trim())
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
-  return http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/tracks?${params.toString()}`)
+  return http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/tracks?${params.toString()}`, ApiPageResultContract(ApiTrackContract))
 }

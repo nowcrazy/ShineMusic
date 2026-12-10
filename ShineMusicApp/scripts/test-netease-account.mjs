@@ -6,6 +6,7 @@ import test from 'node:test'
 import ts from 'typescript'
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import * as Vue from 'vue'
+import { apiContracts, successEnvelope } from './api-contract-fixtures.mjs'
 
 const read = file => fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
 const transpile = (source, fileName) => ts.transpileModule(source, {
@@ -35,6 +36,9 @@ function execute(code, dependencies = {}, globals = {}) {
 }
 
 const { sourceDownloadMessages } = execute(transpile(read('locale/messages/sourceDownload.ts'), 'sourceDownload.ts'))
+const serviceContracts = execute(transpile(read('services/api-contracts.ts'), 'api-contracts.ts'), {
+  '@/types/api.validation.generated': apiContracts,
+})
 const translate = key => sourceDownloadMessages['zh-CN'].sourceDownload[key.split('.').at(-1)] ?? key
 const plain = value => JSON.parse(JSON.stringify(value))
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await Vue.nextTick() }
@@ -89,11 +93,11 @@ async function page(t, options = {}) {
   const timer = clock(), calls = [], listeners = new Set()
   const hooks = { show: [], hide: [], unload: [], unmount: [] }
   const defaults = {
-    providers: [disabledProvider], tasks: { items: [], total: 0 }, account: account(), qr,
+    providers: [disabledProvider], tasks: { items: [], total: 0, page: 1, pageSize: 20 }, account: account(), qr,
     poll: { status: 'waiting', message: null }, disconnect: undefined,
   }
   const count = operation => calls.filter(call => call.operation === operation).length
-  async function request(method, path, args) {
+  async function request(method, path, schema, args) {
     const operation = method === 'GET' && path === providerPath ? 'providers'
       : method === 'GET' && path.startsWith('/api/v1/admin/source-downloads/tasks?') ? 'tasks'
       : method === 'GET' && path === accountPath ? 'account'
@@ -102,13 +106,16 @@ async function page(t, options = {}) {
       : method === 'DELETE' && path === accountPath ? 'disconnect' : null
     assert.ok(operation, `Unexpected request: ${method} ${path}`)
     calls.push({ operation, method, path, args })
-    return options[operation] ? options[operation](count(operation)) : defaults[operation]
+    const payload = await (options[operation] ? options[operation](count(operation)) : defaults[operation])
+    if (operation === 'disconnect') { schema.check(undefined); return undefined }
+    return apiContracts.parseApiResponse(successEnvelope(payload), schema)
   }
   // Execute the real service; only its HTTP boundary is replaced.
   const service = execute(serviceCode, {
+    './api-contracts': serviceContracts,
     './http': {
       API_PREFIX: '/api/v1',
-      http: Object.fromEntries(['get', 'post', 'delete'].map(method => [method, (path, ...args) => request(method.toUpperCase(), path, args)])),
+      http: Object.fromEntries(['get', 'post', 'delete'].map(method => [method, (path, schema, ...args) => request(method.toUpperCase(), path, schema, args)])),
     },
   })
   const isAdmin = Vue.ref(true)

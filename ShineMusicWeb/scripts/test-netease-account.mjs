@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
 import * as Vue from 'vue'
+import { apiContracts, wireBody } from './api-test-contracts.mjs'
 
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await Vue.nextTick() }
 const deferred = () => {
@@ -53,6 +54,7 @@ function execute(file, dependencies, globals = {}, expose = []) {
     localStorage: forbiddenStorage, sessionStorage: forbiddenStorage, ...globals,
   }, { filename: file })(name => {
     if (name in dependencies) return dependencies[name]
+    if (name === '@/types/api.validation.generated') return apiContracts
     if (name.endsWith('.vue') || name === '@element-plus/icons-vue') return {}
     throw new Error(`Unexpected dependency ${name}`)
   }, module, module.exports)
@@ -69,11 +71,17 @@ function service(responder, timer = clock()) {
         calls.push({ url, options, revision })
         return responder(calls.at(-1))
       },
-      async readJsonResponse(response, revision) {
+      async readJsonResponse(response, valueContract, revision) {
         assert.equal(revision, 23)
+        if (response.status === 204) { valueContract.check(undefined); return undefined }
         const body = await response.json()
-        if (!response.ok) throw { status: response.status, ...body.error }
-        return body
+        try {
+          if (!response.ok) throw { status: response.status, ...apiContracts.parseApiErrorResponse(body, apiContracts.ApiErrorDetailContract) }
+          return apiContracts.parseApiResponse(body, valueContract)
+        } catch (error) {
+          if (error.code) throw error
+          throw { status: response.status, code: 'invalid_response', message: '服务器响应格式异常，请稍后重试' }
+        }
       },
     },
   }, timer)
@@ -129,9 +137,9 @@ async function page(t, options = {}) {
   return { x, calls, messages, timer, isAdmin, sessionGeneration, unmount }
 }
 
-const json = (value, status = 200) => new Response(JSON.stringify(value), { status })
+const json = (value, status = 200) => new Response(JSON.stringify(wireBody(value, status)), { status })
 
-test('service uses four backend routes, direct DTOs, encoded keys and empty DELETE success', async () => {
+test('service uses four backend routes, validated envelopes, encoded keys and empty DELETE success', async () => {
   const h = service(({ options, url }) => options.method === 'DELETE' ? new Response(null, { status: 204 })
     : json(options.method === 'POST' ? qr : url.includes('/login/qr/') ? { status: 'waiting', message: null } : account({ configured: true })))
   assert.equal((await h.api.getNeteaseAccount()).configured, true)
@@ -380,4 +388,15 @@ test('failed QR creation, refresh and disconnect use existing messages and can r
   await h.x.startNeteaseLogin()
   assert.equal(h.x.neteaseLoginStatus.value, 'waiting')
   assert.equal(h.messages.filter(message => message.type === 'error').length, 3)
+})
+
+test('account and QR services reject incomplete or malformed successful JSON', async () => {
+  for (const body of [{ configured: true }, null, [], { ...account(), authenticated: 'yes' }]) {
+    const h = service(() => json(body))
+    await assert.rejects(h.api.getNeteaseAccount(), error => error.code === 'invalid_response')
+  }
+  const h = service(() => json({ key: 'key', qrImage: 'AQID' }))
+  await assert.rejects(h.api.createNeteaseQrLogin(), error => error.code === 'invalid_response')
+  const invalidStatus = service(() => json({ status: 'unknown', message: null }))
+  await assert.rejects(invalidStatus.api.getNeteaseQrLoginStatus('key'), error => error.code === 'invalid_response')
 })

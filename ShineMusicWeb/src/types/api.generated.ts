@@ -150,11 +150,21 @@ export interface ApiErrorDetail {
   traceId: string
 }
 
-/** /// 所有 API 错误响应的统一外层结构，与成功响应的 JSON 形态区分。 /// */
+/** /// 所有 API 错误响应的统一外层结构。 /// */
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogDtos.cs` */
 export interface ApiErrorResponse {
   /** 错误详情。 */
   error: ApiErrorDetail
+  data?: unknown | null
+}
+
+/** 所有业务 JSON 响应的统一信封。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ApiResponse.cs` */
+export interface ApiResponse<T> {
+  /** 成功时的原始业务数据；失败时为 null。 */
+  data?: T | null
+  /** 成功时为 null；失败时的错误详情。 */
+  error?: ApiErrorDetail | null
 }
 
 /** /// 艺人详情页数据。 /// */
@@ -578,6 +588,13 @@ export interface ApiFollowStatus {
   followersCount: number
   /** 目标用户的粉丝数（被多少人关注）。 */
   followingCount: number
+}
+
+/** 健康探针状态。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ApiResponse.cs` */
+export interface ApiHealthStatus {
+  /** 服务存活状态。 */
+  status: string
 }
 
 /** 独立音频检查结果；仅公开受控原因与提示，不包含存储键、文件路径或内部异常。 */

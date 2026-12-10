@@ -298,5 +298,5 @@ public sealed class AdminPlaylistManagementTests(ApiTestHost host) : IClassFixtu
     }
 
     private static async Task<JsonDocument> JsonAsync(HttpResponseMessage response) =>
-        JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        ApiResponseTestExtensions.ParseApiData(await response.Content.ReadAsStringAsync());
 }

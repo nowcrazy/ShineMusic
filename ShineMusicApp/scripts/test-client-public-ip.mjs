@@ -6,6 +6,10 @@ import vm from 'node:vm'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { apiContracts, successEnvelope } from './api-contract-fixtures.mjs'
+
+const okContract = apiContracts.contract.object({ ok: { contract: apiContracts.contract.boolean } })
+const savedContract = apiContracts.contract.object({ id: { contract: apiContracts.contract.string } })
 
 const services = fileURLToPath(new URL('../src/services/', import.meta.url))
 const origin = 'https://music.test'
@@ -41,6 +45,7 @@ function harness() {
   })
   function load(name) {
     if (name === '@/locale') return { t: value => value }
+    if (name === '@/types/api.validation.generated') return apiContracts
     if (name === './tokens') return { clearTokens() {}, getAccessToken: () => 'private-token', getRefreshToken: () => '' }
     const file = path.resolve(services, name.endsWith('.ts') ? name : `${name}.ts`)
     if (cache.has(file)) return cache.get(file).exports
@@ -107,7 +112,7 @@ test('merges probes, omits credentials, caches for at most 60 seconds, and renew
 
 test('a slow public IP response still reaches the login audit headers', async () => {
   const h = harness()
-  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  const write = h.load('./http').http.post('/api/v1/auth/login', okContract, {}, false)
   h.advance(5_000)
   await flush()
   assert.equal(h.requests[0].aborted, false)
@@ -116,7 +121,7 @@ test('a slow public IP response still reaches the login audit headers', async ()
   await flush()
   assert.equal(h.requests[1].header['X-Client-Direct-IP'], ipv4)
   assert.equal(h.requests[1].header['X-Client-Direct-IP-Status'], 'success')
-  h.requests[1].success({ statusCode: 200, data: { ok: true } })
+  h.requests[1].success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   assert.equal((await write).ok, true)
 })
 
@@ -156,12 +161,12 @@ test('a network change discards cache and in-flight results from the previous ne
 test('ordinary reads do not probe; writes attach IPv4 while retaining API credentials only on the API', async () => {
   const h = harness()
   const http = h.load('./http')
-  const read = http.http.get('/api/v1/me')
+  const read = http.http.get('/api/v1/me', apiContracts.ApiCurrentUserContract)
   assert.equal(h.requests.length, 1)
   assert.equal(h.requests[0].url, `${origin}/api/v1/me`)
-  h.requests[0].success({ statusCode: 200, data: {} })
+  h.requests[0].success({ statusCode: 200, data: successEnvelope({ id: 'user', email: 'test@example.test', displayName: 'Test', roles: ['user'] }) })
   await read
-  const write = http.http.post('/api/v1/tracks', { title: 'test' })
+  const write = http.http.post('/api/v1/tracks', savedContract, { title: 'test' })
   assert.equal(h.requests[1].url, probeUrl)
   assert.equal(h.requests[1].header.Authorization, undefined)
   h.requests[1].success({ statusCode: 200, data: ipv4 })
@@ -172,25 +177,25 @@ test('ordinary reads do not probe; writes attach IPv4 while retaining API creden
   assert.equal(api.header['X-Client-Direct-IP'], ipv4)
   assert.equal(api.header['X-Client-Direct-IP-Status'], 'success')
   assert.equal(api.header.Authorization, 'Bearer private-token')
-  api.success({ statusCode: 200, data: { id: 'saved' } })
+  api.success({ statusCode: 200, data: successEnvelope({ id: 'saved' }) })
   assert.equal((await write).id, 'saved')
 })
 
 test('probe failure still sends the original write without a fabricated IP', async () => {
   const h = harness()
   const http = h.load('./http')
-  const write = http.http.post('/api/v1/auth/login', {}, false)
+  const write = http.http.post('/api/v1/auth/login', okContract, {}, false)
   h.requests[0].fail({ errMsg: 'blocked by CORS or offline' })
   await flush()
   assert.equal(h.requests[1].header['X-Client-Public-IPv4'], undefined)
-  h.requests[1].success({ statusCode: 200, data: { ok: true } })
+  h.requests[1].success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   assert.equal((await write).ok, true)
 })
 
 test('an API context change during probing rejects the pending write before dispatch', async () => {
   const h = harness()
   const http = h.load('./http')
-  const write = http.http.post('/api/v1/auth/login', {}, false)
+  const write = http.http.post('/api/v1/auth/login', okContract, {}, false)
   const rejected = assert.rejects(write, error => error.code === 'api_context_changed')
   http.setApiBaseOverride('https://another.test')
   h.requests[0].success({ statusCode: 200, data: ipv4 })
@@ -201,7 +206,7 @@ test('an API context change during probing rejects the pending write before disp
 test('invalid or untrusted write destinations are rejected before any probe is dispatched', async () => {
   const h = harness()
   const http = h.load('./http')
-  await assert.rejects(http.http.post('https://another.test/api/v1/tracks', {}), error => error.code === 'untrusted_origin')
-  await assert.rejects(http.http.post('https://[invalid', {}), error => error.code === 'invalid_url')
+  await assert.rejects(http.http.post('https://another.test/api/v1/tracks', savedContract, {}), error => error.code === 'untrusted_origin')
+  await assert.rejects(http.http.post('https://[invalid', savedContract, {}), error => error.code === 'invalid_url')
   assert.equal(h.requests.length, 0)
 })

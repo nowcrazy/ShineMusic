@@ -8,6 +8,7 @@ export const componentsMessages = {
     drawer: {
       serverAddress: '服务器地址',
       serverPlaceholder: 'http://域名或IP:端口（留空恢复内置）',
+      serverInvalidAddress: '地址无效，请输入 HTTP 或 HTTPS 域名或 IP（可带端口），不要填写接口路径。',
       serverSaveTest: '保存并测试',
       serverRestored: '已恢复内置地址',
       serverTesting: '测试连接…',
@@ -84,6 +85,7 @@ export const componentsMessages = {
     drawer: {
       serverAddress: 'Server Address',
       serverPlaceholder: 'http://domain-or-ip:port (leave empty to restore built-in)',
+      serverInvalidAddress: 'Invalid address. Enter an HTTP or HTTPS domain or IP (port optional), without an API path.',
       serverSaveTest: 'Save & Test',
       serverRestored: 'Built-in address restored',
       serverTesting: 'Testing connection…',
@@ -160,6 +162,7 @@ export const componentsMessages = {
     drawer: {
       serverAddress: 'サーバーアドレス',
       serverPlaceholder: 'http://ドメインまたはIP:ポート（空欄で内蔵に戻る）',
+      serverInvalidAddress: '無効なアドレスです。HTTP または HTTPS のドメインか IP（ポート可）を入力し、API パスは含めないでください。',
       serverSaveTest: '保存してテスト',
       serverRestored: '内蔵アドレスに戻しました',
       serverTesting: '接続をテスト中…',

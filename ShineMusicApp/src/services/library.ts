@@ -27,6 +27,7 @@ import type {
 } from '@/types/music'
 import { API_PREFIX, http } from './http'
 import { mapTrack } from './catalog'
+import { ApiPageResultContract, ApiPlaylistDetailContract, ApiPlaylistSummaryContract, ApiTrackContract, contract } from './api-contracts'
 
 // ---- 收藏状态（module 级单例，全局共享） ----
 // 已收藏曲目的 id 集合，用于 O(1) 判断是否收藏
@@ -69,7 +70,7 @@ export function loadFavorites(force = false): Promise<void> {
       const items: ApiTrack[] = []
       let total = 0
       for (let page = 1; ; page++) {
-        const result = await http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/me/favorites?page=${page}&pageSize=100`)
+        const result = await http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/me/favorites?page=${page}&pageSize=100`, ApiPageResultContract(ApiTrackContract))
         if (version !== favoritesGeneration) return
         items.push(...result.items)
         total = result.total
@@ -126,9 +127,9 @@ export async function toggleFavorite(track: Track): Promise<boolean> {
 
   try {
     if (liked) {
-      await http.delete(`${API_PREFIX}/me/favorites/${track.id}`)
+      await http.delete(`${API_PREFIX}/me/favorites/${track.id}`, contract.empty)
     } else {
-      await http.put(`${API_PREFIX}/me/favorites/${track.id}`)
+      await http.put(`${API_PREFIX}/me/favorites/${track.id}`, contract.empty)
     }
     return !liked
   } catch (error) {
@@ -171,7 +172,7 @@ export function useFavorites() {
  * @returns 歌单摘要分页结果
  */
 export async function getPlaylists() {
-  return http.get<ApiPageResult<ApiPlaylistSummary>>(`${API_PREFIX}/me/playlists?pageSize=100`)
+  return http.get<ApiPageResult<ApiPlaylistSummary>>(`${API_PREFIX}/me/playlists?pageSize=100`, ApiPageResultContract(ApiPlaylistSummaryContract))
 }
 
 /**
@@ -185,7 +186,7 @@ export async function getPlaylists() {
  * @returns 新建歌单的摘要信息
  */
 export async function createPlaylist(name: string, description?: string, artworkId?: string) {
-  return http.post<ApiPlaylistSummary>(`${API_PREFIX}/me/playlists`, { name, description, artworkId })
+  return http.post<ApiPlaylistSummary>(`${API_PREFIX}/me/playlists`, ApiPlaylistSummaryContract, { name, description, artworkId })
 }
 
 /**
@@ -197,7 +198,7 @@ export async function createPlaylist(name: string, description?: string, artwork
  * @returns detail 为后端歌单详情，tracks 为经 mapTrack 映射后的曲目数组
  */
 export async function getPlaylist(playlistId: string) {
-  const detail = await http.get<ApiPlaylistDetail>(`${API_PREFIX}/me/playlists/${playlistId}`)
+  const detail = await http.get<ApiPlaylistDetail>(`${API_PREFIX}/me/playlists/${playlistId}`, ApiPlaylistDetailContract)
   return { detail, tracks: detail.tracks.map(mapTrack) }
 }
 
@@ -210,7 +211,7 @@ export async function getPlaylist(playlistId: string) {
  * @param pendingId 待补齐条目 id
  */
 export async function removePlaylistPendingTrack(playlistId: string, pendingId: string) {
-  return http.delete<void>(`${API_PREFIX}/me/playlists/${playlistId}/pending/${pendingId}`)
+  return http.delete<void>(`${API_PREFIX}/me/playlists/${playlistId}/pending/${pendingId}`, contract.empty)
 }
 
 /**
@@ -231,7 +232,7 @@ export async function renamePlaylist(
   artworkId?: string,
   clearArtwork = false,
 ) {
-  return http.patch(`${API_PREFIX}/me/playlists/${playlistId}`, {
+  return http.patch(`${API_PREFIX}/me/playlists/${playlistId}`, ApiPlaylistSummaryContract, {
     name,
     description,
     artworkId,
@@ -247,7 +248,7 @@ export async function renamePlaylist(
  * @param playlistId 歌单 id
  */
 export async function deletePlaylist(playlistId: string) {
-  return http.delete(`${API_PREFIX}/me/playlists/${playlistId}`)
+  return http.delete(`${API_PREFIX}/me/playlists/${playlistId}`, contract.empty)
 }
 
 /**
@@ -259,7 +260,7 @@ export async function deletePlaylist(playlistId: string) {
  * @param trackId 曲目 id
  */
 export async function addPlaylistTrack(playlistId: string, trackId: string) {
-  return http.put(`${API_PREFIX}/me/playlists/${playlistId}/tracks/${trackId}`)
+  return http.put(`${API_PREFIX}/me/playlists/${playlistId}/tracks/${trackId}`, contract.empty)
 }
 
 /**
@@ -271,5 +272,5 @@ export async function addPlaylistTrack(playlistId: string, trackId: string) {
  * @param trackId 曲目 id
  */
 export async function removePlaylistTrack(playlistId: string, trackId: string) {
-  return http.delete(`${API_PREFIX}/me/playlists/${playlistId}/tracks/${trackId}`)
+  return http.delete(`${API_PREFIX}/me/playlists/${playlistId}/tracks/${trackId}`, contract.empty)
 }

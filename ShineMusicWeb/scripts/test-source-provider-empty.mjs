@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
 import * as Vue from 'vue'
+import { apiContracts } from './api-test-contracts.mjs'
 
 const emptyNotice = '暂无已接入音源，当前仅可查看历史下载任务。'
 const flush = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); await Vue.nextTick() }
@@ -33,6 +34,8 @@ function execute(project, file, dependencies, expose = [], globals = {}) {
   const module = { exports: {} }
   vm.runInNewContext(`(function(require,module,exports){${code}\n})`, { console, URLSearchParams, ...globals }, { filename: `${project}/${file}` })(name => {
     if (name in dependencies) return dependencies[name]
+    if (name === '@/types/api.validation.generated') return apiContracts
+    if (name === './api-contracts') return execute(project, 'services/api-contracts.ts', {})
     if (name.endsWith('.vue') || name === '@element-plus/icons-vue' || name === 'lucide-vue-next') return {}
     throw new Error(`Unexpected dependency ${name}`)
   }, module, module.exports)
@@ -56,7 +59,7 @@ function page(project, initialCatalog) {
       if (path === '/api/v1/admin/source-providers/netease/account') return { configured: false, authenticated: false, userId: null, nickname: null, avatarUrl: null, message: null }
       throw new Error(`Unexpected GET ${url}`)
     },
-    async post(url, body) {
+    async post(url, _schema, body) {
       calls.post.push({ url, body })
       if (url.endsWith('/retry')) return history
       if (url.endsWith('/switch-source')) return { autoMatched: true, newProvider: 'another-future-source' }

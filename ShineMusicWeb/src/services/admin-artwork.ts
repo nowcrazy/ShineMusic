@@ -7,6 +7,7 @@
  */
 import { API_PREFIX } from './http'
 import { uploadMultipart } from './files'
+import { ApiArtworkUploadResultContract } from '@/types/api.validation.generated'
 
 /** 上传封面后的返回：新封面 Id 与其读取地址（相对路径，显示时需经 resolveUrl 解析）。 */
 export interface UploadArtworkResult {
@@ -21,5 +22,5 @@ export interface UploadArtworkResult {
  * @throws 任何非 2xx 或网络失败时抛出带可读消息的 Error
  */
 export function uploadArtwork(filePath: string | Blob): Promise<UploadArtworkResult> {
-  return uploadMultipart(`${API_PREFIX}/admin/artwork`, [{ field: 'file', source: filePath }])
+  return uploadMultipart(`${API_PREFIX}/admin/artwork`, ApiArtworkUploadResultContract, [{ field: 'file', source: filePath }])
 }

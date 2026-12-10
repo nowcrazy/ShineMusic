@@ -7,12 +7,18 @@
  */
 import { API_PREFIX } from './http'
 import { uploadApiFile } from './file-requests'
+import { contract } from './api-contracts'
 
 /** 上传封面后的返回：新封面 Id 与其读取地址（相对路径，显示时需经 resolveUrl 解析）。 */
 export interface UploadArtworkResult {
   id: string // 新生成的 Artwork 记录 Id
   artworkUrl: string // 封面读取地址（/api/v1/artwork/{id}）
 }
+
+const UploadArtworkResultContract = contract.object<UploadArtworkResult>({
+  id: { contract: contract.string },
+  artworkUrl: { contract: contract.string },
+})
 
 /**
  * 上传封面图片（支持 H5 / App / 小程序：filePath 为本地临时路径或 File 对象）。
@@ -21,5 +27,5 @@ export interface UploadArtworkResult {
  * @throws 任何非 2xx 或网络失败时抛出带可读消息的 Error
  */
 export function uploadArtwork(filePath: string | Blob): Promise<UploadArtworkResult> {
-  return uploadApiFile(`${API_PREFIX}/admin/artwork`, { filePath, name: 'file' })
+  return uploadApiFile(`${API_PREFIX}/admin/artwork`, UploadArtworkResultContract, { filePath, name: 'file' })
 }

@@ -105,20 +105,20 @@ dotnet run --project ShineMusicApi/ShineMusic.Api -- --rescore-imports --apply-s
 
 ## 构建与测试
 
-后端启用编译器和分析器警告闸门。测试构建使用隔离输出，避免覆盖正在运行的 API/Worker 程序集，见 [Directory.Build.props](Directory.Build.props)。从仓库根运行已有测试脚本：
+后端启用编译器和分析器警告闸门。日常全模块预检使用[根 README 的统一 CI 入口](../README.md#提交前-ci-预检)。下面的后端专项脚本用于单独复现问题，测试构建使用隔离输出，避免覆盖正在运行的 API/Worker 程序集，见 [Directory.Build.props](Directory.Build.props)。命令从仓库根目录执行：
 
 ```powershell
 # 先准备一次；测试脚本自身不会下载镜像
 docker pull postgres:16-alpine
-# 明确需要完整后端回归时才运行；日常使用下面的 -TestFilter 选择相关测试
-./scripts/Test-Backend.ps1 -Full
+# 主测试项目全部用例，包含规模测试；不等于完整 CI
+./scripts/Test-Backend.ps1
 
 # 针对评分、发布与消息恢复执行已有回归
 ./scripts/Test-Backend.ps1 -TestFilter 'FullyQualifiedName~SourceScoreCalculatorTests|FullyQualifiedName~ImportPublication|FullyQualifiedName~MediaTaskLeaseTests|FullyQualifiedName~MessageOutboxTests'
 ```
 
-脚本必须指定 `-TestFilter` 或显式 `-Full`，未指定范围会在启动 Docker 前退出。运行选定测试时要求 Docker 可用，以及能定位同时包含 `ffmpeg` 和 `ffprobe` 的目录；可通过 `-FfmpegBin` 指定。它建立独立临时 PostgreSQL 实例与测试库，结束后清理，不读取开发 `.env`。也可直接使用带 `--filter` 的 `dotnet test`，相关真实数据库测试可配置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION`，数据库名必须以 `shinemusic_test` 开头；详细环境、筛选与测试边界见 [测试说明](ShineMusic.Tests/Acceptance/README.md)、[脚本说明](../scripts/Test-Backend.README.md) 和 [FFmpeg 工具说明](tools/ffmpeg/README.md)。
+脚本不带 `-TestFilter` 时默认执行主测试项目的全部用例（包含规模测试）；按需使用 `-TestFilter` 筛选，它没有 `-Full` 参数。运行时要求 Docker 可用，以及能定位同时包含 `ffmpeg` 和 `ffprobe` 的目录；可通过 `-FfmpegBin` 指定。它建立独立临时 PostgreSQL 实例与测试库，结束后清理，不读取开发 `.env`。也可直接使用带 `--filter` 的 `dotnet test`，相关真实数据库测试可配置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION`，数据库名必须以 `shinemusic_test` 开头；详细环境、筛选与测试边界见 [测试说明](ShineMusic.Tests/Acceptance/README.md)、[脚本说明](../scripts/Test-Backend.README.md) 和 [FFmpeg 工具说明](tools/ffmpeg/README.md)。
 
-`Test-Backend.ps1` 针对 `ShineMusic.Tests` 执行，不包含独立的 C# 工具回归。工具测试无需数据库，可从仓库根目录另运行 `dotnet test ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release`。CI 则对整个 `ShineMusic.slnx` 执行 Release 构建与测试，因此同时覆盖业务测试和 `ToolTests`；需要真实账号与测试音频的 `ApiProbe upload-to-stream` 不在 CI 中运行。
+`Test-Backend.ps1` 针对 `ShineMusic.Tests` 执行，不包含独立的 C# 工具回归。工具测试无需数据库，可从仓库根目录另运行 `dotnet test ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release`。统一 CI 的 `api` 模块先构建整个 `ShineMusic.slnx`，再分别运行按计划筛选的主项目非规模测试和 `ToolTests`；规模测试由独立的 `scale` 模块执行。需要真实账号与测试音频的 `ApiProbe upload-to-stream` 不在 CI 中运行。
 
 外部在线音源是否可用、平台 Cookie、可选 yt-dlp/bgutil 和上游网络，不由离线回归结果保证。部署依赖准备和仓库跟踪边界见根 README；测试结果、缓存、二进制依赖与本机日志保留为本地生成内容。

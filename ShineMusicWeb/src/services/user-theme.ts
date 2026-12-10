@@ -14,6 +14,7 @@
  */
 import { API_PREFIX, assertSessionRevisionCurrent, captureSessionRevision, downloadBlob, http } from './http'
 import { uploadMultipart } from './files'
+import { contract } from '@/types/api.validation.generated'
 import {
   applyCustomTheme,
   applyTheme,
@@ -34,9 +35,15 @@ export interface ApiUserTheme {
   wallpaperUrl: string | null
 }
 
+const userThemeContract = contract.object<ApiUserTheme>({
+  accent: { contract: contract.nullable(contract.string) }, accent2: { contract: contract.nullable(contract.string) },
+  accent3: { contract: contract.nullable(contract.string) }, maskOpacity: { contract: contract.number },
+  enabled: { contract: contract.boolean }, wallpaperUrl: { contract: contract.nullable(contract.string) },
+})
+
 /** 读取当前用户自定义主题配置 */
 export function fetchMyTheme(): Promise<ApiUserTheme> {
-  return http.get<ApiUserTheme>(`${API_PREFIX}/me/theme`)
+  return http.get<ApiUserTheme>(`${API_PREFIX}/me/theme`, userThemeContract)
 }
 
 /**
@@ -47,7 +54,7 @@ export function fetchMyTheme(): Promise<ApiUserTheme> {
  * 鉴权、401 刷新、响应解析与会话隔离由统一 multipart 请求层处理。
  */
 export function uploadWallpaper(filePath: string): Promise<ApiUserTheme> {
-  return uploadMultipart(`${API_PREFIX}/me/theme/wallpaper`, [
+  return uploadMultipart(`${API_PREFIX}/me/theme/wallpaper`, userThemeContract, [
     { field: 'wallpaper', source: filePath, filename: 'wallpaper' },
   ])
 }
@@ -55,7 +62,7 @@ export function uploadWallpaper(filePath: string): Promise<ApiUserTheme> {
 /** 更新主题配置（色板/遮罩/启用开关；颜色传 null 表示清除该槽位） */
 export function updateThemeConfig(config: CustomThemeConfig): Promise<ApiUserTheme> {
   const mask = Math.max(0, Math.min(MAX_MASK_OPACITY, config.maskOpacity))
-  return http.put<ApiUserTheme>(`${API_PREFIX}/me/theme`, {
+  return http.put<ApiUserTheme>(`${API_PREFIX}/me/theme`, userThemeContract, {
     accent: config.accent,
     accent2: config.accent2,
     accent3: config.accent3,
@@ -67,7 +74,7 @@ export function updateThemeConfig(config: CustomThemeConfig): Promise<ApiUserThe
 /** 删除自定义主题（服务端壁纸 + 配置；本地注入样式与缓存一并清理） */
 export async function deleteMyTheme(): Promise<void> {
   const revision = captureSessionRevision()
-  await http.delete<void>(`${API_PREFIX}/me/theme`)
+  await http.delete<void>(`${API_PREFIX}/me/theme`, contract.empty)
   assertSessionRevisionCurrent(revision)
   resetCustomTheme()
 }

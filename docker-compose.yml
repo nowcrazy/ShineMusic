@@ -76,12 +76,15 @@ services:
       ENABLE_GENERAL_UNBLOCK: "false"
     ports:
       - "127.0.0.1:3001:3000"
-    healthcheck:
-      test: ["CMD", "node", "-e", "const s=require('net').connect(3000,'127.0.0.1');s.setTimeout(2000);s.on('connect',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));s.on('timeout',()=>process.exit(1));"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-      start_period: 60s
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   postgres-data:

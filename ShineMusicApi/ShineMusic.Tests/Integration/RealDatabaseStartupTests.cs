@@ -72,7 +72,7 @@ public sealed class RealDatabaseStartupTests : IClassFixture<RealApiFactory>
 
         using var catalog = await client.GetAsync("/api/v1/tracks?page=1&pageSize=5");
         Assert.Equal(HttpStatusCode.OK, catalog.StatusCode);
-        using var document = JsonDocument.Parse(await catalog.Content.ReadAsStringAsync());
+        using var document = ApiResponseTestExtensions.ParseApiData(await catalog.Content.ReadAsStringAsync());
         Assert.True(document.RootElement.TryGetProperty("total", out _),
             "曲库端点未返回分页结构，可能没走到真实数据库查询");
     }

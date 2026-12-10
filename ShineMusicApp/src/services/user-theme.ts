@@ -14,6 +14,7 @@
  */
 import { API_PREFIX, assertApiContextCurrent, captureApiContext, http } from './http'
 import { downloadApiFile, uploadApiImage, withApiFetch } from './file-requests'
+import { contract } from './api-contracts'
 import {
   applyCustomTheme,
   applyTheme,
@@ -34,9 +35,18 @@ export interface ApiUserTheme {
   wallpaperUrl: string | null
 }
 
+const UserThemeContract = contract.object<ApiUserTheme>({
+  accent: { contract: contract.nullable(contract.string) },
+  accent2: { contract: contract.nullable(contract.string) },
+  accent3: { contract: contract.nullable(contract.string) },
+  maskOpacity: { contract: contract.number },
+  enabled: { contract: contract.boolean },
+  wallpaperUrl: { contract: contract.nullable(contract.string) },
+})
+
 /** 读取当前用户自定义主题配置 */
 export function fetchMyTheme(): Promise<ApiUserTheme> {
-  return http.get<ApiUserTheme>(`${API_PREFIX}/me/theme`)
+  return http.get<ApiUserTheme>(`${API_PREFIX}/me/theme`, UserThemeContract)
 }
 
 /**
@@ -50,13 +60,13 @@ export function fetchMyTheme(): Promise<ApiUserTheme> {
  * - 非 H5 仍走 uni.uploadFile（原生文件路径可用）。
  */
 export function uploadWallpaper(filePath: string): Promise<ApiUserTheme> {
-  return uploadApiImage(`${API_PREFIX}/me/theme/wallpaper`, filePath, 'wallpaper', 'wallpaper')
+  return uploadApiImage(`${API_PREFIX}/me/theme/wallpaper`, UserThemeContract, filePath, 'wallpaper', 'wallpaper')
 }
 
 /** 更新主题配置（色板/遮罩/启用开关；颜色传 null 表示清除该槽位） */
 export function updateThemeConfig(config: CustomThemeConfig): Promise<ApiUserTheme> {
   const mask = Math.max(0, Math.min(MAX_MASK_OPACITY, config.maskOpacity))
-  return http.put<ApiUserTheme>(`${API_PREFIX}/me/theme`, {
+  return http.put<ApiUserTheme>(`${API_PREFIX}/me/theme`, UserThemeContract, {
     accent: config.accent,
     accent2: config.accent2,
     accent3: config.accent3,
@@ -67,7 +77,7 @@ export function updateThemeConfig(config: CustomThemeConfig): Promise<ApiUserThe
 
 /** 删除自定义主题（服务端壁纸 + 配置；本地注入样式与缓存一并清理） */
 export async function deleteMyTheme(): Promise<void> {
-  await http.delete<void>(`${API_PREFIX}/me/theme`)
+  await http.delete<void>(`${API_PREFIX}/me/theme`, contract.empty)
   resetCustomTheme()
 }
 

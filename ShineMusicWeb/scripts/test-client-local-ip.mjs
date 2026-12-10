@@ -7,6 +7,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { apiContracts, okContract, successEnvelope } from './api-test-contracts.mjs'
 
 const services = fileURLToPath(new URL('../src/services/', import.meta.url))
 const localIp = '192.168.1.113'
@@ -86,6 +87,7 @@ function harness({ unsupported = false, failAt, brokenClose = false, directUrl =
   })
   function load(name) {
     if (name === '@/locale') return { t: value => value }
+    if (name === '@/types/api.validation.generated') return apiContracts
     if (name === './tokens') return { getAccessToken: () => token, getRefreshToken: () => '' }
     const file = path.resolve(services, name.endsWith('.ts') ? name : `${name}.ts`)
     if (modules.has(file)) return modules.get(file).exports
@@ -247,12 +249,12 @@ test('network changes cancel and close old probes and discard their results', as
 test('JSON writes start public and local probes in parallel and attach cached results', async () => {
   const h = harness()
   const http = h.load('./http')
-  const read = http.http.get('/api/v1/me')
+  const read = http.http.get('/api/v1/me', okContract)
   assert.equal(h.peers.length, 0)
   assert.equal(h.fetches.length, 0)
-  h.requests[0].success({ statusCode: 200, data: {} })
+  h.requests[0].success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   await read
-  const write = http.http.post('/api/v1/auth/login', {}, false)
+  const write = http.http.post('/api/v1/auth/login', okContract, {}, false)
   assert.equal(h.peers.length, 1)
   assert.equal(h.fetches.length, 1)
   assert.equal(h.requests.length, 1)
@@ -266,7 +268,7 @@ test('JSON writes start public and local probes in parallel and attach cached re
   assert.equal(request.header['X-Client-Local-IPv4s'], '172.25.112.1,192.168.3.27')
   assert.equal(request.header['X-Client-Public-IPv4'], publicIp)
   assert.equal(request.header.Authorization, undefined)
-  request.success({ statusCode: 200, data: { ok: true } })
+  request.success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   assert.equal((await write).ok, true)
   const headers = h.load('./client-info').clientInfoHeaders()
   assert.equal(headers['X-Client-Local-IPv4'], '172.25.112.1')
@@ -278,14 +280,14 @@ test('JSON writes start public and local probes in parallel and attach cached re
 
 test('local probe failure does not block the original login or invent an address', async () => {
   const h = harness()
-  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  const write = h.load('./http').http.post('/api/v1/auth/login', okContract, {}, false)
   h.answerPublic()
   h.advance(500)
   await h.waitForRequest(0)
   assert.equal(h.requests[0].header['X-Client-Local-IPv4'], undefined)
   assert.equal(h.requests[0].header['X-Client-Local-IPv4s'], undefined)
   assert.equal(h.requests[0].header['X-Client-Public-IPv4'], publicIp)
-  h.requests[0].success({ statusCode: 200, data: {} })
+  h.requests[0].success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   await write
 })
 
@@ -293,7 +295,7 @@ for (const change of ['account', 'server']) {
   test(`a ${change} change while probing rejects the old JSON write before sending`, async () => {
     const h = harness()
     const http = h.load('./http')
-    const write = http.http.post('/api/v1/auth/login', {}, false)
+    const write = http.http.post('/api/v1/auth/login', okContract, {}, false)
     const rejected = assert.rejects(write, error => error.code === 'session_changed')
     if (change === 'account') { h.changeToken('new-account-token'); http.invalidateSessionRequests() }
     else http.setApiBaseOverride('https://another.test')
@@ -393,7 +395,7 @@ test('local probe distinguishes unsupported, no candidate, hidden address, error
 
 test('login reuses the public IPv4 probe for direct-IP metadata and retains local metadata', async () => {
   const h = harness()
-  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  const write = h.load('./http').http.post('/api/v1/auth/login', okContract, {}, false)
   assert.equal(h.fetches.length, 1)
   assert.equal(h.fetches[0].url, probeUrl)
   assert.equal(h.fetches[0].options.credentials, 'omit')
@@ -408,13 +410,13 @@ test('login reuses the public IPv4 probe for direct-IP metadata and retains loca
   assert.equal(request.header['X-Client-Direct-IP-Checked-At'], new Date(1000).toISOString())
   assert.equal(request.header['X-Client-Direct-IP-Token'], undefined)
   assert.equal(request.header['X-Client-Local-IP-Status'], 'success')
-  request.success({ statusCode: 200, data: {} })
+  request.success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   await write
 })
 
 test('a failed public IPv4 probe does not block login or fabricate direct-IP metadata', async () => {
   const h = harness()
-  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  const write = h.load('./http').http.post('/api/v1/auth/login', okContract, {}, false)
   h.fetches[0].reject(new Error('offline'))
   h.peers[0].end()
   const request = await h.waitForRequest(0)
@@ -422,7 +424,7 @@ test('a failed public IPv4 probe does not block login or fabricate direct-IP met
   assert.equal(request.header['X-Client-Direct-IP-Status'], 'failed')
   assert.equal(request.header['X-Client-Direct-IP-Reason'], 'network_error')
   assert.equal(request.header['X-Client-Direct-IP-Token'], undefined)
-  request.success({ statusCode: 200, data: {} })
+  request.success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   await write
 })
 

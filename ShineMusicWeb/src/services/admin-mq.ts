@@ -12,10 +12,15 @@ import type {
   ApiMessageQueueTaskList,
 } from '@/types/api.generated'
 import { API_PREFIX, http } from './http'
+import { ApiFailedMessageOutboxListContract, ApiMessageDeadLetterListContract, ApiMessageQueueStatusContract, ApiMessageQueueTaskListContract, contract } from '@/types/api.validation.generated'
+
+const replayResultContract = contract.object<{ outboxId: string; status: string }>({
+  outboxId: { contract: contract.string }, status: { contract: contract.string },
+})
 
 /** 查询 RabbitMQ 全部队列状态。 */
 export function getMessageQueues(): Promise<ApiMessageQueueStatus[]> {
-  return http.get<ApiMessageQueueStatus[]>(`${API_PREFIX}/admin/mq/queues`)
+  return http.get<ApiMessageQueueStatus[]>(`${API_PREFIX}/admin/mq/queues`, contract.array(ApiMessageQueueStatusContract))
 }
 
 /** 查询指定业务队列中等待或处理中的任务明细。 */
@@ -26,7 +31,7 @@ export function getMessageQueueTasks(
   page = 1,
 ): Promise<ApiMessageQueueTaskList> {
   const query = new URLSearchParams({ queue, state, limit: String(limit), page: String(page) })
-  return http.get<ApiMessageQueueTaskList>(`${API_PREFIX}/admin/mq/tasks?${query.toString()}`)
+  return http.get<ApiMessageQueueTaskList>(`${API_PREFIX}/admin/mq/tasks?${query.toString()}`, ApiMessageQueueTaskListContract)
 }
 
 function buildReliabilityQuery(queue: string, page: number, pageSize: number) {
@@ -38,19 +43,21 @@ function buildReliabilityQuery(queue: string, page: number, pageSize: number) {
 export function getMessageDeadLetters(queue = '', page = 1, pageSize = 20): Promise<ApiMessageDeadLetterList> {
   return http.get<ApiMessageDeadLetterList>(
     `${API_PREFIX}/admin/mq/dead-letters?${buildReliabilityQuery(queue, page, pageSize)}`,
+    ApiMessageDeadLetterListContract,
   )
 }
 
-export function replayMessageDeadLetter(id: string): Promise<void> {
-  return http.post<void>(`${API_PREFIX}/admin/mq/dead-letters/${id}/replay`)
+export async function replayMessageDeadLetter(id: string): Promise<void> {
+  await http.post(`${API_PREFIX}/admin/mq/dead-letters/${id}/replay`, replayResultContract)
 }
 
 export function getFailedMessageOutbox(queue = '', page = 1, pageSize = 20): Promise<ApiFailedMessageOutboxList> {
   return http.get<ApiFailedMessageOutboxList>(
     `${API_PREFIX}/admin/mq/dead-letters/outbox/failed?${buildReliabilityQuery(queue, page, pageSize)}`,
+    ApiFailedMessageOutboxListContract,
   )
 }
 
-export function retryFailedMessageOutbox(id: string): Promise<void> {
-  return http.post<void>(`${API_PREFIX}/admin/mq/dead-letters/outbox/${id}/retry`)
+export async function retryFailedMessageOutbox(id: string): Promise<void> {
+  await http.post(`${API_PREFIX}/admin/mq/dead-letters/outbox/${id}/retry`, replayResultContract)
 }

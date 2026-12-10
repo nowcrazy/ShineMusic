@@ -6,6 +6,7 @@
  * - GET /admin/logs/operations?query=&page=&pageSize=          操作审计
  */
 import { API_PREFIX, http } from './http'
+import { contract, type ApiContract } from '@/types/api.validation.generated'
 
 /** 两类探测互相独立；旧记录为空，不推断历史采集状态。 */
 export interface AuditNetworkProbe {
@@ -63,6 +64,44 @@ export interface AuditPage<T> {
   total: number
 }
 
+const networkFields = {
+  directIp: { contract: contract.nullable(contract.string), optional: true },
+  directIpStatus: { contract: contract.nullable(contract.string), optional: true },
+  directIpCheckedAtUtc: { contract: contract.nullable(contract.string), optional: true },
+  directIpReason: { contract: contract.nullable(contract.string), optional: true },
+  localIpv4s: { contract: contract.nullable(contract.array(contract.string)), optional: true },
+  localIpv4Status: { contract: contract.nullable(contract.string), optional: true },
+  localIpv4CheckedAtUtc: { contract: contract.nullable(contract.string), optional: true },
+  localIpv4Reason: { contract: contract.nullable(contract.string), optional: true },
+  localIpv4Source: { contract: contract.nullable(contract.string), optional: true },
+  publicIpv4: { contract: contract.nullable(contract.string), optional: true },
+  localIpv4: { contract: contract.nullable(contract.string), optional: true },
+  clientPlatform: { contract: contract.nullable(contract.string), optional: true },
+}
+const loginAuditContract = contract.object<LoginAuditItem>({
+  ...networkFields,
+  id: { contract: contract.string }, login: { contract: contract.string }, userId: { contract: contract.nullable(contract.string) },
+  result: { contract: { check(value, path) {
+    contract.string.check(value, path)
+    if (value !== 'success' && value !== 'failure') throw new Error('Invalid login result')
+  } } },
+  reason: { contract: contract.string }, ip: { contract: contract.string },
+  clientType: { contract: contract.nullable(contract.string) }, deviceInfo: { contract: contract.nullable(contract.string) },
+  createdAtUtc: { contract: contract.string },
+})
+const operationAuditContract = contract.object<OperationAuditItem>({
+  ...networkFields,
+  id: { contract: contract.string }, actorUserId: { contract: contract.string }, actorName: { contract: contract.nullable(contract.string) },
+  action: { contract: contract.string }, resourceType: { contract: contract.string }, resourceId: { contract: contract.string },
+  resourceName: { contract: contract.nullable(contract.string) }, detailsJson: { contract: contract.nullable(contract.string) },
+  ip: { contract: contract.nullable(contract.string) }, clientType: { contract: contract.nullable(contract.string) },
+  deviceInfo: { contract: contract.nullable(contract.string) }, createdAtUtc: { contract: contract.string },
+})
+const auditPageContract = <T>(item: ApiContract<T>) => contract.object<AuditPage<T>>({
+  items: { contract: contract.array(item) }, page: { contract: contract.number },
+  pageSize: { contract: contract.number }, total: { contract: contract.number },
+})
+
 /** 登录失败原因 → 中文标签。 */
 export const LoginReasonLabel: Record<string, string> = {
   ok: '成功',
@@ -92,7 +131,7 @@ export function getLoginAuditLogs(
   if (query?.trim()) params.set('query', query.trim())
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
-  return http.get<AuditPage<LoginAuditItem>>(`${API_PREFIX}/admin/logs/login?${params.toString()}`)
+  return http.get<AuditPage<LoginAuditItem>>(`${API_PREFIX}/admin/logs/login?${params.toString()}`, auditPageContract(loginAuditContract))
 }
 
 /** 操作审计分页列表。action 为动作前缀过滤（如 track），actor 可选 system / admin。 */
@@ -109,7 +148,7 @@ export function getOperationAuditLogs(
   if (actor) params.set('actor', actor)
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
-  return http.get<AuditPage<OperationAuditItem>>(`${API_PREFIX}/admin/logs/operations?${params.toString()}`)
+  return http.get<AuditPage<OperationAuditItem>>(`${API_PREFIX}/admin/logs/operations?${params.toString()}`, auditPageContract(operationAuditContract))
 }
 
 /** 审计动作 → 中文描述；未登记的动作回退为原始标识。 */

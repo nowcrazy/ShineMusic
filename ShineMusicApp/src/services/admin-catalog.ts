@@ -7,6 +7,7 @@
  */
 import type { ApiAdminTrackQuery, ApiAdminTrackUpdate, ApiCreateLyric, ApiLyric, ApiPageResult, ApiTrack, ApiUpdateLyric } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiLyricContract, ApiPageResultContract, ApiTrackContract, arrayContract, contract } from './api-contracts'
 
 /**
  * 管理端获取曲目列表，支持关键字检索与条件筛选。
@@ -25,7 +26,7 @@ export async function getAdminTracks(query: ApiAdminTrackQuery = {}) {
   if (query.duplicates) params.set('duplicates', 'true')
   params.set('page', String(query.page ?? 1))
   params.set('pageSize', String(query.pageSize ?? 50))
-  return http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/admin/tracks?${params.toString()}`)
+  return http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/admin/tracks?${params.toString()}`, ApiPageResultContract(ApiTrackContract))
 }
 
 /**
@@ -38,7 +39,7 @@ export async function getAdminTracks(query: ApiAdminTrackQuery = {}) {
  * @returns 更新后的曲目
  */
 export async function updateAdminTrack(trackId: string, update: ApiAdminTrackUpdate) {
-  return http.patch<ApiTrack>(`${API_PREFIX}/admin/tracks/${trackId}`, update)
+  return http.patch<ApiTrack>(`${API_PREFIX}/admin/tracks/${trackId}`, ApiTrackContract, update)
 }
 
 // ===== 歌词管理 =====
@@ -46,20 +47,20 @@ export async function updateAdminTrack(trackId: string, update: ApiAdminTrackUpd
 
 /** 获取指定曲目的全部歌词列表 */
 export function getTrackLyrics(trackId: string): Promise<ApiLyric[]> {
-  return http.get<ApiLyric[]>(`${API_PREFIX}/admin/tracks/${trackId}/lyrics`)
+  return http.get<ApiLyric[]>(`${API_PREFIX}/admin/tracks/${trackId}/lyrics`, arrayContract(ApiLyricContract))
 }
 
 /** 为指定曲目新增一份歌词 */
 export function createTrackLyric(trackId: string, body: ApiCreateLyric): Promise<ApiLyric> {
-  return http.post<ApiLyric>(`${API_PREFIX}/admin/tracks/${trackId}/lyrics`, body)
+  return http.post<ApiLyric>(`${API_PREFIX}/admin/tracks/${trackId}/lyrics`, ApiLyricContract, body)
 }
 
 /** 更新已有歌词 */
 export function updateLyric(lyricId: string, body: ApiUpdateLyric): Promise<ApiLyric> {
-  return http.put<ApiLyric>(`${API_PREFIX}/admin/lyrics/${lyricId}`, body)
+  return http.put<ApiLyric>(`${API_PREFIX}/admin/lyrics/${lyricId}`, ApiLyricContract, body)
 }
 
 /** 删除歌词 */
 export function deleteLyric(lyricId: string): Promise<void> {
-  return http.delete<void>(`${API_PREFIX}/admin/lyrics/${lyricId}`)
+  return http.delete<void>(`${API_PREFIX}/admin/lyrics/${lyricId}`, contract.empty)
 }

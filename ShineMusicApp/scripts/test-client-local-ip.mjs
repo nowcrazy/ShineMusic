@@ -6,6 +6,9 @@ import vm from 'node:vm'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { apiContracts, successEnvelope } from './api-contract-fixtures.mjs'
+
+const okContract = apiContracts.contract.object({ ok: { contract: apiContracts.contract.boolean } })
 
 const services = fileURLToPath(new URL('../src/services/', import.meta.url))
 const origin = 'https://music.test'
@@ -71,6 +74,7 @@ function harness({ h5 = true, available = true, constructionThrows = false, offe
   })
   function load(name) {
     if (name === '@/locale') return { t: value => value }
+    if (name === '@/types/api.validation.generated') return apiContracts
     if (name === './tokens') return { clearTokens() {}, getAccessToken: () => 'token', getRefreshToken: () => '' }
     const file = path.resolve(services, name.endsWith('.ts') ? name : `${name}.ts`)
     if (cache.has(file)) return cache.get(file).exports
@@ -214,7 +218,7 @@ test('iOS and Android bridge failures leave LAN unknown', async () => {
 test('write probes run in parallel and carry separate public and LAN headers', async () => {
   const h = harness()
   const http = h.load('./http')
-  const write = http.http.post('/api/v1/auth/login', {}, false)
+  const write = http.http.post('/api/v1/auth/login', okContract, {}, false)
   assert.equal(h.requests.length, 1, 'public probe is in flight')
   assert.equal(h.peers.length, 1, 'LAN probe starts without waiting for the public probe')
   h.peers[0].onicecandidate({ candidate: candidate('172.25.112.1') })
@@ -226,25 +230,25 @@ test('write probes run in parallel and carry separate public and LAN headers', a
   assert.equal(h.requests[1].header['X-Client-Public-IPv4'], ipv4)
   assert.equal(h.requests[1].header['X-Client-Local-IPv4'], '172.25.112.1')
   assert.equal(h.requests[1].header['X-Client-Local-IPv4s'], '172.25.112.1,192.168.3.27')
-  h.requests[1].success({ statusCode: 200, data: { ok: true } })
+  h.requests[1].success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   assert.equal((await write).ok, true)
 })
 
 test('unavailable local addresses never block login or add an invented LAN header', async () => {
   const h = harness({ available: false })
-  const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+  const write = h.load('./http').http.post('/api/v1/auth/login', okContract, {}, false)
   h.requests[0].fail({ errMsg: 'offline' })
   await flush()
   assert.equal(h.requests[1].header['X-Client-Local-IPv4'], undefined)
   assert.equal(h.requests[1].header['X-Client-Local-IPv4s'], undefined)
-  h.requests[1].success({ statusCode: 200, data: { ok: true } })
+  h.requests[1].success({ statusCode: 200, data: successEnvelope({ ok: true }) })
   assert.equal((await write).ok, true)
 })
 
 test('a server change while LAN gathering is pending prevents the original write', async () => {
   const h = harness()
   const http = h.load('./http')
-  const write = http.http.post('/api/v1/auth/login', {}, false)
+  const write = http.http.post('/api/v1/auth/login', okContract, {}, false)
   const rejected = assert.rejects(write, error => error.code === 'api_context_changed')
   h.requests[0].success({ statusCode: 200, data: ipv4 })
   await flush()
@@ -346,7 +350,7 @@ test('native metadata distinguishes unsupported platforms, missing candidates, a
 test('H5 and native writes reuse one public IPv4 sample and keep independent LAN metadata', async () => {
   for (const h5 of [true, false]) {
     const h = harness({ h5, interfaces: [network('wlan0', [lan])] })
-    const write = h.load('./http').http.post('/api/v1/auth/login', {}, false)
+    const write = h.load('./http').http.post('/api/v1/auth/login', okContract, {}, false)
     assert.equal(h.requests.length, 1)
     if (h5) {
       h.peers[0].onicecandidate({ candidate: candidate(lan) })
@@ -367,7 +371,7 @@ test('H5 and native writes reuse one public IPv4 sample and keep independent LAN
     assert.equal(apiRequest.header['X-Client-Local-IP-Source'], h5 ? 'webrtc' : 'android_interface')
     assert.equal(apiRequest.header['X-Client-Local-IP-Checked-At'], new Date(1000).toISOString())
     assert.equal(apiRequest.header['X-Client-Local-IP-Reason'], undefined)
-    apiRequest.success({ statusCode: 200, data: { ok: true } })
+    apiRequest.success({ statusCode: 200, data: successEnvelope({ ok: true }) })
     assert.equal((await write).ok, true)
   }
 })

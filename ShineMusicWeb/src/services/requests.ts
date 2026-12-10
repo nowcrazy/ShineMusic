@@ -12,6 +12,15 @@
  */
 import type { ApiPageResult, ApiSongRequest } from '@/types/music'
 import { API_PREFIX, http } from './http'
+import { ApiPageResultContract, contract } from '@/types/api.validation.generated'
+import { ApiSongRequestContract } from '@/types/api.contracts'
+
+const songRequestTimelineItemContract = contract.object<SongRequestTimelineItem>({
+  id: { contract: contract.string }, kind: { contract: contract.string },
+  fromStatus: { contract: contract.nullable(contract.string) }, toStatus: { contract: contract.nullable(contract.string) },
+  actorKind: { contract: contract.string }, note: { contract: contract.nullable(contract.string) },
+  createdAt: { contract: contract.string },
+})
 
 /**
  * 点歌列表查询参数。
@@ -42,6 +51,7 @@ export async function getSongRequests(query: RequestQuery = {}) {
   params.set('pageSize', String(query.pageSize ?? 20))
   return http.get<ApiPageResult<ApiSongRequest>>(
     `${API_PREFIX}/song-requests?${params.toString()}`,
+    ApiPageResultContract(ApiSongRequestContract),
     false,
   )
 }
@@ -59,7 +69,7 @@ export async function getMySongRequests(query: RequestQuery = {}) {
   const params = new URLSearchParams()
   params.set('page', String(query.page ?? 1))
   params.set('pageSize', String(query.pageSize ?? 50))
-  return http.get<ApiPageResult<ApiSongRequest>>(`${API_PREFIX}/me/song-requests?${params}`)
+  return http.get<ApiPageResult<ApiSongRequest>>(`${API_PREFIX}/me/song-requests?${params}`, ApiPageResultContract(ApiSongRequestContract))
 }
 
 /**
@@ -76,7 +86,7 @@ export async function createSongRequest(input: {
   albumTitle?: string
   note?: string
 }) {
-  return http.post<ApiSongRequest>(`${API_PREFIX}/song-requests`, input)
+  return http.post<ApiSongRequest>(`${API_PREFIX}/song-requests`, ApiSongRequestContract, input)
 }
 
 /**
@@ -90,7 +100,7 @@ export async function createSongRequest(input: {
  */
 // 幂等：重复投票安全
 export async function voteSongRequest(requestId: string) {
-  return http.put(`${API_PREFIX}/song-requests/${requestId}/votes/me`)
+  return http.put(`${API_PREFIX}/song-requests/${requestId}/votes/me`, contract.empty)
 }
 
 /**
@@ -102,7 +112,7 @@ export async function voteSongRequest(requestId: string) {
  * @param requestId 点歌请求 id
  */
 export async function withdrawSongRequest(requestId: string) {
-  return http.delete(`${API_PREFIX}/song-requests/${requestId}`)
+  return http.delete(`${API_PREFIX}/song-requests/${requestId}`, contract.empty)
 }
 
 /** 需求时间线上的单个事件 */
@@ -128,6 +138,7 @@ export interface SongRequestTimelineItem {
 export async function getSongRequestTimeline(requestId: string) {
   return http.get<SongRequestTimelineItem[]>(
     `${API_PREFIX}/song-requests/${requestId}/timeline`,
+    contract.array(songRequestTimelineItemContract),
   )
 }
 

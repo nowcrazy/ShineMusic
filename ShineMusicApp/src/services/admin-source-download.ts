@@ -18,6 +18,7 @@ import type {
   ApiSwitchSourceResponse,
 } from '@/types/api.generated'
 import { API_PREFIX, http } from './http'
+import { ApiCreateSourceDownloadTasksResultContract, ApiExternalDownloadTaskContract, ApiExternalDownloadTaskListContract, ApiSourceSearchContract, ApiSourceProviderContract, ApiSwitchSourceResponseContract, arrayContract, contract, stringEnumContract } from './api-contracts'
 
 export type SourceProviderName = ApiSourceProvider['provider']
 export type SourceProviderFilter = 'all' | SourceProviderName
@@ -64,7 +65,7 @@ export const SourceQualityLabel: Record<string, string> = {
 
 /** 后端注册的音源及独立能力；空目录表示当前没有已接入音源。 */
 export function listSourceProviders(): Promise<ApiSourceProvider[]> {
-  return http.get<ApiSourceProvider[]>(`${API_PREFIX}/admin/source-providers`)
+  return http.get<ApiSourceProvider[]>(`${API_PREFIX}/admin/source-providers`, arrayContract(ApiSourceProviderContract))
 }
 
 export interface NeteaseAccountState {
@@ -87,24 +88,42 @@ export interface NeteaseLoginQrStatus {
   message: string | null
 }
 
+const NeteaseAccountStateContract = contract.object<NeteaseAccountState>({
+  configured: { contract: contract.boolean },
+  authenticated: { contract: contract.boolean },
+  userId: { contract: contract.nullable(contract.string) },
+  nickname: { contract: contract.nullable(contract.string) },
+  avatarUrl: { contract: contract.nullable(contract.string) },
+  message: { contract: contract.nullable(contract.string) },
+})
+const NeteaseLoginQrContract = contract.object<NeteaseLoginQr>({
+  key: { contract: contract.string },
+  qrImage: { contract: contract.string },
+  qrUrl: { contract: contract.string },
+})
+const NeteaseLoginQrStatusContract = contract.object<NeteaseLoginQrStatus>({
+  status: { contract: stringEnumContract(['waiting', 'pending', 'authorized', 'expired'] as const) },
+  message: { contract: contract.nullable(contract.string) },
+})
+
 const neteaseProviderPath = `${API_PREFIX}/admin/source-providers/netease`
 
 /** 后台网易账号由服务端保存；客户端只展示状态，不保存 Cookie。 */
 export function getNeteaseAccount(): Promise<NeteaseAccountState> {
-  return http.get<NeteaseAccountState>(`${neteaseProviderPath}/account`)
+  return http.get<NeteaseAccountState>(`${neteaseProviderPath}/account`, NeteaseAccountStateContract)
 }
 
 /** 仅在管理员主动点击登录后创建二维码，key 只保留在当前页面内存。 */
 export function createNeteaseLoginQr(): Promise<NeteaseLoginQr> {
-  return http.post<NeteaseLoginQr>(`${neteaseProviderPath}/login/qr`)
+  return http.post<NeteaseLoginQr>(`${neteaseProviderPath}/login/qr`, NeteaseLoginQrContract)
 }
 
 export function getNeteaseLoginQrStatus(key: string): Promise<NeteaseLoginQrStatus> {
-  return http.get<NeteaseLoginQrStatus>(`${neteaseProviderPath}/login/qr/${encodeURIComponent(key)}`)
+  return http.get<NeteaseLoginQrStatus>(`${neteaseProviderPath}/login/qr/${encodeURIComponent(key)}`, NeteaseLoginQrStatusContract)
 }
 
 export function disconnectNeteaseAccount(): Promise<void> {
-  return http.delete<void>(`${neteaseProviderPath}/account`)
+  return http.delete<void>(`${neteaseProviderPath}/account`, contract.empty)
 }
 
 /** 按精确条件搜索曲目或专辑。provider 缺省为 all（并行聚合各启用源，单源失败见 providerErrors）。 */
@@ -120,7 +139,7 @@ export async function searchSources(
   params.set('limit', String(limit))
   params.set('mode', mode)
   // 多音源并行聚合，后端耗时可超 20s（默认 15s 超时会必现失败），放宽到 60s。
-  return http.get<ApiSourceSearch>(`${API_PREFIX}/admin/source-downloads/search?${params.toString()}`, true, 60000)
+  return http.get<ApiSourceSearch>(`${API_PREFIX}/admin/source-downloads/search?${params.toString()}`, ApiSourceSearchContract, true, 60000)
 }
 
 /** 音质排序权重（与后端 SourceQualities.Rank 对齐，值越小越好）。 */
@@ -170,7 +189,7 @@ export async function createDownloadTasks(
     if (groupItems.every(i => i.provider === groupItems[0].provider)) {
       const provider = groupItems[0].provider
       const providerTrackIds = groupItems.map((item) => item.providerTrackId)
-      const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, {
+      const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, ApiCreateSourceDownloadTasksResultContract, {
         provider,
         providerTrackIds,
       })
@@ -184,7 +203,7 @@ export async function createDownloadTasks(
     const primary = sorted[0]
     const metadata: Record<string, ApiSourceSearchItem> = {}
     for (const item of sorted) metadata[item.providerTrackId] = item
-    const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, {
+    const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, ApiCreateSourceDownloadTasksResultContract, {
       provider: primary.provider,
       providerTrackIds: [primary.providerTrackId],
       metadata,
@@ -199,7 +218,7 @@ export async function createDownloadTasks(
 
 /** 换源：对已失败任务换一个音源平台重新创建下载任务。 */
 export async function switchSource(taskId: string, provider?: string): Promise<ApiSwitchSourceResponse> {
-  return http.post<ApiSwitchSourceResponse>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/switch-source`, {
+  return http.post<ApiSwitchSourceResponse>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/switch-source`, ApiSwitchSourceResponseContract, {
     provider: provider ?? null,
   })
 }
@@ -218,15 +237,15 @@ export async function getDownloadTasks(
   params.set('pageSize', String(pageSize))
   params.set('sortBy', sortBy)
   params.set('sortDirection', sortDirection)
-  return http.get<ApiExternalDownloadTaskList>(`${API_PREFIX}/admin/source-downloads/tasks?${params.toString()}`)
+  return http.get<ApiExternalDownloadTaskList>(`${API_PREFIX}/admin/source-downloads/tasks?${params.toString()}`, ApiExternalDownloadTaskListContract)
 }
 
 /** 任务详情。 */
 export async function getDownloadTask(taskId: string): Promise<ExternalDownloadTask> {
-  return http.get<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}`)
+  return http.get<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}`, ApiExternalDownloadTaskContract)
 }
 
 /** 重试失败任务（仅 failed 状态可重试）。 */
 export async function retryDownloadTask(taskId: string): Promise<ExternalDownloadTask> {
-  return http.post<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/retry`)
+  return http.post<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/retry`, ApiExternalDownloadTaskContract)
 }

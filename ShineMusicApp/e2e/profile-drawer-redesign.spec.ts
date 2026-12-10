@@ -2,7 +2,7 @@ import { expect, test, type Page, type Route } from '@playwright/test'
 
 async function mockDrawerData(page: Page) {
   const paged = { items: [], page: 1, pageSize: 20, total: 0 }
-  const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+  const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: body, error: null }) })
   await page.route('https://ipv4.icanhazip.com/**', route => route.fulfill({ status: 200, body: '8.8.8.8' }))
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname
@@ -13,17 +13,18 @@ async function mockDrawerData(page: Page) {
     if (path.endsWith('/system/capabilities')) return json(route, {
       anonymousPlayback: true, userCollections: true, songRequests: true, userUploads: true,
       adminLibraryImport: true, manualReview: true, editorialCollections: true, listeningEvents: false,
-      personalizedRecommendations: false, serverTranscoding: true, allowedFormats: [], maxUploadSizeBytes: null,
+      personalizedRecommendations: false, serverTranscoding: true, allowedFormats: [], maxUploadSizeBytes: null, minimumPasswordStrength: 2,
     })
     if (path.endsWith('/auth/login') || path.endsWith('/auth/refresh')) return json(route, {
       accessToken: 'drawer-test-token', refreshToken: 'drawer-refresh-token', tokenType: 'Bearer', expiresIn: 3600,
     })
     if (path === '/api/v1/me') return json(route, { id: 'drawer-admin', displayName: '抽屉测试', email: 'drawer@example.test', roles: ['admin'] })
-    if (path.endsWith('/me/theme')) return json(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null })
+    if (path.endsWith('/me/theme')) return json(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null, wallpaperUrl: null })
     if (path.endsWith('/me/feedback')) return json(route, [])
     if (path.endsWith('/me/notifications/unread-count')) return json(route, { count: 0 })
     if (path.endsWith('/music/home')) return json(route, { featured: null, collections: [], recentlyAdded: paged })
     if (path.endsWith('/charts/external')) return json(route, { source: 'netease', items: [] })
+    if (path.endsWith('/charts')) return json(route, { items: [] })
     if (path.endsWith('/recommendations/daily')) return json(route, { date: '2026-12-06', personalized: false, tracks: [] })
     return json(route, paged)
   })

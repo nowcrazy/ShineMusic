@@ -3,6 +3,7 @@ import { API_PREFIX, http } from './http'
 import { currentUser, isAuthenticated } from './session-state'
 import { useCapabilities } from './capabilities'
 import type { ApiCollectionSummary, ApiPageResult } from '@/types/music'
+import { ApiCollectionSummaryContract, ApiPageResultContract, contract } from './api-contracts'
 
 /** Public editorial collections only; never user-owned playlists. */
 export const savedCollections = ref<ApiCollectionSummary[]>([])
@@ -44,7 +45,7 @@ export function loadSavedCollections(force = false): Promise<void> {
       const items: ApiCollectionSummary[] = []
       let total = 0
       for (let page = 1; ; page++) {
-        const result = await http.get<ApiPageResult<ApiCollectionSummary>>(`${API_PREFIX}/me/saved-collections?page=${page}&pageSize=100`)
+        const result = await http.get<ApiPageResult<ApiCollectionSummary>>(`${API_PREFIX}/me/saved-collections?page=${page}&pageSize=100`, ApiPageResultContract(ApiCollectionSummaryContract))
         if (version !== generation) return
         total = result.total
         items.push(...result.items)
@@ -78,8 +79,8 @@ export async function toggleSavedCollection(collection: ApiCollectionSummary): P
   savedCollectionsTotal.value += saved ? -1 : 1
   try {
     const path = `${API_PREFIX}/me/saved-collections/${encodeURIComponent(collection.id)}`
-    if (saved) await http.delete(path)
-    else await http.put(path)
+    if (saved) await http.delete(path, contract.empty)
+    else await http.put(path, contract.empty)
   } catch (error) {
     if (version === generation) {
       savedCollections.value = before

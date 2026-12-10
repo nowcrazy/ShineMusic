@@ -1,4 +1,5 @@
 /** Binary exports use the real TypeScript auth/context boundary with mocked HTTP and DOM. */
+import { apiContracts, errorEnvelope } from './api-contract-fixtures.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -111,6 +112,7 @@ function harness({ browser = true, clickThrows = false, native = false } = {}) {
     }).outputText
     const require = dependency => {
       if (dependency === '@/locale') return { t: key => key }
+      if (dependency === '@/types/api.validation.generated') return apiContracts
       if (dependency === './tokens') return { getAccessToken: () => token.access, getRefreshToken: () => 'refresh-secret', clearTokens: () => { token.access = '' } }
       if (dependency.startsWith('./')) return load(dependency.slice(2))
       throw new Error(`Unexpected dependency: ${dependency}`)
@@ -150,23 +152,32 @@ test('authenticated attachment uses the original endpoint and releases its Blob 
 test('401 refresh retries with the new token rather than embedding credentials in URLs', async () => {
   const h = harness()
   h.http.setRefreshHandler(async () => { h.token.access = 'access-secret-B'; return true })
-  h.respond(async () => h.requests.length === 1 ? new Response('{}', { status: 401 }) : new Response('audio', { status: 200, headers: { 'Content-Type': 'audio/flac' } }))
+  h.respond(async () => h.requests.length === 1 ? new Response(JSON.stringify(errorEnvelope('authentication_required')), { status: 401 }) : new Response('audio', { status: 200, headers: { 'Content-Type': 'audio/flac' } }))
   await h.download('track', 'Track')
   assert.deepEqual(h.requests.map(request => request.authorization), ['Bearer access-secret-A', 'Bearer access-secret-B'])
   assert.equal(h.created.length, 1)
   h.flushTimers()
 })
 
-for (const status of [401, 403, 404, 500, 206]) {
-  test(`HTTP ${status} is an error and never triggers a download`, async () => {
+for (const status of [401, 403, 404, 500]) {
+  test(`HTTP ${status} uses the validated error envelope and never triggers a download`, async () => {
     const h = harness()
     h.http.setRefreshHandler(async () => false)
-    h.respond(async () => new Response('{"error":{"code":"blocked","message":"Not available"}}', { status }))
-    await assert.rejects(h.download('track', 'Track'), error => error.status === status)
+    h.respond(async () => new Response(JSON.stringify(errorEnvelope('blocked', 'Not available')), { status }))
+    await assert.rejects(h.download('track', 'Track'), error => error.status === status && error.code === 'blocked')
     assert.equal(h.created.length, 0)
     assert.equal(h.anchors.length, 0)
   })
 }
+
+test('a partial response cannot be reported as a complete original download', async () => {
+  const h = harness()
+  h.respond(async () => new Response(new Uint8Array([2, 4, 6]), { status: 206, headers: {
+    'Content-Type': 'audio/flac', 'Content-Range': 'bytes 3-5/6',
+  } }))
+  await assert.rejects(h.download('track', 'Track'), error => error.status === 206)
+  assert.equal(h.created.length, 0)
+})
 
 test('server/account change while reading audio prevents saving it in the next session', async () => {
   const h = harness()

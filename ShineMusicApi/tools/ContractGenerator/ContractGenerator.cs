@@ -24,7 +24,11 @@ public static partial class ContractGenerator
         throw new InvalidOperationException("找不到仓库根目录，请从仓库或前端目录运行。");
     }
 
-    public static string Generate(string root)
+    public static string Generate(string root) => Render(ReadContracts(root));
+
+    public static string GenerateValidation(string root) => RenderValidation(ReadContracts(root));
+
+    private static IReadOnlyCollection<Contract> ReadContracts(string root)
     {
         var records = new Dictionary<string, Contract>(StringComparer.Ordinal);
         foreach (var (project, folder, fileName) in new[]
@@ -39,7 +43,7 @@ public static partial class ContractGenerator
                 foreach (var contract in Parse(File.ReadAllText(file), source)) records[contract.Name] = contract;
             }
         }
-        return Render(records.Values);
+        return records.Values;
     }
 
     public static IReadOnlyList<Contract> Parse(string text, string source)

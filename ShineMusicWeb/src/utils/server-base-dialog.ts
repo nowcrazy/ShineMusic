@@ -1,4 +1,12 @@
-import { currentApiBase, getApiBaseOverride, setApiBaseOverride } from '@/services/http'
+import { currentApiBase, getApiBaseOverride, request, setApiBaseOverride } from '@/services/http'
+import { ApiHealthStatusContract, contract } from '@/types/api.validation.generated'
+
+const healthContract = contract.object<{ status: 'ok' }>({
+  status: { contract: { check(value, path) {
+    ApiHealthStatusContract.check({ status: value }, path)
+    if (value !== 'ok') throw new Error('Invalid health status')
+  } } },
+})
 
 /**
  * 服务器地址编辑弹窗（个人抽屉与登录页共用）。
@@ -14,7 +22,12 @@ export function promptServerBase(t: (key: string) => string, onChanged?: (base: 
     confirmText: t('drawer.serverSaveTest'),
     success: ({ confirm, content }) => {
       if (!confirm) return
-      setApiBaseOverride(content ?? '')
+      try {
+        setApiBaseOverride(content ?? '')
+      } catch {
+        uni.showToast({ title: t('drawer.serverInvalidAddress'), icon: 'none' })
+        return
+      }
       const base = currentApiBase()
       onChanged?.(base)
       if (!getApiBaseOverride()) {
@@ -22,19 +35,10 @@ export function promptServerBase(t: (key: string) => string, onChanged?: (base: 
         return
       }
       uni.showLoading({ title: t('drawer.serverTesting') })
-      uni.request({
-        url: `${base}/health`,
-        method: 'GET',
-        timeout: 8000,
-        complete: (result) => {
-          uni.hideLoading()
-          const code = (result as { statusCode?: number }).statusCode
-          uni.showToast({
-            title: code && code >= 200 && code < 300 ? t('drawer.serverConnected') : t('drawer.serverNotConnected'),
-            icon: 'none',
-          })
-        },
-      })
+      void request('GET', `${base}/health`, healthContract, undefined, { withAuth: false, timeoutMs: 8000 })
+        .then(() => uni.showToast({ title: t('drawer.serverConnected'), icon: 'none' }))
+        .catch(() => uni.showToast({ title: t('drawer.serverNotConnected'), icon: 'none' }))
+        .finally(() => uni.hideLoading())
     },
   })
 }

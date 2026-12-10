@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { build } from 'vite'
+import { apiContracts } from './api-test-contracts.mjs'
 
 const require = createRequire(import.meta.url)
 const vue = require('vue')
@@ -29,6 +30,7 @@ function execute(file, dependencies = {}, expose = [], globals = {}) {
   const context = vm.createContext({ console, URL, Error, __importMetaGlob: () => ({}), ...globals })
   vm.runInContext(`(function(require,module,exports){${code}\n})`, context, { filename: file })(name => {
     if (name in dependencies) return dependencies[name]
+    if (name === '@/types/api.validation.generated') return apiContracts
     if (name.endsWith('.vue') || name === '@element-plus/icons-vue') return {}
     throw new Error(`Unexpected dependency ${name} in ${file}`)
   }, module, module.exports)
@@ -243,7 +245,8 @@ test('canonical share links use configured system API origin in dev and runtime 
   for (const path of ['//evil.test/share/playlist/token-1', '/pages/playlist/detail', '/share/playlist/token-1?other=1']) assert.throws(() => api.playlistShareLink(path))
   await api.createPlaylistShare('mine')
   await api.getPlaylistShare('token-1')
-  assert.deepEqual(calls, [['POST', '/api/v1/me/playlists/mine/share'], ['GET', '/api/v1/playlist-shares/token-1']])
+  assert.deepEqual(calls.map(args => args.slice(0, 2)), [['POST', '/api/v1/me/playlists/mine/share'], ['GET', '/api/v1/playlist-shares/token-1']])
+  assert.ok(calls.every(args => typeof args[2]?.check === 'function'))
 })
 
 test('real Vite builds share links with missing private hosts config and preserves configured origins', async () => {
@@ -267,13 +270,15 @@ test('real Vite builds share links with missing private hosts config and preserv
       }
       const result = await build({
         root, configFile: false, envFile: false, logLevel: 'silent',
-        build: { write: false, minify: false, lib: { entry, formats: ['cjs'], fileName: () => 'share.cjs' } },
+        build: { write: false, minify: false, rollupOptions: { external: ['@/types/api.validation.generated'] }, lib: { entry, formats: ['cjs'], fileName: () => 'share.cjs' } },
       })
       const outputs = Array.isArray(result) ? result.flatMap(item => item.output) : result.output
       const chunk = outputs.find(item => item.type === 'chunk' && item.isEntry)
       assert.ok(chunk, 'Vite emits the share module without requiring a private config file')
       const module = { exports: {} }
-      const context = vm.createContext({ module, exports: module.exports, URL, window: { location: { origin: 'https://web.test' } } })
+      const context = vm.createContext({ module, exports: module.exports, URL, window: { location: { origin: 'https://web.test' } },
+        require(name) { assert.equal(name, '@/types/api.validation.generated'); return apiContracts },
+      })
       vm.runInContext(chunk.code, context)
       assert.equal(module.exports.playlistShareLink('/share/playlist/token-1'), `${configuredOrigin || 'https://web.test'}/share/playlist/token-1`)
       context.shareApiBase = 'https://override.test/api-base'

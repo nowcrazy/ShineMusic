@@ -710,6 +710,8 @@ export const zhCN: LocaleMessages = {
   },
   services: {
     networkError: '网络连接失败',
+    invalidServerAddress: '服务器地址必须是有效的 HTTP 或 HTTPS origin',
+    serverOriginOnly: '服务器地址仅支持 HTTP 或 HTTPS origin，不能包含路径、凭证或查询参数',
     requestFailed: '请求失败：{status}',
     uploadFailedWithStatus: '上传失败：{status}',
     uploadResponseParseFailed: '上传响应解析失败',
@@ -1462,6 +1464,8 @@ export const en: LocaleMessages = {
   },
   services: {
     networkError: 'Network connection failed',
+    invalidServerAddress: 'Enter a valid HTTP or HTTPS server origin.',
+    serverOriginOnly: 'Use an HTTP or HTTPS origin without a path, credentials, or query.',
     requestFailed: 'Request failed: {status}',
     uploadFailedWithStatus: 'Upload failed: {status}',
     uploadResponseParseFailed: 'Failed to parse upload response',
@@ -2214,6 +2218,8 @@ export const ja: LocaleMessages = {
   },
   services: {
     networkError: 'ネットワーク接続に失敗しました',
+    invalidServerAddress: '有効な HTTP または HTTPS の origin を入力してください。',
+    serverOriginOnly: 'パス、認証情報、クエリを含まない HTTP または HTTPS の origin を使用してください。',
     requestFailed: 'リクエストに失敗しました：{status}',
     uploadFailedWithStatus: 'アップロードに失敗しました：{status}',
     uploadResponseParseFailed: 'アップロードレスポンスの解析に失敗しました',

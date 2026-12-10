@@ -123,7 +123,7 @@ public sealed class ClientAuditIntegrationTests(SessionRevocationFactory factory
 
         using var operations = await client.GetAsync("/api/v1/admin/logs/operations?query=Android&page=1&pageSize=1000");
         Assert.Equal(HttpStatusCode.OK, operations.StatusCode);
-        var operationPage = await operations.Content.ReadFromJsonAsync<PageResult<OperationAuditItem>>();
+        var operationPage = await operations.Content.ReadApiDataAsync<PageResult<OperationAuditItem>>();
         Assert.NotNull(operationPage);
         var operation = Assert.Single(operationPage.Items, entry => entry.Id == saved.Id);
         Assert.Equal("android", operation.ClientPlatform);
@@ -137,7 +137,7 @@ public sealed class ClientAuditIntegrationTests(SessionRevocationFactory factory
         }).ExecuteCommandAsync();
         using var logins = await client.GetAsync("/api/v1/admin/logs/login?query=iOS&page=1&pageSize=1000");
         Assert.Equal(HttpStatusCode.OK, logins.StatusCode);
-        var loginPage = await logins.Content.ReadFromJsonAsync<PageResult<LoginAuditItem>>();
+        var loginPage = await logins.Content.ReadApiDataAsync<PageResult<LoginAuditItem>>();
         Assert.NotNull(loginPage);
         var login = Assert.Single(loginPage.Items, entry => entry.Id == loginId);
         Assert.Equal("ios", login.ClientPlatform);
@@ -151,7 +151,7 @@ public sealed class ClientAuditIntegrationTests(SessionRevocationFactory factory
         await factory.Db.Insertable(legacy).ExecuteCommandAsync();
         using var legacyResponse = await client.GetAsync($"/api/v1/admin/logs/login?query={legacy.Login}&page=1&pageSize=20");
         Assert.Equal(HttpStatusCode.OK, legacyResponse.StatusCode);
-        var legacyPage = await legacyResponse.Content.ReadFromJsonAsync<PageResult<LoginAuditItem>>();
+        var legacyPage = await legacyResponse.Content.ReadApiDataAsync<PageResult<LoginAuditItem>>();
         Assert.NotNull(legacyPage);
         Assert.Null(Assert.Single(legacyPage.Items).ClientPlatform);
     }

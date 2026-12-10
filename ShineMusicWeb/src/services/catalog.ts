@@ -29,6 +29,8 @@ import type {
 } from '@/types/music'
 import { API_PREFIX, http, resolveUrl } from './http'
 import { t } from '@/locale'
+import { ApiAlbumDetailContract, ApiArtistDetailContract, ApiCollectionDetailContract, ApiCollectionSummaryContract, ApiMusicHomeContract, ApiPageResultContract, ApiTrackContract, contract } from '@/types/api.validation.generated'
+import { ApiLyricContract } from '@/types/api.contracts'
 
 /**
  * 把后端曲目 DTO 映射为界面扁平视图模型 Track（纯函数）。
@@ -86,7 +88,7 @@ let _genresCache: readonly string[] | null = null
 let _genresInFlight: Promise<readonly string[]> | null = null
 
 async function fetchHomeFeedRaw(): Promise<HomeFeed> {
-  const home = await http.get<ApiMusicHomeFeed>(`${API_PREFIX}/music/home`, false)
+  const home = await http.get<ApiMusicHomeFeed>(`${API_PREFIX}/music/home`, ApiMusicHomeContract, false)
   const recentTracks = home.recentlyAdded.items.map(mapTrack)
   return {
     featured: home.featured ? mapTrack(home.featured) : recentTracks[0] ?? null,
@@ -157,6 +159,7 @@ export async function searchTracks(query: string): Promise<Track[]> {
   if (!keyword) return []
   const result = await http.get<ApiPageResult<ApiTrack>>(
     `${API_PREFIX}/tracks?q=${encodeURIComponent(keyword)}&pageSize=50`,
+    ApiPageResultContract(ApiTrackContract),
     false,
   )
   return result.items.map(mapTrack)
@@ -188,6 +191,7 @@ export async function getTracks(query: TrackQuery = {}): Promise<ApiPageResult<T
   params.set('pageSize', String(query.pageSize ?? 20))
   const result = await http.get<ApiPageResult<ApiTrack>>(
     `${API_PREFIX}/tracks?${params.toString()}`,
+    ApiPageResultContract(ApiTrackContract),
     false,
   )
   return { ...result, items: result.items.map(mapTrack) }
@@ -201,7 +205,7 @@ export async function getTracks(query: TrackQuery = {}): Promise<ApiPageResult<T
  * @throws 曲目不存在（404）或网络错误时抛出 ApiError
  */
 export async function getTrack(trackId: string): Promise<Track> {
-  const track = await http.get<ApiTrack>(`${API_PREFIX}/tracks/${trackId}`, false)
+  const track = await http.get<ApiTrack>(`${API_PREFIX}/tracks/${trackId}`, ApiTrackContract, false)
   return mapTrack(track)
 }
 
@@ -214,7 +218,7 @@ export async function getGenres(): Promise<readonly string[]> {
   if (_genresCache) return _genresCache
   if (!_genresInFlight) {
     _genresInFlight = http
-      .get<ApiPageResult<string>>(`${API_PREFIX}/genres?pageSize=100`, false)
+      .get<ApiPageResult<string>>(`${API_PREFIX}/genres?pageSize=100`, ApiPageResultContract(contract.string), false)
       .then((r) => r.items)
       .finally(() => {
         _genresInFlight = null
@@ -232,6 +236,7 @@ export async function getGenres(): Promise<readonly string[]> {
 export async function getCollections(): Promise<readonly ApiCollectionSummary[]> {
   const result = await http.get<ApiPageResult<ApiCollectionSummary>>(
     `${API_PREFIX}/collections?pageSize=50`,
+    ApiPageResultContract(ApiCollectionSummaryContract),
     false,
   )
   return result.items
@@ -255,6 +260,7 @@ export async function getCollection(collectionId: string): Promise<CollectionDet
       try {
         const detail = await http.get<ApiCollectionDetail>(
           `${API_PREFIX}/collections/${collectionId}`,
+          ApiCollectionDetailContract,
           false,
         )
         _collectionCache.set(collectionId, { detail, tracks: detail.tracks.map(mapTrack) })
@@ -267,7 +273,7 @@ export async function getCollection(collectionId: string): Promise<CollectionDet
   let inflight = _collectionInFlight.get(collectionId)
   if (!inflight) {
     inflight = http
-      .get<ApiCollectionDetail>(`${API_PREFIX}/collections/${collectionId}`, false)
+      .get<ApiCollectionDetail>(`${API_PREFIX}/collections/${collectionId}`, ApiCollectionDetailContract, false)
       .then((detail) => {
         const result = { detail, tracks: detail.tracks.map(mapTrack) }
         _collectionCache.set(collectionId, result)
@@ -288,7 +294,7 @@ export async function getCollection(collectionId: string): Promise<CollectionDet
  * @returns detail 原始 DTO + cover 解析后的封面地址（无封面为 ''）+ tracks 扁平曲目
  */
 export async function getAlbum(albumId: string) {
-  const detail = await http.get<ApiAlbumDetail>(`${API_PREFIX}/albums/${albumId}`, false)
+  const detail = await http.get<ApiAlbumDetail>(`${API_PREFIX}/albums/${albumId}`, ApiAlbumDetailContract, false)
   return {
     detail,
     cover: detail.artworkUrl ? resolveUrl(detail.artworkUrl) : '',
@@ -303,7 +309,7 @@ export async function getAlbum(albumId: string) {
  * @returns detail 原始 DTO（含简介、专辑摘要、曲目）+ tracks 扁平曲目数组
  */
 export async function getArtist(artistId: string) {
-  const detail = await http.get<ApiArtistDetail>(`${API_PREFIX}/artists/${artistId}`, false)
+  const detail = await http.get<ApiArtistDetail>(`${API_PREFIX}/artists/${artistId}`, ApiArtistDetailContract, false)
   return { detail, tracks: detail.tracks.map(mapTrack) }
 }
 
@@ -316,7 +322,7 @@ export async function getArtist(artistId: string) {
  */
 export async function getTrackDefaultLyric(trackId: string): Promise<ApiLyric | null> {
   try {
-    return await http.get<ApiLyric>(`${API_PREFIX}/tracks/${trackId}/lyrics/default`, false)
+    return await http.get<ApiLyric>(`${API_PREFIX}/tracks/${trackId}/lyrics/default`, ApiLyricContract, false)
   } catch {
     return null
   }

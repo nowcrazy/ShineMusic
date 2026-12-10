@@ -14,6 +14,7 @@ import { ref } from 'vue'
 import type { ApiPageResult } from '@/types/music'
 import { API_PREFIX, assertSessionRevisionCurrent, captureSessionRevision, http } from './http'
 import { isAuthenticated } from './session'
+import { ApiUnreadNotificationCountContract, ApiPageResultContract, contract } from '@/types/api.validation.generated'
 
 /** 站内信列表项 */
 export interface ApiNotification {
@@ -29,6 +30,13 @@ export interface ApiNotification {
   isRead: boolean
   createdAt: string
 }
+
+const notificationContract = contract.object<ApiNotification>({
+  id: { contract: contract.string }, kind: { contract: contract.string }, title: { contract: contract.string },
+  body: { contract: contract.nullable(contract.string) }, linkUrl: { contract: contract.nullable(contract.string) },
+  resourceType: { contract: contract.nullable(contract.string) }, resourceId: { contract: contract.nullable(contract.string) },
+  isRead: { contract: contract.boolean }, createdAt: { contract: contract.string },
+})
 
 /** 全局未读消息数（0 表示无未读，角标隐藏） */
 export const unreadCount = ref(0)
@@ -46,6 +54,7 @@ export async function getNotifications(
   params.set('pageSize', String(query.pageSize ?? 20))
   return http.get<ApiPageResult<ApiNotification>>(
     `${API_PREFIX}/me/notifications?${params.toString()}`,
+    ApiPageResultContract(notificationContract),
   )
 }
 
@@ -63,6 +72,7 @@ export async function refreshUnreadCount() {
   try {
     const result = await http.get<{ count: number }>(
       `${API_PREFIX}/me/notifications/unread-count`,
+      ApiUnreadNotificationCountContract,
     )
     assertSessionRevisionCurrent(revision)
     unreadCount.value = result.count
@@ -74,7 +84,7 @@ export async function refreshUnreadCount() {
 /** 标记单条消息为已读，并本地同步未读数 */
 export async function markNotificationRead(notificationId: string) {
   const revision = captureSessionRevision()
-  await http.post(`${API_PREFIX}/me/notifications/${notificationId}/read`)
+  await http.post(`${API_PREFIX}/me/notifications/${notificationId}/read`, contract.empty)
   assertSessionRevisionCurrent(revision)
   unreadCount.value = Math.max(0, unreadCount.value - 1)
 }
@@ -82,14 +92,14 @@ export async function markNotificationRead(notificationId: string) {
 /** 标记全部已读 */
 export async function markAllNotificationsRead() {
   const revision = captureSessionRevision()
-  await http.post(`${API_PREFIX}/me/notifications/read-all`)
+  await http.post(`${API_PREFIX}/me/notifications/read-all`, contract.empty)
   assertSessionRevisionCurrent(revision)
   unreadCount.value = 0
 }
 
 /** 删除单条消息 */
 export async function deleteNotification(notificationId: string) {
-  await http.delete(`${API_PREFIX}/me/notifications/${notificationId}`)
+  await http.delete(`${API_PREFIX}/me/notifications/${notificationId}`, contract.empty)
 }
 
 /** 退出登录时清空本地未读状态 */

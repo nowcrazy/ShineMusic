@@ -19,6 +19,7 @@ import { ApiContextChangedError, ApiError, assertApiContextCurrent, captureApiCo
 import { syncRemoteTheme } from './user-theme'
 import { clearTokens, getRefreshToken, hasSession, restoreTokens, saveTokens } from './tokens'
 import { resetUserApiState } from './user-state'
+import { ApiAuthTokensContract, ApiInvitationValidationContract, ApiMeContract, contract } from './api-contracts'
 import { isAuthenticated, sessionState as state } from './session-state'
 export { currentUser, isAuthenticated, isAdmin, sessionStatus } from './session-state'
 
@@ -100,6 +101,7 @@ setRefreshHandler(() => {
     try {
       const tokens = await http.post<ApiAuthTokens>(
         '/api/v1/auth/refresh',
+        ApiAuthTokensContract,
         { refreshToken, clientType: 'app' },
         false,
       )
@@ -137,6 +139,7 @@ function assertCurrent(context: ReturnType<typeof captureApiContext>): boolean {
 export async function validateInvitation(invitationToken: string) {
   return http.post<ApiInvitationValidation>(
     '/api/v1/auth/invitations/validate',
+    ApiInvitationValidationContract,
     { invitationToken },
     false,
   )
@@ -149,6 +152,13 @@ export interface RegisteredUser {
   displayName: string // 展示昵称
   role: string // 初始角色码
 }
+
+const RegisteredUserContract = contract.object<RegisteredUser>({
+  id: { contract: contract.string },
+  email: { contract: contract.string },
+  displayName: { contract: contract.string },
+  role: { contract: contract.string },
+})
 
 /**
  * 凭邀请令牌完成注册。
@@ -166,7 +176,7 @@ export async function registerWithInvitation(input: {
   email?: string // 仅 CDK/注册码邀请时必填（后端按 issued 状态要求自填邮箱）
 }) {
   // 注册成功不直接返回凭证，注册页用返回的邮箱调用 login 完成登录。
-  return http.post<RegisteredUser>('/api/v1/auth/register', input, false)
+  return http.post<RegisteredUser>('/api/v1/auth/register', RegisteredUserContract, input, false)
 }
 
 /**
@@ -182,6 +192,7 @@ export async function login(email: string, password: string) {
   const context = captureApiContext()
   const tokens = await http.post<ApiAuthTokens>(
     '/api/v1/auth/login',
+    ApiAuthTokensContract,
     { email: email.trim(), password, clientType: 'app' },
     false,
   )
@@ -209,7 +220,7 @@ export async function login(email: string, password: string) {
  */
 export async function loadCurrentUser() {
   const context = captureApiContext()
-  const me = await http.get<ApiMe>('/api/v1/me')
+  const me = await http.get<ApiMe>('/api/v1/me', ApiMeContract)
   assertApiContextCurrent(context)
   setApiUserId(me.id)
   state.user = me
@@ -231,7 +242,7 @@ export async function logout() {
   const refreshToken = getRefreshToken()
   endSession()
   // Revocation is best effort; neither navigation nor a later login waits for the network.
-  if (refreshToken) void http.post('/api/v1/auth/logout', { refreshToken }, false).catch(() => undefined)
+  if (refreshToken) void http.post('/api/v1/auth/logout', contract.empty, { refreshToken }, false).catch(() => undefined)
 }
 
 /**

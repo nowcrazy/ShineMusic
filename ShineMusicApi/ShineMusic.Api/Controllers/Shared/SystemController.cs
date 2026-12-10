@@ -18,11 +18,12 @@ namespace ShineMusic.Api.Controllers;
 [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status409Conflict)]
 public sealed class SystemController : ControllerBase
 {
-    // 【GET /health】存活/就绪探针（匿名）。无参数、无依赖；始终返回 200 与固定载荷 { status = "ok" }。
+    // 【GET /health】存活/就绪探针（匿名）。无参数、无依赖。
     [HttpGet("/health", Name = "HealthCheck")]
+    [ProducesResponseType(typeof(HealthStatusDto), StatusCodes.Status200OK)]
     public IActionResult GetHealth()
     {
-        return Ok(new { status = "ok" });
+        return Ok(new HealthStatusDto("ok"));
     }
 
     // 【GET /api/v1/system/capabilities】查询服务端功能矩阵（匿名）。

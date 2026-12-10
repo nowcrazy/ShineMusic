@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { apiContracts, okContract, successEnvelope } from './api-test-contracts.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const android = { brand: 'Xiaomi', model: '14', osName: 'Android', osVersion: '14', platform: 'android', appVersion: '1.2.3' }
@@ -31,7 +32,7 @@ function harness(project, { h5 = true, info = android, failSystemInfo = false } 
     uni: {
       getStorageSync: () => '',
       getSystemInfoSync() { if (failSystemInfo) throw new Error('unavailable'); return info },
-      request(options) { requests.push(options); options.success({ statusCode: 200, data: { ok: true } }); return { abort() {} } },
+      request(options) { requests.push(options); options.success({ statusCode: 200, data: successEnvelope({ ok: true }) }); return { abort() {} } },
     },
     fetch: async (url, options) => { fetches.push({ url, headers: new Headers(options.headers) }); return new Response('{}', { status: 200 }) },
   })
@@ -45,6 +46,7 @@ function harness(project, { h5 = true, info = android, failSystemInfo = false } 
     }).outputText
     const require = name => {
       if (name === '@/locale') return { t: value => value }
+      if (name === '@/types/api.validation.generated') return apiContracts
       if (name === './tokens') return { getAccessToken: () => '', getRefreshToken: () => '', clearTokens() {} }
       if (name.startsWith('.')) return load(path.relative(path.join(repo, project, 'src'), path.resolve(path.dirname(file), name)))
       throw new Error(`Unexpected dependency: ${name}`)
@@ -103,7 +105,8 @@ test('native metadata headers are printable ASCII and bounded', () => {
 for (const project of ['ShineMusicWeb', 'ShineMusicApp']) {
   test(`${project} JSON HTTP requests carry the same automatic platform headers`, async () => {
     const h = harness(project, { h5: project === 'ShineMusicWeb' })
-    await h.load('services/http').http.get('/api/v1/system/capabilities', false)
+    const http = h.load('services/http').http
+    await http.get('/api/v1/system/capabilities', okContract, false)
     assert.equal(h.requests.length, 1)
     assert.equal(h.requests[0].header['X-Client-Platform'], project === 'ShineMusicWeb' ? 'web' : 'android')
   })

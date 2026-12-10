@@ -27,6 +27,13 @@ import { t } from '@/locale'
 import { getAccessToken } from './tokens'
 import { API_PREFIX, http, resolveUrl } from './http'
 import { uploadMultipart } from './files'
+import {
+  ApiBulkPublishResultContract, ApiBulkReviewItemResultContract, ApiImportMetadataContract,
+  ApiImportPublicationRetryContract, ApiImportScoreBreakdownContract, ApiImportSourceFileContract,
+  ApiImportTranscodeContract, ApiLibraryImportItemContract, ApiLibraryImportItemWithUploaderContract,
+  ApiImportRescoreResultContract, ApiPageResultContract, ApiPublishImportItemResultContract, ApiSongRequestMatchContract,
+  contract, type ApiContract,
+} from '@/types/api.validation.generated'
 
 /** 导入源文件信息 */
 export interface ImportSourceFile {
@@ -123,6 +130,40 @@ export interface LibraryImportBatch {
   createdAt: string
 }
 
+const songRequestMatchContract: ApiContract<SongRequestMatch> = {
+  check(value, path) {
+    ApiSongRequestMatchContract.check(value, path)
+    if (!['match', 'fuzzy', 'mismatch'].includes((value as SongRequestMatch).kind)) throw new Error('Invalid match kind')
+  },
+}
+const importItemContract = contract.object<LibraryImportItem>({
+  id: { contract: contract.string }, status: { contract: contract.string },
+  sourceFile: { contract: ApiImportSourceFileContract }, metadata: { contract: ApiImportMetadataContract },
+  transcode: { contract: ApiImportTranscodeContract }, warnings: { contract: contract.array(contract.string) },
+  createdAt: { contract: contract.string }, updatedAt: { contract: contract.string },
+  songRequestId: { contract: contract.nullable(contract.string) }, songRequestMatch: { contract: contract.nullable(songRequestMatchContract) },
+  autoScore: { contract: contract.nullable(contract.number), optional: true }, autoPublished: { contract: contract.boolean },
+  scoreBreakdown: { contract: contract.nullable(ApiImportScoreBreakdownContract), optional: true },
+  publicationRetry: { contract: contract.nullable(ApiImportPublicationRetryContract), optional: true },
+})
+const importBatchContract = contract.object<LibraryImportBatch>({
+  id: { contract: contract.string }, status: { contract: contract.string },
+  items: { contract: contract.array(importItemContract) }, createdAt: { contract: contract.string },
+})
+const bulkReviewContract = contract.object<BulkReviewResult>({
+  total: { contract: contract.number }, success: { contract: contract.number },
+  results: { contract: contract.array(ApiBulkReviewItemResultContract) },
+})
+const enrichResultContract = contract.object<{ item: LibraryImportItem; filled: string[] }>({
+  item: { contract: importItemContract }, filled: { contract: contract.array(contract.string) },
+})
+const unlinkResultContract: ApiContract<LibraryImportItem | void> = {
+  check(value, path) {
+    if (value === undefined) contract.empty.check(value, path)
+    else importItemContract.check(value, path)
+  },
+}
+
 /** 审核流程的状态常量（与后端 LibraryImportItemStatuses 对齐） */
 export const ImportItemStatus = {
   Uploaded: 'uploaded',
@@ -175,7 +216,7 @@ export const ImportBatchStatusLabel: Record<string, string> = {
 export async function uploadImportFiles(filePaths: string[], songRequestId?: string): Promise<LibraryImportBatch> {
   if (filePaths.length === 0) throw new Error(t('services.selectAtLeastOneAudioFile'))
   // Preserve the single-file entry point; batch callers use uploadImportFilesBatch.
-  return uploadMultipart(`${API_PREFIX}/admin/library/imports`, [{ field: 'files', source: filePaths[0] }],
+  return uploadMultipart(`${API_PREFIX}/admin/library/imports`, importBatchContract, [{ field: 'files', source: filePaths[0] }],
     songRequestId ? { songRequestId } : {})
 }
 
@@ -190,7 +231,7 @@ export async function uploadImportFiles(filePaths: string[], songRequestId?: str
  */
 export async function uploadImportFilesBatch(files: File[], songRequestId?: string): Promise<LibraryImportBatch> {
   if (files.length === 0) throw new Error(t('services.selectAtLeastOneFile'))
-  return uploadMultipart(`${API_PREFIX}/admin/library/imports`, files.map(file => ({
+  return uploadMultipart(`${API_PREFIX}/admin/library/imports`, importBatchContract, files.map(file => ({
     field: 'files', source: file, filename: file.name,
   })), songRequestId ? { songRequestId } : {})
 }
@@ -211,17 +252,17 @@ export async function getImportBatches(
   if (status) params.set('status', status)
   params.set('page', String(page))
   params.set('pageSize', String(pageSize))
-  return http.get<ApiPageResult<LibraryImportBatch>>(`${API_PREFIX}/admin/library/imports?${params.toString()}`)
+  return http.get<ApiPageResult<LibraryImportBatch>>(`${API_PREFIX}/admin/library/imports?${params.toString()}`, ApiPageResultContract(importBatchContract))
 }
 
 /** 获取单个批次详情 */
 export async function getImportBatch(batchId: string): Promise<LibraryImportBatch> {
-  return http.get<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports/${batchId}`)
+  return http.get<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports/${batchId}`, importBatchContract)
 }
 
 /** 获取单个导入条目详情 */
 export async function getImportItem(itemId: string): Promise<LibraryImportItem> {
-  return http.get<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`)
+  return http.get<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, importItemContract)
 }
 
 /**
@@ -249,6 +290,7 @@ export async function listImportItems(
   if (q) params.set('q', q)
   return http.get<ApiPageResult<ApiLibraryImportItemWithUploader>>(
     `${API_PREFIX}/admin/library/import-items?${params.toString()}`,
+    ApiPageResultContract(ApiLibraryImportItemWithUploaderContract),
   )
 }
 
@@ -269,7 +311,7 @@ export function getPreviewUrl(itemId: string): string {
  * @returns 更新后的导入条目
  */
 export function uploadLyricsFile(itemId: string, filePath: string): Promise<LibraryImportItem> {
-  return uploadMultipart(`${API_PREFIX}/admin/library/import-items/${itemId}/lyrics-file`, [
+  return uploadMultipart(`${API_PREFIX}/admin/library/import-items/${itemId}/lyrics-file`, importItemContract, [
     { field: 'file', source: filePath },
   ])
 }
@@ -295,7 +337,7 @@ export async function updateImportItem(
     extensionMetadata?: Record<string, unknown>
   },
 ): Promise<LibraryImportItem> {
-  return http.patch<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, update)
+  return http.patch<LibraryImportItem>(`${API_PREFIX}/admin/library/import-items/${itemId}`, importItemContract, update)
 }
 
 /**
@@ -313,12 +355,13 @@ export async function publishImportItem(
   const query = params.toString()
   return http.post<{ trackId: string; status: string }>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/publish${query ? `?${query}` : ''}`,
+    ApiPublishImportItemResultContract,
   )
 }
 
 /** 拒绝导入条目，删除隔离区文件 */
 export async function rejectImportItem(itemId: string): Promise<void> {
-  return http.delete<void>(`${API_PREFIX}/admin/library/import-items/${itemId}`)
+  return http.delete<void>(`${API_PREFIX}/admin/library/import-items/${itemId}`, contract.empty)
 }
 
 /** 批量审核动作：approve=通过 / reject=拒绝 */
@@ -355,6 +398,7 @@ export async function bulkPublishCandidates(threshold?: number): Promise<ApiBulk
   const query = threshold != null ? `?threshold=${threshold}` : ''
   return http.post<ApiBulkPublishResult>(
     `${API_PREFIX}/admin/library/import-items/bulk-publish-candidates${query}`,
+    ApiBulkPublishResultContract,
   )
 }
 
@@ -367,6 +411,7 @@ export async function bulkPublishCandidates(threshold?: number): Promise<ApiBulk
 export async function bulkReviewImportItems(payload: BulkReviewPayload): Promise<BulkReviewResult> {
   return http.post<BulkReviewResult>(
     `${API_PREFIX}/admin/library/import-items/bulk-review`,
+    bulkReviewContract,
     payload,
   )
 }
@@ -380,6 +425,7 @@ export async function enrichImportItem(
 ): Promise<{ item: LibraryImportItem; filled: string[] }> {
   return http.post<{ item: LibraryImportItem; filled: string[] }>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/enrich`,
+    enrichResultContract,
   )
 }
 
@@ -388,9 +434,8 @@ export async function enrichImportItem(
  * 用于批量上传时误把多个条目挂到同一需求上，发布前逐条解绑。
  */
 export async function unlinkImportItemSongRequest(itemId: string): Promise<LibraryImportItem> {
-  return http.delete<LibraryImportItem>(
-    `${API_PREFIX}/admin/library/import-items/${itemId}/song-request`,
-  )
+  const result = await http.delete(`${API_PREFIX}/admin/library/import-items/${itemId}/song-request`, unlinkResultContract)
+  return result ?? getImportItem(itemId)
 }
 
 /**
@@ -398,15 +443,15 @@ export async function unlinkImportItemSongRequest(itemId: string): Promise<Libra
  * 仅对终态条目（已拒绝/已发布/处理失败）生效。
  */
 export async function dismissImportItem(itemId: string): Promise<void> {
-  return http.post<void>(`${API_PREFIX}/admin/library/import-items/${itemId}/dismiss`)
+  return http.post<void>(`${API_PREFIX}/admin/library/import-items/${itemId}/dismiss`, contract.empty)
 }
 
 /** Preview or apply a bounded page of scoring updates. */
 export function rescoreImportItems(request: ApiRescoreImportItems): Promise<ApiImportRescoreResult> {
-  return http.post<ApiImportRescoreResult>(`${API_PREFIX}/admin/import-items/rescore`, request)
+  return http.post<ApiImportRescoreResult>(`${API_PREFIX}/admin/import-items/rescore`, ApiImportRescoreResultContract, request)
 }
 
 /** Record an administrator's explicit verification of selected fields. */
 export function verifyImportScore(itemId: string, request: ApiVerifyImportScore): Promise<ApiLibraryImportItem> {
-  return http.post<ApiLibraryImportItem>(`${API_PREFIX}/admin/import-items/${itemId}/verify-score`, request)
+  return http.post<ApiLibraryImportItem>(`${API_PREFIX}/admin/import-items/${itemId}/verify-score`, ApiLibraryImportItemContract, request)
 }

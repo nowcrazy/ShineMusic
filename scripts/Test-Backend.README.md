@@ -4,12 +4,24 @@ Updated: 2026-12-08 (CI documentation review; not a new full regression result).
 
 ## Unified CI preflight versus this low-level script
 
-For normal push-time verification, use `Invoke-CI.ps1` from the repository root
-with PowerShell 7. Local execution and GitHub share its plan and command definitions:
+Routine commits do not require a full local CI run or manual checks of every feature.
+GitHub automatically runs `quick` for PRs targeting `main`, and `full` after pushes to
+`main`. When local pre-push verification is useful, choose one command below from the
+repository root using PowerShell 7. The script runs the automated checks for you:
 
 ```powershell
+# Full functional verification before a main push (includes browser checks)
+pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile full
+
+# Changed-module verification before a PR
 pwsh -NoProfile -File ./scripts/Invoke-CI.ps1 -Profile quick -BaseRef origin/main
 ```
+
+Choose the command for your workflow; running both before every commit is unnecessary.
+Manual account, visual or physical-device acceptance is scoped to relevant changes.
+Local and GitHub execution share the plan and command definitions. For everyday use,
+start with the [root README commands](../README.md#提交前-ci-预检); the low-level backend
+commands later in this document are for reproducing backend failures.
 
 Update the local target-branch reference before planning. The default `quick` selects affected
 modules and backend test groups from committed differences and local staged, unstaged and untracked changes.

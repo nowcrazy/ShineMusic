@@ -22,7 +22,7 @@ function externalChart(source: string, overrides: Record<string, unknown> = {}) 
 type MockOptions = { external?: (source: string, call: number) => Promise<ReturnType<typeof externalChart>> }
 async function mockCharts(page: Page, options: MockOptions = {}) {
   const calls: Record<string, number> = {}
-  const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body: JSON.stringify(body) })
+  const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: 'application/json; charset=utf-8', body: JSON.stringify({ data: body, error: null }) })
   await page.route('https://ipv4.icanhazip.com/**', route => route.fulfill({ status: 200, body: '8.8.8.8' }))
   await page.route('**/api/v1/**', async route => {
     const url = new URL(route.request().url())
@@ -31,7 +31,7 @@ async function mockCharts(page: Page, options: MockOptions = {}) {
     if (path.endsWith('/system/capabilities')) return json(route, {
       anonymousPlayback: true, userCollections: true, songRequests: true, userUploads: false,
       adminLibraryImport: false, manualReview: true, editorialCollections: true, listeningEvents: false,
-      personalizedRecommendations: false, serverTranscoding: true, allowedFormats: [], maxUploadSizeBytes: null,
+      personalizedRecommendations: false, serverTranscoding: true, allowedFormats: [], maxUploadSizeBytes: null, minimumPasswordStrength: 2,
     })
     if (path.endsWith('/charts/external')) {
       const source = url.searchParams.get('source') ?? 'netease'
@@ -40,9 +40,9 @@ async function mockCharts(page: Page, options: MockOptions = {}) {
     }
     if (path.endsWith('/charts')) return json(route, { items: [
       { id: 'weekly-plays', title: '七日热听榜', description: '', source: 'internal', metric: 'listeners', computedAtUtc: '2026-12-06T08:00:00Z', periodStartUtc: '2026-11-29T08:00:00Z', entries: [{ rank: 1, trackId: track.id, listenerCount: 7, playCount: 24, favoriteCount: null }], tracks: [track] },
-      { id: 'favorites', title: '收藏榜', description: '', source: 'internal', metric: 'favorites', entries: [{ rank: 1, trackId: track.id, listenerCount: null, playCount: null, favoriteCount: 3 }], tracks: [track] },
-      { id: 'new-arrivals', title: '新上架', description: '', source: 'internal', metric: 'publishedAt', entries: [], tracks: [track] },
-      { id: 'all-time-plays', title: '累计热听榜', description: '', source: 'internal', metric: 'listeners', entries: [], tracks: [] },
+      { id: 'favorites', title: '收藏榜', description: '', source: 'internal', metric: 'favorites', computedAtUtc: '2026-12-06T08:00:00Z', entries: [{ rank: 1, trackId: track.id, listenerCount: null, playCount: null, favoriteCount: 3 }], tracks: [track] },
+      { id: 'new-arrivals', title: '新上架', description: '', source: 'internal', metric: 'publishedAt', computedAtUtc: '2026-12-06T08:00:00Z', entries: [], tracks: [track] },
+      { id: 'all-time-plays', title: '累计热听榜', description: '', source: 'internal', metric: 'listeners', computedAtUtc: '2026-12-06T08:00:00Z', entries: [], tracks: [] },
     ] })
     if (path.endsWith('/music/home')) return json(route, { featured: null, collections: [], recentlyAdded: paged([]) })
     if (path.endsWith('/recommendations/daily')) return json(route, { date: '2026-12-06', personalized: false, tracks: [] })

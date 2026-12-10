@@ -20,6 +20,11 @@ import type {
   ApiUnmatchedTrackList,
 } from '@/types/api.generated'
 import { API_PREFIX, captureSessionRevision, downloadBlob, fetchWithSession, http, readJsonResponse, request, resolveUrl } from './http'
+import {
+  ApiCreateSourceDownloadTasksResultContract, ApiExternalDownloadTaskContract, ApiExternalDownloadTaskListContract,
+  ApiNeteaseQrLoginContract, ApiSourceProviderContract, ApiSourceSearchContract,
+  ApiSwitchSourceResponseContract, ApiUnmatchedTrackListContract, contract, type ApiContract,
+} from '@/types/api.validation.generated'
 
 export type SourceProviderName = ApiSourceProvider['provider']
 export type SourceProviderFilter = 'all' | SourceProviderName
@@ -71,7 +76,7 @@ export const SourceQualityLabel: Record<string, string> = {
 }
 
 export function getSourceProviders(): Promise<ApiSourceProvider[]> {
-  return http.get<ApiSourceProvider[]>(`${API_PREFIX}/admin/source-providers`)
+  return http.get<ApiSourceProvider[]>(`${API_PREFIX}/admin/source-providers`, contract.array(ApiSourceProviderContract))
 }
 
 /** configured 仅表示服务器保存了网易平台凭据，与音源开关无关。 */
@@ -95,14 +100,27 @@ export interface NeteaseQrLoginStatus {
   message: string | null
 }
 
+const neteaseAccountStatusContract = contract.object<NeteaseAccountStatus>({
+  configured: { contract: contract.boolean }, authenticated: { contract: contract.boolean },
+  userId: { contract: contract.nullable(contract.string) }, nickname: { contract: contract.nullable(contract.string) },
+  avatarUrl: { contract: contract.nullable(contract.string) }, message: { contract: contract.nullable(contract.string) },
+})
+const neteaseQrStatusContract = contract.object<NeteaseQrLoginStatus>({
+  status: { contract: { check(value, path) {
+    contract.string.check(value, path)
+    if (!['waiting', 'pending', 'authorized', 'expired'].includes(value as string)) throw new Error('Invalid QR status')
+  } } },
+  message: { contract: contract.nullable(contract.string) },
+})
+
 export function isNeteaseLoginRequired(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
   const detail = error as { status?: unknown; code?: unknown }
   return [301, 403].includes(Number(detail.status)) || ['301', '403'].includes(String(detail.code))
 }
 
-/** 可取消的同源管理 API 请求，沿用统一会话鉴权、错误解析和直接响应体规范。 */
-async function requestNeteaseAccount<T>(method: 'GET' | 'POST' | 'DELETE', suffix: string, signal?: AbortSignal): Promise<T> {
+/** 可取消的同源管理 API 请求，沿用统一会话鉴权和响应契约校验。 */
+async function requestNeteaseAccount<T>(method: 'GET' | 'POST' | 'DELETE', suffix: string, valueContract: ApiContract<T>, signal?: AbortSignal): Promise<T> {
   const revision = captureSessionRevision()
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -113,12 +131,7 @@ async function requestNeteaseAccount<T>(method: 'GET' | 'POST' | 'DELETE', suffi
     const response = await fetchWithSession(resolveUrl(`${API_PREFIX}/admin/source-providers/netease/${suffix}`), {
       method, signal: controller.signal, cache: 'no-store',
     }, revision)
-    // DELETE 成功允许 204，无须尝试解析空 JSON。
-    if (method === 'DELETE' && response.ok) {
-      controller.signal.throwIfAborted()
-      return undefined as T
-    }
-    const result = await readJsonResponse<T>(response, revision)
+    const result = await readJsonResponse(response, valueContract, revision)
     controller.signal.throwIfAborted()
     return result
   } catch (error) {
@@ -131,11 +144,11 @@ async function requestNeteaseAccount<T>(method: 'GET' | 'POST' | 'DELETE', suffi
 }
 
 export function getNeteaseAccount(signal?: AbortSignal): Promise<NeteaseAccountStatus> {
-  return requestNeteaseAccount('GET', 'account', signal)
+  return requestNeteaseAccount('GET', 'account', neteaseAccountStatusContract, signal)
 }
 
 export async function createNeteaseQrLogin(signal?: AbortSignal): Promise<NeteaseQrLogin> {
-  const result = await requestNeteaseAccount<NeteaseQrLogin>('POST', 'login/qr', signal)
+  const result = await requestNeteaseAccount<NeteaseQrLogin>('POST', 'login/qr', ApiNeteaseQrLoginContract, signal)
   // 只展示后端返回的位图 base64，不能把鉴权请求或二维码图片转向第三方地址。
   const image = result.qrImage?.trim() ?? ''
   const match = image.match(/^data:image\/(png|jpe?g|gif|webp);base64,([a-z0-9+/=\s]+)$/i)
@@ -145,11 +158,11 @@ export async function createNeteaseQrLogin(signal?: AbortSignal): Promise<Neteas
 }
 
 export function getNeteaseQrLoginStatus(key: string, signal?: AbortSignal): Promise<NeteaseQrLoginStatus> {
-  return requestNeteaseAccount('GET', `login/qr/${encodeURIComponent(key)}`, signal)
+  return requestNeteaseAccount('GET', `login/qr/${encodeURIComponent(key)}`, neteaseQrStatusContract, signal)
 }
 
 export function disconnectNeteaseAccount(signal?: AbortSignal): Promise<void> {
-  return requestNeteaseAccount('DELETE', 'account', signal)
+  return requestNeteaseAccount('DELETE', 'account', contract.empty, signal)
 }
 
 /** 通过当前会话获取音频；调用方负责取消请求和释放播放用的 object URL。 */
@@ -179,7 +192,7 @@ export async function searchSources(
   params.set('provider', provider)
   params.set('limit', String(limit))
   params.set('mode', mode)
-  return request<ApiSourceSearch>('GET', `${API_PREFIX}/admin/source-downloads/search?${params.toString()}`, undefined, {
+  return request<ApiSourceSearch>('GET', `${API_PREFIX}/admin/source-downloads/search?${params.toString()}`, ApiSourceSearchContract, undefined, {
     timeoutMs: 90000,
   })
 }
@@ -221,7 +234,7 @@ export async function createDownloadTasks(
     if (groupItems.length === 1) {
       const item = groupItems[0]
       const metadata: Record<string, ApiSourceSearchItem> = { [item.providerTrackId]: item }
-      const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, {
+      const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, ApiCreateSourceDownloadTasksResultContract, {
         provider: item.provider,
         providerTrackIds: [item.providerTrackId],
         metadata,
@@ -238,7 +251,7 @@ export async function createDownloadTasks(
       const providerTrackIds = groupItems.map((item) => item.providerTrackId)
       const metadata: Record<string, ApiSourceSearchItem> = {}
       for (const item of groupItems) metadata[item.providerTrackId] = item
-      const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, {
+      const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, ApiCreateSourceDownloadTasksResultContract, {
         provider,
         providerTrackIds,
         metadata,
@@ -253,7 +266,7 @@ export async function createDownloadTasks(
     const primary = groupItems[0]
     const metadata: Record<string, ApiSourceSearchItem> = {}
     for (const item of sorted) metadata[item.providerTrackId] = item
-    const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, {
+    const result = await http.post<ApiCreateSourceDownloadTasksResult>(`${API_PREFIX}/admin/source-downloads/tasks`, ApiCreateSourceDownloadTasksResultContract, {
       provider: primary.provider,
       providerTrackIds: [primary.providerTrackId],
       metadata,
@@ -269,7 +282,7 @@ export async function createDownloadTasks(
 
 /** 换源：对已失败任务换一个音源平台重新创建下载任务。 */
 export async function switchSource(taskId: string, provider?: string): Promise<ApiSwitchSourceResponse> {
-  return http.post<ApiSwitchSourceResponse>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/switch-source`, {
+  return http.post<ApiSwitchSourceResponse>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/switch-source`, ApiSwitchSourceResponseContract, {
     provider: provider ?? null,
   })
 }
@@ -290,17 +303,17 @@ export async function getDownloadTasks(
   params.set('pageSize', String(pageSize))
   params.set('sortBy', sortBy)
   params.set('sortDirection', sortDirection)
-  return http.get<ApiExternalDownloadTaskList>(`${API_PREFIX}/admin/source-downloads/tasks?${params.toString()}`)
+  return http.get<ApiExternalDownloadTaskList>(`${API_PREFIX}/admin/source-downloads/tasks?${params.toString()}`, ApiExternalDownloadTaskListContract)
 }
 
 /** 任务详情。 */
 export async function getDownloadTask(taskId: string): Promise<ExternalDownloadTask> {
-  return http.get<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}`)
+  return http.get<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}`, ApiExternalDownloadTaskContract)
 }
 
 /** 重试失败任务（仅 failed 状态可重试）。 */
 export async function retryDownloadTask(taskId: string): Promise<ExternalDownloadTask> {
-  return http.post<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/retry`)
+  return http.post<ExternalDownloadTask>(`${API_PREFIX}/admin/source-downloads/tasks/${taskId}/retry`, ApiExternalDownloadTaskContract)
 }
 
 /**
@@ -315,5 +328,5 @@ export async function getUnmatchedTracks(
   if (options.q) params.set('q', options.q)
   params.set('page', String(options.page ?? 1))
   params.set('pageSize', String(options.pageSize ?? 100))
-  return http.get<ApiUnmatchedTrackList>(`${API_PREFIX}/admin/source-downloads/unmatched?${params.toString()}`)
+  return http.get<ApiUnmatchedTrackList>(`${API_PREFIX}/admin/source-downloads/unmatched?${params.toString()}`, ApiUnmatchedTrackListContract)
 }

@@ -46,7 +46,10 @@ function silentWav() {
 }
 
 async function json(route: Route, body: unknown, status = 200) {
-  await route.fulfill({ status, contentType: 'application/json; charset=utf-8', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(body) })
+  const envelope = status >= 400
+    ? { data: null, error: { traceId: 'e2e-trace', ...(body as { error: object }).error } }
+    : { data: body, error: null }
+  await route.fulfill({ status, contentType: 'application/json; charset=utf-8', headers: { 'access-control-allow-origin': '*' }, body: status === 204 ? '' : JSON.stringify(envelope) })
 }
 
 async function mockApi(page: Page, options: MockOptions = {}) {
@@ -83,7 +86,7 @@ async function mockApi(page: Page, options: MockOptions = {}) {
     if (path === '/api/v1/me') return json(route, {
       id: options.recipient ? 'recipient-user' : 'owner-user', email: 'qa@example.test', displayName: '测试用户', roles: ['user'],
     })
-    if (path.endsWith('/me/theme')) return json(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null })
+    if (path.endsWith('/me/theme')) return json(route, { enabled: false, maskOpacity: 0, accent: null, accent2: null, accent3: null, wallpaperUrl: null })
     if (path.endsWith('/me/feedback')) return json(route, [])
     if (path.endsWith('/me/notifications/unread-count')) return json(route, { count: 0 })
     if (path.endsWith('/music/home')) return json(route, { featured: track, collections: [], recentlyAdded: pageResult([track]) })
@@ -118,14 +121,16 @@ async function mockApi(page: Page, options: MockOptions = {}) {
     if (path.startsWith('/api/v1/playlist-shares/') && method === 'GET') {
       return options.deletedShare ? json(route, { error: { code: 'not_found', message: 'Playlist not found' } }, 404) : json(route, sharedDetail)
     }
-    if (path === '/api/v1/me/playlists' && method === 'GET') return json(route, pageResult([...playlists.values()]))
+    if (path === '/api/v1/me/playlists' && method === 'GET') return json(route, pageResult([...playlists.values()].map(detail => ({ ...detail, trackCount: detail.tracks.length }))))
     if (/\/me\/playlists\/[^/]+$/.test(path) && method === 'GET') {
       const detail = playlists.get(path.split('/').at(-1)!)
       return detail ? json(route, detail) : json(route, { error: { code: 'not_found', message: 'Playlist not found' } }, 404)
     }
     if (path.endsWith('/stream')) return route.fulfill({ status: 200, contentType: 'audio/wav', body: silentWav() })
     if (/\/tracks\/[^/]+$/.test(path)) return json(route, track)
-    if (path.includes('/lyrics')) return json(route, { items: [] })
+    if (path.includes('/lyrics')) return path.endsWith('/default')
+      ? json(route, { error: { code: 'resource_not_found', message: 'No default lyric' } }, 404)
+      : json(route, [])
     return json(route, pageResult([]))
   })
   return { calls }

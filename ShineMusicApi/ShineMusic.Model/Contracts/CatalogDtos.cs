@@ -14,10 +14,15 @@ namespace ShineMusic.Model.Contracts;
 public sealed record PageResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, int Total);
 
 /// <summary>
-/// 所有 API 错误响应的统一外层结构，与成功响应的 JSON 形态区分。
+/// 所有 API 错误响应的统一外层结构。
 /// </summary>
 /// <param name="Error">错误详情。</param>
-public sealed record ApiErrorResponse(ApiErrorDetail Error);
+public sealed record ApiErrorResponse(ApiErrorDetail Error)
+{
+    /// <summary>失败响应不携带业务数据。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    public object? Data { get; }
+}
 
 /// <summary>
 /// 单条错误详情，错误码稳定可被客户端程序化处理，消息面向最终用户。

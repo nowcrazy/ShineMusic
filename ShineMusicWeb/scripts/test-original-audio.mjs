@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { apiContracts, errorEnvelope } from './api-test-contracts.mjs'
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const app = JSON.parse(fs.readFileSync(path.join(project, 'package.json'), 'utf8')).name === 'shine-music'
@@ -55,6 +56,7 @@ function harness({ browser = true, clickThrows = false } = {}) {
     }).outputText
     const require = dependency => {
       if (dependency === '@/locale') return { t: key => key }
+      if (dependency === '@/types/api.validation.generated') return apiContracts
       if (dependency === './tokens') return { getAccessToken: () => token.access, getRefreshToken: () => 'refresh-secret', clearTokens: () => { token.access = '' } }
       if (dependency.startsWith('./')) return load(dependency.slice(2))
       throw new Error(`Unexpected dependency: ${dependency}`)
@@ -105,7 +107,7 @@ for (const status of [401, 403, 404, 500, 206]) {
   test(`HTTP ${status} is an error and never triggers a download`, async () => {
     const h = harness()
     h.http.setRefreshHandler(async () => false)
-    h.respond(async () => new Response('{"error":{"code":"blocked","message":"Not available"}}', { status }))
+    h.respond(async () => new Response(JSON.stringify(errorEnvelope('blocked', 'Not available')), { status }))
     await assert.rejects(h.download('track', 'Track'), error => error.status === status)
     assert.equal(h.created.length, 0)
     assert.equal(h.anchors.length, 0)

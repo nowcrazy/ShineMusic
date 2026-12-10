@@ -8,15 +8,16 @@
  */
 import type { ApiStorageAudit, ApiStorageCleanup } from '@/types/api.generated'
 import { API_PREFIX, downloadBlob, http } from './http'
+import { ApiStorageAuditContract, ApiStorageCleanupContract } from '@/types/api.validation.generated'
 
 /** 执行存储审计（只读）。 */
 export function getStorageAudit(): Promise<ApiStorageAudit> {
-  return http.get<ApiStorageAudit>(`${API_PREFIX}/admin/storage/audit`)
+  return http.get<ApiStorageAudit>(`${API_PREFIX}/admin/storage/audit`, ApiStorageAuditContract)
 }
 
 /** 清理孤儿文件与空目录，返回删除数量与释放字节数。 */
 export function cleanupStorage(): Promise<ApiStorageCleanup> {
-  return http.post<ApiStorageCleanup>(`${API_PREFIX}/admin/storage/cleanup`)
+  return http.post<ApiStorageCleanup>(`${API_PREFIX}/admin/storage/cleanup`, ApiStorageCleanupContract)
 }
 
 /**

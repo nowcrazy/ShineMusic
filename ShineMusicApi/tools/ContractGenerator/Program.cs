@@ -14,14 +14,21 @@ try
 {
     var root = ContractGenerator.FindRoot(Directory.GetCurrentDirectory());
     var body = ContractGenerator.Generate(root);
-    string[] outputs = ["ShineMusicApp/src/types/api.generated.ts", "ShineMusicWeb/src/types/api.generated.ts"];
+    var validation = ContractGenerator.GenerateValidation(root);
+    var outputs = new[]
+    {
+        ("ShineMusicApp/src/types/api.generated.ts", body),
+        ("ShineMusicWeb/src/types/api.generated.ts", body),
+        ("ShineMusicApp/src/types/api.validation.generated.ts", validation),
+        ("ShineMusicWeb/src/types/api.validation.generated.ts", validation)
+    };
     var drift = false;
-    foreach (var relative in outputs)
+    foreach (var (relative, content) in outputs)
     {
         var path = Path.Combine(root, relative);
         if (args.Contains("--check", StringComparer.Ordinal))
         {
-            if (!File.Exists(path) || File.ReadAllText(path).ReplaceLineEndings("\n") != body)
+            if (!File.Exists(path) || File.ReadAllText(path).ReplaceLineEndings("\n") != content)
             {
                 Console.Error.WriteLine($"漂移：{relative} 与当前后端契约不一致，请运行 yarn gen:contracts。");
                 drift = true;
@@ -30,11 +37,11 @@ try
         else
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllText(path, body, new System.Text.UTF8Encoding(false));
+            File.WriteAllText(path, content, new System.Text.UTF8Encoding(false));
             Console.WriteLine($"已生成 {relative}");
         }
     }
-    if (!drift) Console.WriteLine("契约类型与后端一致（App / Web 两份）。");
+    if (!drift) Console.WriteLine("契约类型及运行时校验与后端一致（App / Web）。");
     return drift ? 1 : 0;
 }
 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)

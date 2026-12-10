@@ -5,13 +5,14 @@ import vm from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
+import { apiContracts, errorEnvelope } from './api-contract-fixtures.mjs'
 
 const deferred = () => {
   let resolve
   const promise = new Promise(yes => { resolve = yes })
   return { promise, resolve }
 }
-const image = (name, status = 200) => ({ status, ok: status === 200, blob: async () => ({ name }) })
+const image = (name, status = 200) => ({ status, ok: status === 200, blob: async () => ({ name }), text: async () => JSON.stringify(errorEnvelope('image_failed')) })
 
 function harness(platform = 'H5') {
   const state = reactive({ user: { id: 'A', avatarUrl: '/api/v1/me/avatar?v=1' }, authenticated: true })
@@ -42,6 +43,13 @@ function harness(platform = 'H5') {
     isApiContextCurrent: contextIsCurrent,
     ApiContextChangedError: ContextChangedError,
     ApiError,
+    invalidApiResponse: status => new ApiError(status, 'invalid_response', 'services.invalidResponse'),
+    apiErrorFromResponse(status, raw) {
+      try {
+        const detail = apiContracts.parseApiErrorResponse(raw, apiContracts.ApiErrorDetailContract)
+        return new ApiError(status, detail.code, detail.message)
+      } catch { return new ApiError(status, 'invalid_response', 'services.invalidResponse') }
+    },
     trackApiRequest: (context, abort) => {
       assertCurrent(context)
       activeRequests.add(abort)
