@@ -1,5 +1,6 @@
 #Requires -Version 7.0
 # Shared command definitions for local preflight and GitHub Actions.
+. (Join-Path $PSScriptRoot 'CI-TestResults.ps1')
 
 function Get-CIArtifactsPath {
     [CmdletBinding()]
@@ -47,6 +48,7 @@ function Invoke-CIStep {
     $ciProcess.StartInfo = $ciInfo
     $ciWatch = [Diagnostics.Stopwatch]::StartNew()
     $ciNextHeartbeat = 30
+    $ciStepFailed = $false
     Write-Host "[CI START] $Name (deadline ${TimeoutSeconds}s)"
     try {
         $script:CIStepSafeToCleanup = $false
@@ -79,12 +81,14 @@ function Invoke-CIStep {
         Write-Host ('[CI PASS] {0}: {1:N1}s' -f $Name, $ciWatch.Elapsed.TotalSeconds)
     }
     catch {
+        $ciStepFailed = $true
         Write-Host ('[CI FAIL] {0}: {1:N1}s' -f $Name, $ciWatch.Elapsed.TotalSeconds)
         throw
     }
     finally {
         # Includes Ctrl+C / pipeline cancellation. Never clean dependent resources
         # while this step's test host or media children are still executing.
+        $ciCleanupError = $null
         try {
             if (-not $ciProcess.HasExited) {
                 $ciProcess.Kill($true)
@@ -92,7 +96,13 @@ function Invoke-CIStep {
             }
         }
         catch [InvalidOperationException] { }
-        $ciProcess.Dispose()
+        catch { $ciCleanupError = $_ }
+        try { $ciProcess.Dispose() }
+        catch { if ($null -eq $ciCleanupError) { $ciCleanupError = $_ } }
+        if ($null -ne $ciCleanupError) {
+            if (-not $ciStepFailed) { $PSCmdlet.ThrowTerminatingError($ciCleanupError) }
+            try { Write-Host '[CI CLEANUP ERROR] Process cleanup failed; the original CI step failure is preserved.' } catch { }
+        }
     }
 }
 
@@ -202,13 +212,14 @@ function Invoke-CIModule {
         else { Write-Host "[CI REUSE] Matching solution build from this invocation: $ciRoot" }
         $ciTestTarget = 'ShineMusic.Tests/ShineMusic.Tests.csproj'
 
+        $ciTestSteps = [Collections.Generic.List[object]]::new()
+        $ciBackendStep = @{ Name = "$Module backend tests"; TrxPath = (Join-Path $ciResults "$ciRunId.trx"); Cleanup = $null }
         if (($Module -eq 'scale' -or $BackendNeedsDatabase) -and [string]::IsNullOrWhiteSpace($env:SHINEMUSIC_TEST_POSTGRES_CONNECTION)) {
-            # This invocation built the full solution with this exact isolated
-            # artifacts path, so the database runner can safely reuse that graph.
+            # Reuse this invocation's build and keep cleanup inside the report wrapper.
             $ciContainerRunId = [guid]::NewGuid().ToString('N')
             $ciDockerPath = Get-CIDockerPath
             $script:CIStepSafeToCleanup = $true
-            try {
+            $ciBackendStep.Action = {
                 Invoke-CIStep -Name "$Module isolated PostgreSQL tests ($ciFilter)" -FilePath $ciPwsh -Arguments @(
                     '-NoProfile', '-File', (Join-Path $ciRoot 'scripts/Test-Backend.ps1'),
                     '-TestFilter', $ciFilter, '-ResultsDirectory', $ciResults, '-TrxFileName', "$ciRunId.trx",
@@ -216,31 +227,31 @@ function Invoke-CIModule {
                     '-BuildArtifactsPath', $ciBuildArtifacts, '-SkipBuild'
                 ) -WorkingDirectory $ciRoot -TimeoutSeconds 1800
             }
-            finally { Remove-CIOwnedPostgres -DockerPath $ciDockerPath -RunId $ciContainerRunId }
+            $ciBackendStep.Cleanup = { Remove-CIOwnedPostgres -DockerPath $ciDockerPath -RunId $ciContainerRunId }
         }
         else {
-            Invoke-CIStep -Name "$Module PostgreSQL and functional tests ($ciFilter)" -FilePath dotnet -Arguments @(
-                'test', $ciTestTarget, '--configuration', 'Release', '--no-build', '--nologo', '--filter', $ciFilter,
-                '--artifacts-path', $ciBuildArtifacts,
-                '--logger', 'console;verbosity=normal', '--logger', "trx;LogFileName=$ciRunId.trx", '--results-directory', $ciResults,
-                '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none'
-            ) -WorkingDirectory $ciApiRoot -TimeoutSeconds 1800
+            $ciBackendStep.Action = {
+                Invoke-CIStep -Name "$Module PostgreSQL and functional tests ($ciFilter)" -FilePath dotnet -Arguments @(
+                    'test', $ciTestTarget, '--configuration', 'Release', '--no-build', '--nologo', '--filter', $ciFilter,
+                    '--artifacts-path', $ciBuildArtifacts,
+                    '--logger', 'console;verbosity=normal', '--logger', "trx;LogFileName=$ciRunId.trx", '--results-directory', $ciResults,
+                    '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none'
+                ) -WorkingDirectory $ciApiRoot -TimeoutSeconds 1800
+            }
         }
-        $ciTrxPath = Join-Path $ciResults "$ciRunId.trx"
-        if (-not (Test-Path -LiteralPath $ciTrxPath)) { throw "Backend test report is missing: $ciTrxPath" }
-        [xml]$ciTrx = Get-Content -LiteralPath $ciTrxPath -Raw
-        if ([int]$ciTrx.TestRun.ResultSummary.Counters.executed -le 0) {
-            throw 'Backend filter executed no tests; refusing a false successful selection.'
-        }
+        $ciTestSteps.Add($ciBackendStep)
         if ($Module -eq 'api') {
             # Keep tools outside the backend class filter, on both local and hosted runs.
-            Invoke-CIStep -Name 'ToolTests' -FilePath dotnet -Arguments @(
-                'test', 'tools/ToolTests/ToolTests.csproj', '--configuration', 'Release', '--no-build', '--nologo',
-                '--artifacts-path', $ciBuildArtifacts,
-                '--logger', 'console;verbosity=normal', '--logger', "trx;LogFileName=$ciRunId-tools.trx", '--results-directory', $ciResults,
-                '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none'
-            ) -WorkingDirectory $ciApiRoot -TimeoutSeconds 600
+            $ciTestSteps.Add(@{ Name = 'ToolTests'; TrxPath = (Join-Path $ciResults "$ciRunId-tools.trx"); Cleanup = $null; Action = {
+                Invoke-CIStep -Name 'ToolTests' -FilePath dotnet -Arguments @(
+                    'test', 'tools/ToolTests/ToolTests.csproj', '--configuration', 'Release', '--no-build', '--nologo',
+                    '--artifacts-path', $ciBuildArtifacts,
+                    '--logger', 'console;verbosity=normal', '--logger', "trx;LogFileName=$ciRunId-tools.trx", '--results-directory', $ciResults,
+                    '--blame-hang-timeout', '120s', '--blame-hang-dump-type', 'none'
+                ) -WorkingDirectory $ciApiRoot -TimeoutSeconds 600
+            } })
         }
+        Invoke-CITestSteps -Steps $ciTestSteps.ToArray()
         return
     }
 
@@ -248,7 +259,7 @@ function Invoke-CIModule {
         Invoke-CIStep -Name 'CI plan selection and stale-plan regression' -FilePath $ciPwsh -Arguments @(
             '-NoProfile', '-File', (Join-Path $ciRoot 'scripts/Test-CIPlan.ps1')
         ) -WorkingDirectory $ciRoot -TimeoutSeconds 180
-        foreach ($ciRegression in @('Test-CIContractImpact.ps1', 'Test-CITestGroups.ps1')) {
+        foreach ($ciRegression in @('Test-CIContractImpact.ps1', 'Test-CITestGroups.ps1', 'Test-CITestResults.ps1')) {
             Invoke-CIStep -Name $ciRegression -FilePath $ciPwsh -Arguments @(
                 '-NoProfile', '-File', (Join-Path $ciRoot "scripts/$ciRegression")
             ) -WorkingDirectory $ciRoot -TimeoutSeconds 180

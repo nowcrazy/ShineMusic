@@ -19,6 +19,7 @@ using Microsoft.Extensions.Logging;
 using ShineMusic.Api.Controllers;
 using ShineMusic.Api.Extensions;
 using ShineMusic.Model.Contracts;
+using ShineMusic.Model.Options;
 using Xunit;
 
 namespace ShineMusic.Tests.Infrastructure;
@@ -175,6 +176,7 @@ public sealed class ApiResponseEnvelopeTests
         using var client = app.GetTestClient();
         client.DefaultRequestHeaders.AcceptEncoding.ParseAdd("gzip");
         using var response = await client.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Contains("gzip", response.Content.Headers.ContentEncoding);
         await using var compressed = await response.Content.ReadAsStreamAsync();
         await using var gzip = new GZipStream(compressed, CompressionMode.Decompress);
@@ -193,8 +195,11 @@ public sealed class ApiResponseEnvelopeTests
             ["Cors:AllowedOrigins:0"] = "https://music.example"
         });
         builder.Services.AddShineMusicCrossCutting(builder.Configuration);
+        builder.Services.Configure<FeatureOptions>(options => options.AnonymousPlayback = true);
         builder.Services.AddShineMusicControllers();
-        builder.Services.AddControllers().AddApplicationPart(typeof(ResponseContractController).Assembly)
+        builder.Services.AddControllers()
+            .AddApplicationPart(typeof(SystemController).Assembly)
+            .AddApplicationPart(typeof(ResponseContractController).Assembly)
             .ConfigureApplicationPartManager(manager => manager.FeatureProviders.Add(new ContractControllers()));
         builder.Services.AddShineMusicAuthentication(builder.Configuration);
         builder.Services.AddShineMusicCors(builder.Configuration, builder.Environment);
@@ -273,4 +278,4 @@ public sealed class ResponseContractController : ControllerBase
     public static IResult JsonFile() => Results.File("{\"raw\":true}"u8.ToArray(), "application/json", "data.json");
 }
 
-public sealed record RequiredName([property: Required] string Name);
+public sealed record RequiredName([param: Required] string Name);

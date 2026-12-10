@@ -58,7 +58,7 @@ try {
 [void][IO.Directory]::CreateDirectory((Join-Path $planTestSandbox 'scripts'))
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Invoke-CI.ps1') -Destination $planTestEntry
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CI-Steps.ps1') -Destination (Join-Path $planTestSandbox 'scripts/CI-Steps.ps1')
-foreach ($helper in @('CI-TestGroups.ps1', 'CI-ContractImpact.ps1')) {
+foreach ($helper in @('CI-TestGroups.ps1', 'CI-ContractImpact.ps1', 'CI-TestResults.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $helper) -Destination (Join-Path $planTestSandbox "scripts/$helper")
 }
 $fixtureTestDirectory = Join-Path $planTestSandbox 'ShineMusicApi/ShineMusic.Tests/Rules'
