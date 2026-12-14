@@ -3,7 +3,7 @@ import TrackListHeader from '@/components/TrackListHeader.vue'
 import PlayAllButton from '@/components/PlayAllButton.vue'
 import CoverArt from '@/components/CoverArt.vue'
 import { computed, onUnmounted, ref, watchEffect } from 'vue'
-import { onLoad } from '@dcloudio/uni-app'
+import { onLoad, onPullDownRefresh } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
 import TrackRow from '@/components/TrackRow.vue'
 import PlayerBar from '@/components/PlayerBar.vue'
@@ -66,15 +66,19 @@ onLoad(options => {
   void load()
 })
 onUnmounted(() => { sequence++ })
+onPullDownRefresh(async () => {
+  try { await load() }
+  finally { uni.stopPullDownRefresh() }
+})
 watchEffect(() => uni.setNavigationBarTitle({ title: title.value || t('homePage.chartsTitle') }))
 </script>
 
 <template>
   <view class="chart-page">
     <view v-if="loading" class="state" role="status">{{ t('homePage.loading') }}</view>
-    <button v-else-if="error" class="retry" @tap="load">{{ t('app.error') }} · {{ t('app.retry') }}</button>
-    <view v-else-if="!chart && !externalChart" class="state">{{ t('homePage.chartMissing') }}</view>
-    <template v-else>
+    <button v-if="error" class="retry" @tap="load">{{ t('app.error') }} · {{ t('app.retry') }}</button>
+    <view v-if="!loading && !error && !chart && !externalChart" class="state">{{ t('homePage.chartMissing') }}</view>
+    <template v-if="chart || externalChart">
       <text class="title">{{ title }}</text>
       <template v-if="isExternal && externalChart">
         <view class="chart-meta">

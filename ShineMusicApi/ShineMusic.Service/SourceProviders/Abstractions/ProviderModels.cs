@@ -161,6 +161,9 @@ public enum DownloadStage
 /// </summary>
 public sealed class DownloadResult
 {
+    /// <summary>解析候选的完整传输信息（过期时间、刷新身份、允许的请求头与隔离客户端策略）。</summary>
+    public SourceDownloadInfo? Candidate { get; init; }
+
     /// <summary>是否取得了可用资源（直链或文件）；不代表音质已达标，质量闸门属 Phase 3。</summary>
     public bool Success => Stage != DownloadStage.Failed;
 

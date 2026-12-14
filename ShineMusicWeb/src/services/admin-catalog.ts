@@ -11,6 +11,25 @@ import { API_PREFIX, http } from './http'
 import { ApiPageResultContract, ApiTrackContract, ApiTrackDeleteResultContract, contract } from '@/types/api.validation.generated'
 import { ApiLyricContract } from '@/types/api.contracts'
 
+import type {
+  ApiCatalogMetadataApply, ApiCatalogMetadataPreview, ApiCatalogMetadataRollback,
+} from '@/types/api.generated'
+import { ApiCatalogMetadataResultContract } from '@/types/api.validation.generated'
+
+const maintenanceUrl = API_PREFIX + '/admin/tracks/backfill-metadata'
+
+export function previewCatalogMetadata(request: ApiCatalogMetadataPreview) {
+  return http.post(maintenanceUrl + '/preview', ApiCatalogMetadataResultContract, request)
+}
+
+export function applyCatalogMetadata(request: ApiCatalogMetadataApply) {
+  return http.post(maintenanceUrl + '/apply', ApiCatalogMetadataResultContract, request)
+}
+
+export function rollbackCatalogMetadata(request: ApiCatalogMetadataRollback) {
+  return http.post(maintenanceUrl + '/rollback', ApiCatalogMetadataResultContract, request)
+}
+
 /**
  * 管理端获取曲目列表，支持关键字检索与条件筛选。
  *

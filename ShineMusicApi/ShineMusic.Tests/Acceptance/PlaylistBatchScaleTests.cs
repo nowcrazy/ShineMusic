@@ -62,10 +62,14 @@ public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
         // These are structural SQL bounds, not timing thresholds. The title,
         // album and artist reads grow in 400-key chunks; writes use 50-row chunks.
         var matchChunks = (size + 399) / 400;
-        foreach (var observation in new[] { newPreview, newImport, newQueue })
-            Assert.InRange(observation.Selects, 1, matchChunks * 3 + 2);
-        Assert.InRange(newImport.Inserts, 1, 1 + ((size / 2 + 49) / 50) * 2);
-        Assert.InRange(newQueue.Inserts, 1, (size / 2 + 49) / 50);
+        var catalogChunks = (size / 2 + 399) / 400;
+        // Title + mapping keys, artists + assets, shared album, then batched mapping confirmation.
+        var reads = matchChunks * 2 + catalogChunks * 2 + 1;
+        Assert.InRange(newPreview.Selects, 1, reads);
+        Assert.InRange(newImport.Selects, 1, reads + catalogChunks);
+        Assert.InRange(newQueue.Selects, 1, reads + 2 * catalogChunks);
+        Assert.InRange(newImport.Inserts, 1, 1 + ((size / 2 + 49) / 50) * 2 + catalogChunks);
+        Assert.InRange(newQueue.Inserts, 1, (size / 2 + 49) / 50 + catalogChunks);
         Assert.True(oldPreview.Selects >= size);
         Assert.True(oldImport.Selects >= size);
         Assert.True(oldQueue.Selects >= size);
@@ -102,8 +106,8 @@ public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
         Assert.Equal(oldPending.Select(row => (row.SortOrder, row.SourceTrackId, row.Status)),
             newPending.Select(row => (row.SortOrder, row.SourceTrackId, row.Status)));
         Assert.All(newPending, row => Assert.Equal("needs_review", row.Status));
-        var settlementReadBound = 1 + 2 * ((size + 399) / 400) + (size / 2 + 399) / 400;
-        var settlementInsertBound = (size / 2 + 49) / 50;
+        var settlementReadBound = 1 + 2 * matchChunks + 7 * catalogChunks + 1;
+        var settlementInsertBound = (size / 2 + 49) / 50 + catalogChunks;
         var settlementUpdateBound = 1 + (size / 2 + 99) / 100;
         Assert.InRange(newSettlement.Selects, 1, settlementReadBound);
         Assert.InRange(newSettlement.Inserts, 1, settlementInsertBound);
@@ -305,7 +309,9 @@ public sealed class PlaylistBatchScaleTests(ITestOutputHelper output)
             tasks.Add(task);
             pending.Add(new UserPlaylistPendingTrack
             {
-                PlaylistId = playlist.Id, Title = "settlement " + index, ArtistsJson = "[]", SourcePlatform = "batch-test",
+                PlaylistId = playlist.Id, Title = published ? catalog[index / 2].Title : "settlement " + index,
+                ArtistsJson = "[\"Batch Artist\"]", SourcePlatform = "batch-test",
+                AlbumTitle = PlaylistBatchTestData.AlbumName, DurationMs = 180_000,
                 SourceTrackId = index.ToString(CultureInfo.InvariantCulture), SortOrder = index,
                 Status = "downloading", DownloadTaskId = task.Id,
                 // Preserve sub-second precision consistently between bulk insert and parameter binding.

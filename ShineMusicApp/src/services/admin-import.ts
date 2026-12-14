@@ -12,13 +12,21 @@
  * - DELETE /import-items/{id}             （拒绝，删除隔离区文件）
  */
 import type { ApiPageResult } from '@/types/music'
-import type { ApiImportPublicationRetry, ApiImportScoreBreakdown, ApiVerifyImportScore } from '@/types/api.generated'
+import type { ApiBulkPublishResult, ApiEnrichImportItemResult, ApiImportPublicationRetry, ApiImportScoreBreakdown, ApiVerifyImportScore } from '@/types/api.generated'
 import { t } from '@/locale'
-import { API_PREFIX, assertApiRequestOrigin, captureApiContext, http, resolveUrl } from './http'
+import { API_PREFIX, assertApiRequestOrigin, captureApiContext, http, request, resolveUrl } from './http'
 import { getAccessToken } from './tokens'
 import { uploadApiFile, uploadApiForm } from './file-requests'
-import { ApiPageResultContract, contract, type ApiContract } from './api-contracts'
+import { ApiBulkPublishResultContract, ApiPageResultContract, contract, type ApiContract } from './api-contracts'
 import { BulkReviewResultContract, EnrichImportItemContract, LibraryImportBatchContract, LibraryImportItemContract, PublishImportItemContract } from './import-contracts'
+
+export type EnrichResult = Omit<ApiEnrichImportItemResult, 'item'> & { item: LibraryImportItem }
+
+/** 显式校验全部待入库曲目，不受客户端分页或当前批次限制。 */
+export async function rematchPublishImportItems(): Promise<ApiBulkPublishResult> {
+  return request<ApiBulkPublishResult>('POST', `${API_PREFIX}/admin/library/import-items/rematch-publish`,
+    ApiBulkPublishResultContract, undefined, { timeoutMs: 15 * 60 * 1000 })
+}
 
 /** 导入源文件信息 */
 export interface ImportSourceFile {
@@ -152,22 +160,18 @@ export const ImportBatchStatusLabel: Record<string, string> = {
  * 上传一批音频文件到导入队列。
  * 使用 uni.uploadFile 发送 multipart/form-data，文件字段名为 files。
  *
- * @param filePaths 本地文件路径数组（uni.chooseMessageFile / chooseFile 返回的 tempFilePath）
+ * @param files 保留原文件名的音频和同名歌词文件数组
  * @param songRequestId 可选：关联的点歌需求 id，发布后自动标记该需求为已满足
  * @returns 新建的导入批次
  */
-export async function uploadImportFiles(filePaths: string[], songRequestId?: string): Promise<LibraryImportBatch> {
-  if (filePaths.length === 0) throw new Error(t('services.selectAtLeastOneAudioFile'))
-  // uni.uploadFile 仅支持单文件，逐个上传会产生多个批次；
-  // 这里取第一个文件上传，后续可扩展为多文件分批或后端支持多文件。
-  // 实际上后端一次请求可接收多文件，但 uni.uploadFile 限制单文件，
-  // 因此循环调用上传接口会创建多个批次——为保持单批次，这里只传第一个文件。
-  const filePath = filePaths[0]
-  return uploadJson<LibraryImportBatch>(
-    `${API_PREFIX}/admin/library/imports`, LibraryImportBatchContract, filePath, 'files',
-    songRequestId ? { songRequestId } : undefined,
-    t('importReview.networkError'),
-  )
+export async function uploadImportFiles(files: Array<{ path: string; name: string }>, songRequestId?: string): Promise<LibraryImportBatch> {
+  if (files.length === 0) throw new Error(t('services.selectAtLeastOneAudioFile'))
+  return uploadApiFile<LibraryImportBatch>(`${API_PREFIX}/admin/library/imports`, LibraryImportBatchContract, {
+    name: 'files',
+    files: files.map(file => ({ name: file.name, uri: file.path })),
+    formData: songRequestId ? { songRequestId } : undefined,
+    networkMessage: t('importReview.networkError'),
+  })
 }
 
 /**
@@ -175,7 +179,7 @@ export async function uploadImportFiles(filePaths: string[], songRequestId?: str
  *
  * 与 uploadImportFiles 的差异：用 fetch + FormData 在一次请求里携带多个文件，
  * 后端会把 .lrc/.txt 按文件名主干与音频配对，让歌词自动挂到对应曲目上。
- * 非 H5 端受 uni.uploadFile 单文件限制，仍需逐个上传。
+ * 原生端通过 uploadImportFiles 保留原文件名并发送同一混合批次。
  *
  * @param files 浏览器原生 File 对象数组（来自 uni.chooseFile 的 tempFiles）
  * @param songRequestId 可选：关联的点歌需求 id
@@ -293,13 +297,13 @@ export async function rejectImportItem(itemId: string): Promise<void> {
 }
 
 /**
- * 一键补全：调度歌词链（LRCLIB/酷狗/咪咕）+ iTunes 元数据，只补空字段。
+ * 一键补全先读取可复用的本地资料，再按缺项查询来源。
  * 返回更新后的条目与本次补齐的字段清单（lyrics/album/genres/releaseYear/cover/...）。
  */
 export async function enrichImportItem(
   itemId: string,
-): Promise<{ item: LibraryImportItem; filled: string[] }> {
-  return http.post<{ item: LibraryImportItem; filled: string[] }>(
+): Promise<EnrichResult> {
+  return http.post<EnrichResult>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/enrich`,
     EnrichImportItemContract,
   )

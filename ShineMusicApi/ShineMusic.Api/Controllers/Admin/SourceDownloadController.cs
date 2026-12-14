@@ -64,15 +64,9 @@ public sealed class SourceDownloadController : ControllerBase
         if (providerFilter != "all" && !knownProviders.Contains(providerFilter))
             return ApiResults.ValidationError(HttpContext, "provider", $"Unknown source provider '{providerFilter}'.");
 
-        var enabledProviders = registryProviders
-            .Where(descriptor => descriptor.ConfigEnabled
-                && descriptor.SearchEnabled
-                && descriptor.Declares(ProviderCapability.Search))
-            .ToList();
         // 未启用的源不视为错误，仅当显式指定该源时给出提示。
         if (providerFilter != "all"
-            && enabledProviders.All(descriptor =>
-                !string.Equals(descriptor.ProviderName, providerFilter, StringComparison.OrdinalIgnoreCase)))
+            && searchAggregator.GetSearchProviderNames(providerFilter).Count == 0)
         {
             var disabled = registryProviders.First(descriptor =>
                 string.Equals(descriptor.ProviderName, providerFilter, StringComparison.OrdinalIgnoreCase));
@@ -96,6 +90,14 @@ public sealed class SourceDownloadController : ControllerBase
         }
 
         results = SourceSearchMatcher.Filter(results, searchCriteria).ToList();
+
+        // 搜索角色和下载角色可分别注册；仅明确共享编号空间时将按钮提交的来源映射到下载角色。
+        // 没有下载路由的搜索结果仍可浏览，任务创建阶段会明确拒绝不可用的下载能力。
+        results = results.SelectMany(item =>
+        {
+            var routed = searchAggregator.RouteDownloadCandidates(item);
+            return routed.Count > 0 ? routed : [item];
+        }).DistinctBy(item => (item.Provider.ToLowerInvariant(), item.ProviderTrackId)).ToList();
 
         // Preserve the wider matched page until availability filtering finishes. Otherwise
         // an unavailable first match consumes the limit and hides later usable results.

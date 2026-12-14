@@ -17,12 +17,14 @@ public sealed class PlaylistBatchSettlementTests
         client ??= fixture.Db;
         return new(client, [], fixture.Legacy, fixture.Aggregator(),
             new SourceDownloadService(client, fixture.Legacy, fixture.Bus, fixture.Access()),
-            new PlaylistParseCache(), Options.Create(fixture.Options), NullLogger<PlaylistImportService>.Instance);
+            new PlaylistParseCache(), Options.Create(fixture.Options), NullLogger<PlaylistImportService>.Instance,
+            audioStorage: PlaylistBatchTestData.Storage(fixture));
     }
 
     private static UserPlaylist Playlist(SourceDownloadAcceptanceFixture fixture)
     {
         fixture.Db.CodeFirst.InitTables<UserPlaylist, UserPlaylistPendingTrack, UserPlaylistTrack>();
+        fixture.Db.CodeFirst.InitTables<Track, Artist, TrackArtist, Album>();
         var playlist = new UserPlaylist { Name = "batch settlement", UserId = Guid.NewGuid() };
         fixture.Db.Insertable(playlist).ExecuteCommand();
         return playlist;
@@ -51,11 +53,33 @@ public sealed class PlaylistBatchSettlementTests
         Status = status, PublishedTrackId = publishedTrackId
     };
 
+    private static void SeedPlayableTarget(SourceDownloadAcceptanceFixture fixture, Guid trackId,
+        params UserPlaylistPendingTrack[] rows)
+    {
+        var title = "Settlement song " + trackId.ToString("N");
+        if (!fixture.Db.Queryable<Track>().Any(track => track.Id == trackId))
+        {
+            var track = new Track { Id = trackId, Title = title, DurationMs = 180000, PublishedAt = DateTimeOffset.UtcNow };
+            var artist = new Artist { Name = "Settlement artist" };
+            fixture.Db.Insertable(track).ExecuteCommand();
+            fixture.Db.Insertable(artist).ExecuteCommand();
+            fixture.Db.Insertable(new TrackArtist { ArtistId = artist.Id, TrackId = trackId }).ExecuteCommand();
+            PlaylistBatchTestData.SeedAudio(fixture, [track]);
+        }
+        foreach (var row in rows)
+        {
+            row.Title = title;
+            row.ArtistsJson = "[\"Settlement artist\"]";
+            row.DurationMs = 180000;
+        }
+    }
+
     private static UserPlaylistPendingTrack SeedPublished(SourceDownloadAcceptanceFixture fixture, Guid playlistId, int order, Guid trackId)
     {
         var import = Import(LibraryImportItemStatuses.Published, trackId);
         var task = TaskRow(ExternalDownloadTaskStatuses.Completed, import.Id);
         var pending = Pending(playlistId, order, taskId: task.Id);
+        SeedPlayableTarget(fixture, trackId, pending);
         fixture.Db.Insertable(import).ExecuteCommand();
         fixture.Db.Insertable(task).ExecuteCommand();
         fixture.Db.Insertable(pending).ExecuteCommand();
@@ -83,7 +107,7 @@ public sealed class PlaylistBatchSettlementTests
         await Service(fixture).ResolvePendingAsync(playlist.Id, default);
         fixture.Db.Aop.OnLogExecuting = null;
 
-        Assert.InRange(selects, 1, 5); // pending, tasks, import outcomes and existing links, independent of 120 rows.
+        Assert.Equal(7, selects); // pending, tasks, imports, titles, artists, assets and existing links.
         Assert.Empty(fixture.Db.Queryable<UserPlaylistPendingTrack>().ToList());
         var links = fixture.Db.Queryable<UserPlaylistTrack>().ToList();
         Assert.Equal(trackIds.Length, links.Count);
@@ -115,6 +139,7 @@ public sealed class PlaylistBatchSettlementTests
             }).ExecuteCommand();
         fixture.Db.Insertable(task).ExecuteCommand();
         var rows = new[] { Pending(playlist.Id, 7, "failed", task.Id), Pending(playlist.Id, 9, "failed", task.Id) };
+        SeedPlayableTarget(fixture, trackId, rows);
         fixture.Db.Insertable(rows).ExecuteCommand();
         var service = Service(fixture);
 
@@ -197,6 +222,7 @@ public sealed class PlaylistBatchSettlementTests
         fixture.Db.Insertable(track).ExecuteCommand();
         fixture.Db.Insertable(artist).ExecuteCommand();
         fixture.Db.Insertable(new TrackArtist { TrackId = track.Id, ArtistId = artist.Id }).ExecuteCommand();
+        PlaylistBatchTestData.SeedAudio(fixture, [track]);
         for (var order = 0; order < 30; order++)
         {
             var task = TaskRow(ExternalDownloadTaskStatuses.Failed);
@@ -308,6 +334,26 @@ public sealed class PlaylistBatchSettlementTests
         fixture.Db.Aop.OnLogExecuting = null;
         Assert.True(changed);
         Assert.Equal("skipped", fixture.Db.Queryable<UserPlaylistPendingTrack>().Single(item => item.Id == pending.Id).Status);
+        Assert.Empty(fixture.Db.Queryable<UserPlaylistTrack>().ToList());
+    }
+
+    [Theory]
+    [InlineData("processing_failed", true)]
+    [InlineData("published", false)]
+    public async Task Association_alone_does_not_promote_failed_or_unplayable_targets(string status, bool keepAudio)
+    {
+        using var fixture = new SourceDownloadAcceptanceFixture();
+        var playlist = Playlist(fixture);
+        var trackId = Guid.NewGuid();
+        var pending = SeedPublished(fixture, playlist.Id, 0, trackId);
+        fixture.Db.Updateable<LibraryImportItem>().SetColumns(row => row.Status == status)
+            .Where(row => row.PublishedTrackId == trackId).ExecuteCommand();
+        if (!keepAudio)
+            File.Delete(Path.Combine(fixture.Root, trackId.ToString("N") + ".flac"));
+
+        await Service(fixture).ResolvePendingAsync(playlist.Id, default);
+
+        Assert.Equal(pending.Id, Assert.Single(fixture.Db.Queryable<UserPlaylistPendingTrack>().ToList()).Id);
         Assert.Empty(fixture.Db.Queryable<UserPlaylistTrack>().ToList());
     }
 

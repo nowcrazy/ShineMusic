@@ -79,6 +79,10 @@ public sealed record SourceDownloadInfo(
 
     /// <summary>外部解析候选使用无平台 Cookie 的独立下载客户端。</summary>
     public bool UseIsolatedDownloadClient { get; init; }
+
+    /// <summary>经过身份与实测时长校验的临时播放缓存，仅供服务端流输出。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? VerifiedPlaybackFilePath { get; init; }
 }
 
 /// <summary>外部音源平台提供者。</summary>

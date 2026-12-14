@@ -12,6 +12,9 @@ export default defineConfig({
   expect: { timeout: 8_000 },
   use: {
     baseURL,
+    launchOptions: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
+      : undefined,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
@@ -26,7 +29,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: 'yarn dev:h5 --host 127.0.0.1 --port 5173 --strictPort',
+    command: 'npm run dev:h5 -- --host 127.0.0.1 --port 5173 --strictPort',
     url: baseURL,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

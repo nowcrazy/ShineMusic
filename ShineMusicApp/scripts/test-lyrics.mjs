@@ -95,7 +95,7 @@ const playerSource = ts.transpileModule(fs.readFileSync(playerFilename, 'utf8'),
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
 
-function playerHarness() {
+function playerHarness({ webAudio, snapshot } = {}) {
   let scope = 'server-1:user-1'
   let identityChanged
   const requests = []
@@ -126,7 +126,14 @@ function playerHarness() {
       return dependencies[name]
     },
     URL, setTimeout, clearTimeout,
-    uni: { removeStorageSync() {}, setStorageSync() {}, createInnerAudioContext: () => audio },
+    window: webAudio ? { AudioContext: class {
+      createMediaElementSource() { return { connect() {}, disconnect() {} } }
+    } } : undefined,
+    Audio: function () { return webAudio },
+    uni: {
+      removeStorageSync() {}, setStorageSync() {}, getStorageSync: () => JSON.stringify(snapshot),
+      createInnerAudioContext: () => audio,
+    },
   }, { filename: playerFilename })
   return {
     api: module.exports, state: module.exports.usePlayer().state, requests,
@@ -136,6 +143,52 @@ function playerHarness() {
 
 const track = id => ({ id, title: id, artist: 'Artist', album: '', duration: 100, cover: '', audioUrl: `https://music.test/api/v1/tracks/${id}/stream` })
 const settleLyrics = async () => { await Promise.resolve(); await Promise.resolve() }
+
+function deferredResume() {
+  const first = track('first'), second = track('second')
+  const media = Object.assign(new EventTarget(), {
+    HAVE_METADATA: 1, readyState: 0, duration: 100, currentTime: 0,
+    async play() {}, pause() {}, removeAttribute() {}, load() {},
+    metadata() {
+      this.readyState = this.HAVE_METADATA
+      this.dispatchEvent(new Event('loadedmetadata'))
+      this.dispatchEvent(new Event('timeupdate'))
+    },
+  })
+  const { api, state } = playerHarness({
+    webAudio: media, snapshot: { track: first, queue: [first, second], queueIndex: 0, currentTime: 27 },
+  })
+  api.restorePlayerForIdentity()
+  api.togglePlayback()
+  media.dispatchEvent(new Event('timeupdate'))
+  assert.equal(state.currentTime, 27, 'an early empty update must not erase the restored position')
+  return { api, state, media }
+}
+
+test('H5 cold resume and explicit seeks wait for metadata, with the latest position winning', () => {
+  const first = deferredResume()
+  first.media.metadata()
+  assert.equal(first.media.currentTime, 27)
+  const { api, state, media } = deferredResume()
+  api.seek(13)
+  api.seek(41)
+  media.metadata()
+  assert.equal(media.currentTime, 41)
+  assert.equal(state.currentTime, 41)
+  api.playFromQueue(0)
+  assert.equal(media.currentTime, 0)
+})
+
+test('H5 replay, queue navigation and stop cancel a pending resume', () => {
+  for (const action of ['playFromQueue', 'nextTrack', 'previousTrack', 'stopPlayback']) {
+    const { api, media, state } = deferredResume()
+    api[action](0)
+    media.metadata()
+    assert.equal(media.currentTime, 0, action)
+    assert.equal(state.currentTime, 0, action)
+    assert.equal(state.currentTrack.id, action === 'nextTrack' || action === 'previousTrack' ? 'second' : 'first')
+  }
+})
 
 test('player clears both lyric versions immediately and ignores late results from a previous play', async () => {
   const h = playerHarness()
@@ -212,6 +265,7 @@ function playerViewHarness({ measureLyrics = false } = {}) {
     currentTime: 10, isPlaying: false, eqPreset: 'flat', eqSupported: false,
     queue: [], queueIndex: 0, playMode: 'order',
   })
+  const currentTheme = vue.ref('glass')
   const labels = {
     'player.translationShort': '译', 'player.hideTranslation': '隐藏中文翻译',
     'player.showTranslation': '显示中文翻译', 'player.translationUnsynced': '中文翻译（未同步部分请对照阅读）',
@@ -227,6 +281,7 @@ function playerViewHarness({ measureLyrics = false } = {}) {
       seek: seconds => { state.currentTime = seconds },
     },
     '@/services/eq-presets': { EQ_PRESETS: [] },
+    '@/services/theme': { currentTheme },
     '@/services/library': { favoriteIds: vue.ref(new Set()) },
     '@/services/feedback': {}, '@/services/session': {},
     '@/utils/format': { formatTime: seconds => String(seconds) },
@@ -312,7 +367,7 @@ function playerViewHarness({ measureLyrics = false } = {}) {
   }
   app.mount(root)
   return {
-    state, app, expanded, nodes, viewport, flush, advance, timers,
+    state, app, expanded, currentTheme, nodes, viewport, flush, advance, timers,
     get actualScrollTop() { return actualScrollTop },
     get scrollCommands() { return scrollCommands },
     get viewportHeight() { return lyricViewportHeight },

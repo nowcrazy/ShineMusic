@@ -21,6 +21,9 @@ public sealed class EmptyUploadException : Exception;
 /// <summary>文件扩展名不在允许列表内（携带违规扩展名）。</summary>
 public sealed class UnsupportedFormatException(string extension) : Exception(extension);
 
+/// <summary>More than one audio or lyric file shares a pairing name.</summary>
+public sealed class LyricsPairingException : Exception;
+
 /// <summary>
 /// 导入上传暂存服务：把 multipart 请求中的音频暂存到隔离区并计算内容哈希。
 /// 线程安全（无共享状态），按请求作用域使用。
@@ -40,6 +43,9 @@ public sealed class ImportStagingService
         _paths = paths;
         _options = options.Value;
     }
+
+    public bool HasPairedLyrics(string storageKey) =>
+        _paths.TryResolve(Path.ChangeExtension(storageKey, ".lrc"), out var path) && File.Exists(path);
 
     /// <summary>暂存结果中的单个音频文件。</summary>
     /// <param name="ItemId">为本次暂存生成的条目 Id（同时用作隔离区文件名主干）。</param>
@@ -76,7 +82,6 @@ public sealed class ImportStagingService
         var batchId = Guid.NewGuid();
         var batchDirectory = $"uploads/{batchId:N}";
         var result = new StagedResult { BatchDirectory = batchDirectory, BatchId = batchId };
-        var createdPaths = new List<string>();
 
         try
         {
@@ -86,6 +91,7 @@ public sealed class ImportStagingService
 
             // 分流：.lrc/.txt 为旁挂歌词（按文件名主干索引），其余视为音频。
             var lyricsFiles = new Dictionary<string, IFormFile>(StringComparer.OrdinalIgnoreCase);
+            var ambiguousLyrics = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var audioFiles = new List<IFormFile>();
             foreach (var file in files)
             {
@@ -93,11 +99,18 @@ public sealed class ImportStagingService
                 if (extension is "lrc" or "txt")
                 {
                     if (file.Length is > 0 and <= MaxLyricsFileBytes)
-                        lyricsFiles[GetFileStem(file.FileName)] = file;
+                    {
+                        var stem = GetFileStem(file.FileName);
+                        if (!lyricsFiles.TryAdd(stem, file)) ambiguousLyrics.Add(stem);
+                    }
                     continue;
                 }
                 audioFiles.Add(file);
             }
+
+            foreach (var group in audioFiles.GroupBy(file => GetFileStem(file.FileName), StringComparer.OrdinalIgnoreCase))
+                if (group.Count() > 1 && lyricsFiles.ContainsKey(group.Key)) ambiguousLyrics.Add(group.Key);
+            if (ambiguousLyrics.Count > 0) throw new LyricsPairingException();
 
             if (audioFiles.Count > _options.MaxFilesPerBatch)
                 throw new UploadLimitException();
@@ -136,7 +149,7 @@ public sealed class ImportStagingService
                     await output.FlushAsync(cancellationToken);
                     if (fileBytes == 0)
                         throw new EmptyUploadException();
-                    createdPaths.Add(destination);
+                    result.CreatedPaths.Add(destination);
                     result.Audio.Add(new StagedAudio(itemId, displayName, extension, storageKey, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), fileBytes));
                 }
 
@@ -148,34 +161,18 @@ public sealed class ImportStagingService
                     await using var lyricsInput = lyricsFile.OpenReadStream();
                     await lyricsInput.CopyToAsync(lyricsOutput, cancellationToken);
                     await lyricsOutput.FlushAsync(cancellationToken);
-                    createdPaths.Add(lyricsPath);
+                    result.CreatedPaths.Add(lyricsPath);
                 }
             }
 
             // 收集未配对的孤儿歌词文件名，供调用方记录告警。
             result.OrphanLyrics.AddRange(lyricsFiles.Keys);
-            result.CreatedPaths.AddRange(createdPaths);
             return result;
         }
         catch
         {
-            // 暂存中途失败：回滚已写入的全部文件，避免隔离区残留垃圾。
-            foreach (var path in createdPaths)
-            {
-                try { if (File.Exists(path)) File.Delete(path); }
-                catch (IOException) { }
-            }
-            // 批次目录为空时一并移除。
-            try
-            {
-                if (_paths.TryResolve($"{batchDirectory}/.placeholder", out var placeholderPath))
-                {
-                    var directory = Path.GetDirectoryName(placeholderPath);
-                    if (directory is not null && Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
-                        Directory.Delete(directory);
-                }
-            }
-            catch (IOException) { }
+            // 请求独占批次目录。取消或写入失败时也要移除尚未登记到 CreatedPaths 的半写文件。
+            DeleteBatchDirectory(batchDirectory);
             throw;
         }
     }

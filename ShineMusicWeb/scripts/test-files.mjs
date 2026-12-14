@@ -5,6 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import test from 'node:test'
 import { File } from 'node:buffer'
+import { ref, watch } from 'vue'
 import ts from 'typescript'
 import { fileURLToPath } from 'node:url'
 import { apiContracts, idContract, okContract, successEnvelope, errorEnvelope, wireBody } from './api-test-contracts.mjs'
@@ -13,15 +14,16 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src'
 const json = (body = { ok: true }, status = 200) => new Response(JSON.stringify(wireBody(body, status)), {
   status, headers: { 'Content-Type': 'application/json' },
 })
-function harness() {
+function harness(webCrypto = globalThis.crypto) {
   const modules = new Map()
   const requests = []
+  const sessionGeneration = ref(0)
   let responder = async () => json()
   let token = 'token-A'
   let unavailable = 0
   let unauthorized = 0
   const context = vm.createContext({
-    console, URL, Headers, Response, Blob, File, FormData, AbortController,
+    console, URL, Headers, Response, Blob, File, FormData, AbortController, crypto: webCrypto,
     location: { origin: 'https://music.test' }, __SM_API_BASE__: '',
     uni: { getStorageSync: () => '', setStorageSync() {}, removeStorageSync() {},
       request(options) {
@@ -48,6 +50,8 @@ function harness() {
       compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
     }).outputText
     const require = name => {
+      if (name === 'vue') return { watch }
+      if (name === './session') return { sessionGeneration }
       if (name === '@/locale') return { t: key => key }
       if (name === './tokens') return { getAccessToken: () => token, getRefreshToken: () => 'refresh-A' }
       if (name === './client-info') return { clientInfoHeaders: () => ({ 'X-Client-Platform': 'web' }) }
@@ -63,11 +67,90 @@ function harness() {
   }
   const http = load('services/http')
   http.setSessionRequestGuard(() => true, () => unauthorized++, () => unavailable++)
-  return { http, load, files: load('services/files'), platform: load('platform/files'), requests,
+  return { http, load, files: load('services/files'), platform: load('platform/files'), requests, sessionGeneration,
     respond(fn) { responder = fn }, rotate() { token = 'token-B' },
     get unavailable() { return unavailable }, get unauthorized() { return unauthorized },
   }
 }
+
+const acceptedBatch = id => json({ id, status: 'queued', items: [], createdAt: '2026-12-14' }, 202)
+const importKey = request => request.options.headers.get('Idempotency-Key')
+const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+test('a lost import response replays the original key and files, skipping earlier confirmed batches', async () => {
+  const h = harness()
+  const service = h.load('services/admin-import')
+  const files = Array.from({ length: 21 }, (_, i) => new File(['song' + i], i + '.flac'))
+  files.unshift(new File(['lyrics'], '20.lrc'))
+  const saved = new Map()
+  h.respond(async (_, options) => {
+    const key = options.headers.get('Idempotency-Key')
+    assert.match(key, uuidV4)
+    assert.equal(options.body.get('songRequestId'), 'song-id')
+    if (!saved.has(key)) saved.set(key, 'batch-' + saved.size)
+    if (h.requests.length === 2) throw new TypeError('response lost')
+    return acceptedBatch(saved.get(key))
+  })
+  const first = await service.uploadImportFilesBatches(files, 'song-id')
+  assert.equal(first.error.code, 'network_error')
+  assert.equal(first.completed.length, 1)
+  const pending = service.getPendingImportUpload()
+  assert.equal(pending.files.length, 11)
+  assert.equal(pending.songRequestId, 'song-id')
+  const result = await service.uploadImportFilesBatches(pending.files, pending.songRequestId)
+  assert.deepEqual(Array.from(result.completed, batch => batch.id), ['batch-1', 'batch-2'])
+  assert.equal(saved.size, 3)
+  assert.equal(h.requests.length, 4)
+  assert.equal(importKey(h.requests[1]), importKey(h.requests[2]))
+  const names = i => h.requests[i].options.body.getAll('files').map(file => file.name)
+  assert.deepEqual(names(1), names(2))
+  assert.equal(service.getPendingImportUpload(), undefined)
+})
+
+test('edits, cancellation and session changes invalidate a failed import, while HTTP 409 remains a failure', async () => {
+  // Local HTTP deployments may only expose getRandomValues.
+  const h = harness({ getRandomValues: bytes => globalThis.crypto.getRandomValues(bytes) })
+  const service = h.load('services/admin-import')
+  h.respond(async () => json({ error: { code: 'resource_conflict', message: 'Duplicate' } }, 409))
+  const original = new File(['data'], 'a.mp3')
+  const replacement = new File(['new!'], 'a.mp3')
+  async function conflict(file, song) {
+    const result = await service.uploadImportFilesBatches([file], song)
+    assert.equal(result.error.status, 409)
+    assert.equal(result.completed.length, 0)
+    assert.equal(result.remaining[0], file)
+    const key = importKey(h.requests.at(-1))
+    assert.match(key, uuidV4)
+    return key
+  }
+  const a = await conflict(original)
+  assert.equal(await conflict(original), a)
+  const b = await conflict(replacement)
+  const c = await conflict(replacement, 'other')
+  service.discardPendingImportUpload()
+  assert.equal(service.getPendingImportUpload(), undefined)
+  const d = await conflict(replacement, 'other')
+  h.sessionGeneration.value = h.http.invalidateSessionRequests()
+  assert.equal(service.getPendingImportUpload(), undefined)
+  const e = await conflict(replacement, 'other')
+  assert.equal(new Set([a, b, c, d, e]).size, 5)
+})
+
+test('token rotation preserves import key, but a late failure cannot restore files after logout', async () => {
+  const h = harness()
+  const service = h.load('services/admin-import')
+  h.http.setRefreshHandler(async () => { h.rotate(); return true })
+  h.respond(async () => {
+    if (h.requests.length === 1) return json({}, 401)
+    h.sessionGeneration.value = h.http.invalidateSessionRequests()
+    return acceptedBatch('obsolete')
+  })
+  await assert.rejects(service.uploadImportFilesBatches([new File(['a'], 'song.mp3')]), e => e.code === 'session_changed')
+  assert.equal(h.requests.length, 2)
+  assert.match(importKey(h.requests[0]), uuidV4)
+  assert.equal(importKey(h.requests[0]), importKey(h.requests[1]))
+  assert.equal(service.getPendingImportUpload(), undefined)
+})
 
 test('multipart preserves all files, filenames and fields and adds credentials only to the API', async () => {
   const h = harness()

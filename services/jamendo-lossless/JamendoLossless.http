@@ -1,0 +1,26 @@
+@baseUrl = http://127.0.0.1:5193
+
+### Host health
+GET {{baseUrl}}/health
+
+### Official track search
+GET {{baseUrl}}/search?query=Maya%20Filipic&limit=5
+
+### Official permissions and license
+GET {{baseUrl}}/tracks/196219
+
+### Download verified FLAC
+POST {{baseUrl}}/downloads
+Content-Type: application/json
+
+{"trackId":196219}
+
+### Replace with the id returned by POST
+GET {{baseUrl}}/downloads/00000000000000000000000000000000/file
+Range: bytes=0-1023
+
+### Invalid ID
+POST {{baseUrl}}/downloads
+Content-Type: application/json
+
+{"trackId":-1}

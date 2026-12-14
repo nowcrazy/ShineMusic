@@ -10,8 +10,11 @@ import { browseMessages } from './messages/browse'
 import { socialMessages } from './messages/social'
 import { adminImportMessages } from './messages/adminImport'
 import { adminManageMessages } from './messages/adminManage'
+import { metadataMaintenanceMessages } from './messages/metadataMaintenance'
+import { importDiagnosisMessages } from './messages/importDiagnosis'
 import { platformMessages } from './messages/platform'
 import { sourceDownloadMessages } from './messages/sourceDownload'
+import { sourcePlaybackMessages } from './messages/sourcePlayback'
 import { loadLocale, saveLocale, isSupported } from './utils'
 import { DEFAULT_LOCALE, SUPPORTED, type Locale } from './config'
 
@@ -99,8 +102,11 @@ function buildAllMessages(): Record<string, unknown> {
     socialMessages,
     adminImportMessages,
     adminManageMessages,
+    metadataMaintenanceMessages,
+    importDiagnosisMessages,
     platformMessages,
     sourceDownloadMessages,
+    sourcePlaybackMessages,
   ]
   const out: Record<string, unknown> = {}
   for (const [locale, tree] of Object.entries(allMessages)) {

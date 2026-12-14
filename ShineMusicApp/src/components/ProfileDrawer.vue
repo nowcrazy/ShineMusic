@@ -10,7 +10,7 @@
  * 对应页面：pages/profile（个人资料）；退出走 services/session（清空本地收藏/歌单/曲库后重启首页）。
  */
 import { computed, ref } from 'vue'
-import { AudioLines, Check, ChevronRight, DownloadCloud, Inbox, Languages, LogOut, Mail, Palette, Server, ShieldCheck, Upload, UserCog, X } from 'lucide-vue-next'
+import { AudioLines, Check, ChevronRight, DownloadCloud, Inbox, Languages, LogOut, Mail, Palette, Server, Settings, ShieldCheck, Upload, UserCog, X } from 'lucide-vue-next'
 import LanguageSwitcher from './LanguageSwitcher.vue'
 import { currentUser, isAdmin, logout } from '@/services/session'
 import { currentAvatarSource } from '@/services/avatar'
@@ -74,7 +74,7 @@ function selectTheme(id: ThemeId) {
 /** 跳转个人资料页 */
 function goProfile() {
   close()
-  uni.navigateTo({ url: '/pages/profile/index' })
+  uni.navigateTo({ url: currentUser.value ? '/pages/profile/index' : '/pages/auth/login' })
 }
 
 /** 跳转歌曲需求池（原「我的」页入口收编至此） */
@@ -163,32 +163,34 @@ function goTheme() {
       </view>
 
       <!-- 资料摘要 -->
-      <view class="drawer-profile">
+      <button class="drawer-profile" :aria-label="currentUser ? t('drawer.profile') : t('identityDesign.signIn')" @tap="goProfile">
         <view class="drawer-avatar">
           <image v-if="currentAvatarSource" class="drawer-avatar-img" :src="currentAvatarSource" mode="aspectFill" />
           <text v-else>{{ avatarLetter }}</text>
         </view>
         <view class="drawer-info">
-          <text class="drawer-user">{{ currentUser?.displayName }}</text>
-          <text class="drawer-mail">{{ currentUser?.email }}</text>
-          <view class="drawer-roles">
+          <text class="drawer-user">{{ currentUser?.displayName || t('identityDesign.guest') }}</text>
+          <text v-if="currentUser?.email" class="drawer-mail">{{ currentUser.email }}</text>
+          <text v-if="!currentUser" class="drawer-guest-hint">{{ t('identityDesign.syncHint') }}</text>
+          <view v-if="currentUser" class="drawer-roles">
             <text class="drawer-role">{{ t('drawer.listener') }}</text>
             <view v-if="isAdmin" class="drawer-role admin"><ShieldCheck :size="12" /><text>{{ t('drawer.admin') }}</text></view>
           </view>
         </view>
-      </view>
+        <ChevronRight :size="18" class="drawer-item-chevron" />
+      </button>
 
       <!-- 功能入口：「账号」组（个人资料 + 主题外观内嵌展开）+「管理员」组（仅管理员） -->
       <scroll-view class="drawer-menu-scroll" scroll-y :show-scrollbar="false">
         <view class="drawer-menu">
           <text class="drawer-group">{{ t('drawer.groupAccount') }}</text>
-          <view class="drawer-item" @tap="goProfile">
+          <button class="drawer-item" @tap="goProfile">
             <view class="drawer-icon profile-icon"><UserCog :size="19" /></view>
-            <text class="drawer-item-title">{{ t('drawer.profile') }}</text>
+            <text class="drawer-item-title">{{ currentUser ? t('drawer.profile') : t('identityDesign.signIn') }}</text>
             <ChevronRight :size="16" class="drawer-item-chevron" />
-          </view>
+          </button>
 
-          <button class="drawer-item drawer-toggle" :aria-expanded="settingsExpanded" @tap="settingsExpanded = !settingsExpanded"><text class="drawer-item-title">{{ t('homePage.settings') }}</text><ChevronRight :size="16" :class="{ rotated: settingsExpanded }" /></button>
+          <button class="drawer-item drawer-toggle" :aria-expanded="settingsExpanded" @tap="settingsExpanded = !settingsExpanded"><view class="drawer-icon settings-icon"><Settings :size="19" /></view><text class="drawer-item-title">{{ t('homePage.settings') }}</text><ChevronRight :size="16" class="drawer-item-chevron" :class="{ rotated: settingsExpanded }" /></button>
           <view v-if="settingsExpanded">
           <view class="drawer-item" @tap="goTheme">
             <view class="drawer-icon theme-icon"><Palette :size="19" /></view>
@@ -286,12 +288,13 @@ function goTheme() {
 .drawer-brand-name { font-family: 'Manrope', sans-serif; font-size: 32rpx; font-weight: 800; color: var(--sm-text); }
 .drawer-brand-name span { color: var(--sm-accent); }
 .drawer-close { display: grid; place-items: center; width: 60rpx; height: 60rpx; border-radius: 50%; background: var(--sm-surface-3); color: var(--sm-text-2); }
-.drawer-profile { display: flex; align-items: center; gap: 22rpx; margin-top: 44rpx; padding: 28rpx 26rpx; border: 1rpx solid var(--sm-border); border-radius: 22rpx; background: var(--sm-surface); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
+.drawer-profile { display: flex; width: 100%; align-items: center; gap: 22rpx; margin-top: 44rpx; padding: 28rpx 26rpx; border: 1rpx solid var(--sm-border); border-radius: 22rpx; background: var(--sm-surface); text-align: left; box-sizing: border-box; }
 .drawer-avatar { display: grid; flex: none; place-items: center; width: 108rpx; height: 108rpx; border: 1rpx solid var(--sm-border-strong); border-radius: 50%; background: var(--sm-avatar-bg); color: var(--sm-cover-ink); font-size: 40rpx; font-weight: 800; overflow: hidden; }
 .drawer-avatar-img { width: 100%; height: 100%; }
 .drawer-info { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 8rpx; }
 .drawer-user { overflow: hidden; color: var(--sm-text); font-size: 27rpx; font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-mail { overflow: hidden; color: var(--sm-text-2); font-size: 16rpx; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-guest-hint { color: var(--sm-text-2); font-size: 24rpx; line-height: 1.6; }
 .drawer-roles { display: flex; gap: 10rpx; margin-top: 4rpx; }
 .drawer-role { display: flex; align-items: center; gap: 5rpx; padding: 5rpx 14rpx; border: 1rpx solid var(--sm-border); border-radius: 30rpx; background: var(--sm-surface); color: var(--sm-text-2); font-size: 14rpx; font-weight: 700; }
 .drawer-role.admin { border-color: var(--sm-accent-soft-border); background: var(--sm-accent-soft); color: var(--sm-accent); }
@@ -302,6 +305,7 @@ function goTheme() {
 .drawer-icon { display: grid; flex: none; place-items: center; width: 66rpx; height: 66rpx; border-radius: 18rpx; background: var(--sm-accent-soft); color: var(--sm-accent); }
 .drawer-icon.profile-icon { background: var(--sm-accent-soft); color: var(--sm-accent); }
 .drawer-icon.theme-icon { background: var(--sm-accent-3-soft); color: var(--sm-accent-3); }
+.drawer-icon.settings-icon { background: var(--sm-surface-3); color: var(--sm-text-2); }
 .drawer-icon.collection-icon { background: var(--sm-info-soft); color: var(--sm-accent-2); }
 .drawer-icon.import-icon { background: var(--sm-info-soft); color: var(--sm-accent-2); }
 .drawer-icon.admin-icon { background: var(--sm-accent-soft); color: var(--sm-accent); }
@@ -338,7 +342,7 @@ function goTheme() {
 .drawer-logout { display: flex; align-items: center; justify-content: center; gap: 12rpx; height: 92rpx; border: 1rpx solid var(--sm-danger-soft-border); border-radius: 46rpx; background: var(--sm-danger-soft); color: var(--sm-danger); font-size: 20rpx; font-weight: 700; }
 .drawer-panel { width: min(88vw, 440px); background: var(--sm-bg-soft); border-right: 1px solid var(--sm-border); }
 .drawer-profile { padding: 32rpx 24rpx; border-radius: var(--sm-radius-card); }
-.drawer-item { padding: 20rpx 12rpx; margin-bottom: 8rpx; border-radius: var(--sm-radius-field); border-bottom: 0; }
+.drawer-item { width: 100%; min-height: 52px; padding: 20rpx 12rpx; margin-bottom: 8rpx; border-radius: var(--sm-radius-field); border-bottom: 0; text-align: left; background: transparent; box-sizing: border-box; }
 .drawer-item-title { font-size: 26rpx; }
 .drawer-item-sub { font-size: 22rpx; }
 .drawer-close { min-width: 40px; min-height: 40px; }
@@ -347,7 +351,8 @@ function goTheme() {
 button { margin: 0; font: inherit; line-height: inherit; }
 button::after { border: 0; }
 button:focus-visible { outline: 2px solid var(--sm-accent); outline-offset: 3px; }
-.drawer-toggle { width: 100%; text-align: left; background: var(--sm-surface); }
+.drawer-toggle { width: 100%; text-align: left; background: transparent; }
+.drawer-item:active { background: var(--sm-surface); }
 .rotated { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>

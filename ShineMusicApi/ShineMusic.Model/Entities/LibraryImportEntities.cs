@@ -124,6 +124,9 @@ public sealed class LibraryImportItem
     public string? OriginalStorageKey { get; set; }
     /// <summary>上传文件内容哈希（SHA256 等），用于去重与完整性校验；该列建有非唯一索引。</summary>
     public required string ContentHash { get; set; }
+    /// <summary>嵌入歌词及标签处理前的原始上传文件哈希，用于审计内容变化并保留音频身份。</summary>
+    [SugarColumn(IsNullable = true)]
+    public string? OriginalContentHash { get; set; }
     /// <summary>文件大小（字节），用于上传上限校验与展示。</summary>
     public long SizeBytes { get; set; }
     /// <summary>ffprobe 探测出的规范化容器格式（如 mp3/flac/m4a）。</summary>

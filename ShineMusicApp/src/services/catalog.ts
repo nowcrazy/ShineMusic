@@ -115,9 +115,10 @@ async function refreshHomeFeedSilently(): Promise<void> {
  * - 后续调用：**立即返回缓存**，同时后台静默刷新（stale-while-revalidate）。
  *   组件重建 / 从后台恢复 / 快速重复调用都不会再看到 loading。
  * - 并发去重：请求进行中时再次调用会复用同一个 Promise。
+ * @param force 等待本次刷新并向调用方报告失败；旧缓存仍保留，供页面继续展示。
  */
-export async function getHomeFeed(): Promise<HomeFeed> {
-  if (_homeFeedCache) {
+export async function getHomeFeed(force = false): Promise<HomeFeed> {
+  if (_homeFeedCache && !force) {
     void refreshHomeFeedSilently()
     return _homeFeedCache
   }

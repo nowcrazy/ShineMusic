@@ -104,7 +104,7 @@ public static class TrackIdentityMatcher
     private static readonly string[] RejectedDecorationWords =
     [
         "live", "现场", "翻唱", "cover", "伴奏", "卡拉ok", "karaoke",
-        "instrumental", "黑胶版", "dj", "remix", "纯音乐", "片段", "试听",
+        "instrumental", "inst.", "黑胶版", "dj", "remix", "纯音乐", "片段", "试听",
         "club mix", "clubmix", "变速", "加速", "降速",
     ];
 
@@ -203,6 +203,35 @@ public static class TrackIdentityMatcher
         return ambiguousReasons.Length > 0
             ? Decision(IdentityVerdict.Ambiguous, ReasonAmbiguous, string.Join("; ", ambiguousReasons))
             : Decision(IdentityVerdict.Matched, ReasonMatched, null);
+    }
+
+    /// <summary>Compare recording identity independently of release metadata.</summary>
+    public static IdentityDecision EvaluateRecording(TrackIdentity expected, TrackIdentity candidate)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(candidate);
+        var recording = Evaluate(expected with { AlbumTitle = null }, candidate);
+        if (recording.Verdict != IdentityVerdict.Matched) return recording;
+
+        static HashSet<string> Credits(IReadOnlyList<string> names) =>
+            names.Where(name => !string.IsNullOrWhiteSpace(name)).Select(NormalizeArtist)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var expectedArtists = Credits(expected.Artists);
+        if (expectedArtists.Count == 0 || !expectedArtists.SetEquals(Credits(candidate.Artists)))
+            return recording with
+            {
+                Verdict = IdentityVerdict.Ambiguous, ReasonCode = ReasonArtistMismatch,
+                Detail = "Complete artist credits do not match.",
+                Artists = Field(IdentityFieldMatchStatus.Ambiguous, "Complete artist credits do not match.")
+            };
+        if (expected.DurationMs is not > 0 || candidate.DurationMs is not > 0)
+            return recording with
+            {
+                Verdict = IdentityVerdict.Ambiguous, ReasonCode = ReasonAmbiguous,
+                Detail = "Measured duration is required.",
+                Duration = Field(IdentityFieldMatchStatus.Missing, "Measured duration is unavailable.")
+            };
+        return recording;
     }
 
     private static IdentityFieldDecision Field(IdentityFieldMatchStatus status, string reason) => new(status, reason);

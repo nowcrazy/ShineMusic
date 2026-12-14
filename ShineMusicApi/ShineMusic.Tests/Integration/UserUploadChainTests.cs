@@ -161,6 +161,155 @@ public sealed class UserUploadChainTests
         Assert.Equal(originalHash, System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(source)));
     }
 
+    [Fact]
+    public async Task Batch_upload_pairs_sidecars_and_retains_one_embedded_original_per_song()
+    {
+        using var factory = new UserUploadChainFactory();
+        var userId = Guid.NewGuid();
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Test-User", userId.ToString());
+        var songs = new[]
+        {
+            (Artist: "刘诗诗", Title: "等你的季节", Lyrics: "[00:00.20]第一首歌词\n[00:00.80]保留时间轴"),
+            (Artist: "郁可唯", Title: "茶汤", Lyrics: "[00:00.20]第二首歌词\n[00:00.80]不与第一首错配")
+        };
+        var source = Path.Combine(factory.Root, "batch-source.flac");
+        await GenerateAsync(source);
+        var sourceBytes = await File.ReadAllBytesAsync(source);
+        using var form = new MultipartFormDataContent();
+        // Deliberately mix the order: pairing must use names rather than adjacency.
+        foreach (var song in songs.Reverse())
+            form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(song.Lyrics)), "files", $"{song.Artist} - {song.Title}.lrc");
+        foreach (var song in songs)
+            form.Add(new ByteArrayContent(sourceBytes), "files", $"{song.Artist} - {song.Title}.flac");
+        using var uploaded = await client.PostAsync("/api/v1/me/uploads", form);
+        Assert.Equal(HttpStatusCode.Accepted, uploaded.StatusCode);
+        using var upload = ApiResponseTestExtensions.ParseApiData(await uploaded.Content.ReadAsStringAsync());
+        var queued = upload.RootElement.GetProperty("queued").EnumerateArray().ToArray();
+        Assert.Equal(songs.Length, queued.Length);
+        foreach (var entry in queued)
+        {
+            using var scope = factory.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<LibraryImportJob>()
+                .ProcessAsync(entry.GetProperty("itemId").GetGuid(), CancellationToken.None);
+        }
+
+        foreach (var song in songs)
+        {
+            var processed = factory.Db.Queryable<LibraryImportItem>()
+                .Single(item => item.DisplayName == $"{song.Artist} - {song.Title}.flac");
+            Assert.True(processed.Status == LibraryImportItemStatuses.Published,
+                $"Unexpected status {processed.Status}: {processed.ErrorCode} {processed.ErrorMessage}");
+            Assert.Equal(song.Title, processed.Title);
+            Assert.Equal(new[] { song.Artist }, MetadataMerge.List(processed.ArtistsJson));
+            var trackId = Assert.IsType<Guid>(processed.PublishedTrackId);
+            var track = factory.Db.Queryable<Track>().Single(row => row.Id == trackId);
+            Assert.Equal(song.Title, track.Title);
+            Assert.Equal(userId, track.OwnerUserId);
+            var lyric = Assert.Single(factory.Db.Queryable<Lyric>().Where(row => row.TrackId == trackId).ToList());
+            Assert.Equal(song.Lyrics, lyric.Content);
+            Assert.Equal(LyricFormats.Lrc, lyric.Format);
+            var asset = Assert.Single(factory.Db.Queryable<MediaAsset>().Where(row => row.TrackId == trackId).ToList());
+            Assert.True(asset.IsOriginal);
+            Assert.True(asset.IsPrimary);
+            Assert.Equal("flac", asset.Codec);
+            var storedPath = Path.Combine(factory.LibraryRoot, asset.StorageKey);
+            using (var media = TagLib.File.Create(storedPath))
+            {
+                Assert.Equal(song.Title, media.Tag.Title);
+                Assert.Equal(new[] { song.Artist }, media.Tag.Performers);
+                Assert.Equal(song.Lyrics, media.Tag.Lyrics);
+            }
+            var storedBytes = await File.ReadAllBytesAsync(storedPath);
+            var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(storedBytes)).ToLowerInvariant();
+            Assert.Equal(hash, asset.ContentHash);
+            Assert.Equal(hash, processed.ContentHash);
+            Assert.Equal(storedBytes.LongLength, processed.SizeBytes);
+            await factory.Services.GetRequiredService<FfmpegMediaService>().ValidateCompleteAsync(storedPath, CancellationToken.None);
+        }
+        Assert.Equal(songs.Length, factory.Db.Queryable<Track>().Count());
+        Assert.Equal(songs.Length, factory.Db.Queryable<MediaAsset>().Count());
+        Assert.Equal(songs.Length, factory.Db.Queryable<UserLibraryItem>().Count());
+        Assert.Empty(Directory.EnumerateFiles(factory.QuarantineRoot, "*.lrc", SearchOption.AllDirectories));
+        Assert.Empty(Directory.EnumerateFiles(factory.LibraryRoot, "*.lrc", SearchOption.AllDirectories));
+        Assert.Equal(sourceBytes, await File.ReadAllBytesAsync(source));
+    }
+
+    [Fact]
+    public async Task Reuploading_same_audio_with_sidecar_updates_existing_private_original_and_player_lyrics()
+    {
+        using var factory = new UserUploadChainFactory();
+        using var client = factory.CreateClient();
+        var userId = Guid.NewGuid();
+        client.DefaultRequestHeaders.Add("X-Test-User", userId.ToString());
+        var source = Path.Combine(factory.Root, "刘诗诗 - 等你的季节.flac");
+        const string lyrics = "[00:00.20]后来补充的歌词\n[00:00.80]保留原曲与时间轴";
+        await GenerateAsync(source);
+        var sourceBytes = await File.ReadAllBytesAsync(source);
+        Guid originalTrackId;
+        Guid originalAssetId;
+        string originalHash;
+        using (var firstUpload = await UploadAsync(client, source))
+        {
+            Assert.Equal(HttpStatusCode.Accepted, firstUpload.StatusCode);
+            using var first = ApiResponseTestExtensions.ParseApiData(await firstUpload.Content.ReadAsStringAsync());
+            var itemId = Assert.Single(first.RootElement.GetProperty("queued").EnumerateArray()).GetProperty("itemId").GetGuid();
+            using var scope = factory.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<LibraryImportJob>().ProcessAsync(itemId, CancellationToken.None);
+            var processed = factory.Db.Queryable<LibraryImportItem>().Single(item => item.Id == itemId);
+            Assert.True(processed.Status == LibraryImportItemStatuses.Published,
+                $"Unexpected first status {processed.Status}: {processed.ErrorCode} {processed.ErrorMessage}");
+            originalTrackId = Assert.IsType<Guid>(processed.PublishedTrackId);
+            var asset = factory.Db.Queryable<MediaAsset>().Single(row => row.TrackId == originalTrackId && row.IsPrimary);
+            originalAssetId = asset.Id;
+            originalHash = asset.ContentHash;
+            Assert.Empty(factory.Db.Queryable<Lyric>().Where(row => row.TrackId == originalTrackId).ToList());
+            using var original = TagLib.File.Create(Path.Combine(factory.LibraryRoot, asset.StorageKey));
+            Assert.True(string.IsNullOrWhiteSpace(original.Tag.Lyrics));
+        }
+
+        using var form = new MultipartFormDataContent();
+        form.Add(new ByteArrayContent(sourceBytes), "files", Path.GetFileName(source));
+        form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(lyrics)), "files", "刘诗诗 - 等你的季节.lrc");
+        using var repeated = await client.PostAsync("/api/v1/me/uploads", form);
+        Assert.Equal(HttpStatusCode.Accepted, repeated.StatusCode);
+        using var second = ApiResponseTestExtensions.ParseApiData(await repeated.Content.ReadAsStringAsync());
+        // Identical audio bytes must still enter processing when a paired lyric was supplied.
+        Assert.Empty(second.RootElement.GetProperty("referenced").EnumerateArray());
+        var secondItemId = Assert.Single(second.RootElement.GetProperty("queued").EnumerateArray()).GetProperty("itemId").GetGuid();
+        using (var scope = factory.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<LibraryImportJob>().ProcessAsync(secondItemId, CancellationToken.None);
+        var updated = factory.Db.Queryable<LibraryImportItem>().Single(item => item.Id == secondItemId);
+        Assert.True(updated.Status == LibraryImportItemStatuses.Published,
+            $"Unexpected reupload status {updated.Status}: {updated.ErrorCode} {updated.ErrorMessage}");
+        Assert.Equal(originalTrackId, updated.PublishedTrackId);
+        Assert.Equal(LyricsSources.Sidecar, updated.LyricsSource);
+        Assert.Equal(1, factory.Db.Queryable<Track>().Count());
+        Assert.Equal(1, factory.Db.Queryable<UserLibraryItem>().Count());
+        var activeAsset = Assert.Single(factory.Db.Queryable<MediaAsset>()
+            .Where(row => row.TrackId == originalTrackId && row.IsPrimary && row.IsPublished).ToList());
+        Assert.True(activeAsset.IsOriginal);
+        Assert.NotEqual(originalAssetId, activeAsset.Id);
+        Assert.NotEqual(originalHash, activeAsset.ContentHash);
+        var retired = factory.Db.Queryable<MediaAsset>().Single(row => row.Id == originalAssetId);
+        Assert.False(retired.IsPrimary);
+        Assert.False(retired.IsPublished);
+        var storedPath = Path.Combine(factory.LibraryRoot, activeAsset.StorageKey);
+        using (var media = TagLib.File.Create(storedPath))
+            Assert.Equal(lyrics, media.Tag.Lyrics);
+        var storedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(await File.ReadAllBytesAsync(storedPath))).ToLowerInvariant();
+        Assert.Equal(storedHash, activeAsset.ContentHash);
+        Assert.Equal(storedHash, updated.ContentHash);
+        var savedLyrics = Assert.Single(factory.Db.Queryable<Lyric>().Where(row => row.TrackId == originalTrackId).ToList());
+        Assert.Equal(lyrics, savedLyrics.Content);
+        using var lyricResponse = await client.GetAsync($"/api/v1/tracks/{originalTrackId}/lyrics");
+        Assert.Equal(HttpStatusCode.OK, lyricResponse.StatusCode);
+        using var playerLyrics = ApiResponseTestExtensions.ParseApiData(await lyricResponse.Content.ReadAsStringAsync());
+        Assert.Equal(lyrics, Assert.Single(playerLyrics.RootElement.EnumerateArray()).GetProperty("content").GetString());
+        Assert.Empty(Directory.EnumerateFiles(factory.QuarantineRoot, "*.lrc", SearchOption.AllDirectories));
+        Assert.Equal(sourceBytes, await File.ReadAllBytesAsync(source));
+    }
+
     private static async Task<HttpResponseMessage> UploadAsync(HttpClient client, string source)
     {
         using var form = new MultipartFormDataContent();

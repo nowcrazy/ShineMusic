@@ -6,6 +6,9 @@ namespace ShineMusic.Service.SourceDownload;
 /// <summary>解析服务与其返回的音频地址只允许连接公网；连接时验证 DNS 并固定所用 IP。</summary>
 public static class PublicAudioHttpTransport
 {
+    /// <summary>音频下载与播放共用的无平台凭据客户端。</summary>
+    public const string DownloadHttpClientName = "audio-url-download";
+
     public static SocketsHttpHandler CreateHandler(bool allowAutoRedirect = false) => new()
     {
         UseCookies = false,

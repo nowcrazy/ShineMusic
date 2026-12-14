@@ -32,17 +32,7 @@ export type SourceSearchMode = 'title' | 'artist' | 'artist-track' | 'artist-alb
 
 /** 音源展示名（界面徽章用；未知名称回退原始 id） */
 export const SourceProviderLabel: Record<string, string> = {
-  audius: 'Audius',
-  jamendo: 'Jamendo',
-  ytmusic: 'YT Music',
-  kuwo: 'sourceDownload.providerKuwo',
-  kugou: 'sourceDownload.providerKugou',
-  migu: 'sourceDownload.providerMigu',
   netease: 'sourceDownload.providerNetease',
-  qishui: 'sourceDownload.providerQishui',
-  qq: 'sourceDownload.providerQq',
-  bilibili: 'sourceDownload.providerBilibili',
-  qianqian: 'sourceDownload.providerQianqian',
 }
 
 export type SourceSearchItem = ApiSourceSearchItem

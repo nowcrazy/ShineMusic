@@ -243,6 +243,8 @@ export interface ApiBulkPublishItemResult {
   trackId?: string | null
   /** 失败原因；成功时为 null。 */
   error?: string | null
+  /** 仅本次重新匹配的判断与操作结果。 */
+  diagnosis?: ApiImportDiagnosis | null
 }
 
 /** /// 批量发布候选（一键发布高分）结果。 /// */
@@ -289,6 +291,79 @@ export interface ApiBulkReviewResult {
   success: number
   /** 每条的执行结果明细。 */
   results: readonly ApiBulkReviewItemResult[]
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export interface ApiCatalogMapping {
+  id: string
+  trackId: string
+  trackIdNamespace: string
+  externalTrackId: string
+  identifierType: string
+  conflictTrackId?: string | null
+  isActive: boolean
+  verificationMethod?: string | null
+  evidenceVersion?: string | null
+  verifiedAtUtc?: string | null
+  revokedAtUtc?: string | null
+  revokeReason?: string | null
+}
+
+/** 应用一次元数据维护预览。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export interface ApiCatalogMetadataApply {
+  items: readonly ApiCatalogMetadataSelection[]
+}
+
+/** 一项实际或预计的字段变化。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export interface ApiCatalogMetadataChange {
+  field: string
+  before?: string | null
+  after?: string | null
+  source: string
+}
+
+/** 已发布曲目元数据维护的只读范围。空范围会被拒绝，避免意外操作全库。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export interface ApiCatalogMetadataPreview {
+  trackIds: readonly string[]
+}
+
+/** 一批维护操作的结果。部分曲目失败时仍返回其他曲目的诊断。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export interface ApiCatalogMetadataResult {
+  items: readonly ApiCatalogMetadataRow[]
+}
+
+/** 回退已应用的维护操作。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export interface ApiCatalogMetadataRollback {
+  operationIds: readonly string[]
+}
+
+/** 逐曲维护诊断，供管理端逐项解释和显式确认。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export interface ApiCatalogMetadataRow {
+  trackId: string
+  title: string
+  version: string
+  status: string
+  changes: readonly ApiCatalogMetadataChange[]
+  sharedAlbumTracks: number
+  originalScore?: number | null
+  estimatedScore?: number | null
+  operationId?: string | null
+  issues: readonly string[]
+  canRepairStatus: boolean
+}
+
+/** 单曲维护应用选择。Version 必须来自同一次预览，避免覆盖较新的编辑。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export interface ApiCatalogMetadataSelection {
+  trackId: string
+  version: string
+  repairStatus: boolean
 }
 
 /** 密码修改请求体，对应 POST /api/v1/me/password。 */
@@ -364,6 +439,16 @@ export interface ApiCommentLikeResult {
   likeCount: number
   /** 操作后当前用户是否处于已点赞状态。 */
   likedByMe: boolean
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export interface ApiConfirmCatalogMapping {
+  trackId: string
+  trackIdNamespace: string
+  externalTrackId: string
+  identifierType?: string | null
+  reason: string
+  confirmed: boolean
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/CollectionManagementController.cs` */
@@ -479,6 +564,8 @@ export interface ApiEnrichImportItemResult {
   item: ApiLibraryImportItem
   /** 本次补齐的字段标识列表（lyrics/translatedLyrics/album/genres/releaseYear/cover/trackNumber/discNumber/explicit）；空数组表示外部源均无命中。 */
   filled: readonly string[]
+  /** 本次补全的判断与操作结果。 */
+  diagnosis?: ApiImportDiagnosis | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ExternalChartDtos.cs` */
@@ -597,12 +684,38 @@ export interface ApiHealthStatus {
   status: string
 }
 
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export interface ApiHistoricalCatalogMappingCandidate {
+  downloadTaskId: string
+  trackIdNamespace: string
+  externalTrackId: string
+  identifierType: string
+  candidateTrackId: string
+  sourceTitle?: string | null
+  catalogTitle: string
+}
+
 /** 独立音频检查结果；仅公开受控原因与提示，不包含存储键、文件路径或内部异常。 */
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
 export interface ApiImportAudioCheck {
   status: string
   reason?: string | null
   messages: readonly string[]
+}
+
+/** 单次本地查询、补全与入库结果，独立于历史警告。 */
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export interface ApiImportDiagnosis {
+  localReason: string
+  audioStatus: string
+  filled: readonly string[]
+  missing: readonly string[]
+  skipped: readonly string[]
+  sources: readonly string[]
+  candidates: readonly string[]
+  beforeScore?: number | null
+  afterScore?: number | null
+  action: string
 }
 
 /** /// 从源文件解析出的音频元数据，管理员可在人工审核环节修正后再正式入库。 /// */
@@ -1464,6 +1577,11 @@ export interface ApiRescoreImportItems {
   pageSize: number
   includePublished: boolean
   itemIds?: readonly string[] | null
+}
+
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export interface ApiRevokeCatalogMapping {
+  reason: string
 }
 
 /** 单项评分和证据状态；历史记录没有 Status。 */

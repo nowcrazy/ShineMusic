@@ -7,14 +7,17 @@ using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
 using ShineMusic.Api.Extensions;
 using static ShineMusic.Api.Application.LibraryImportDtoMapper;
+using static ShineMusic.Api.Application.ImportDiagnosis;
 using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Domain;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
+using ShineMusic.Model.Ports;
 using ShineMusic.Repository.Data;
 using ShineMusic.Service;
 using ShineMusic.Service.Messaging;
 using SqlSugar;
+using UploadOutcome = ShineMusic.Service.LibraryUploadSubmission.Outcome;
 
 namespace ShineMusic.Api.Controllers;
 
@@ -49,11 +52,23 @@ public sealed class LibraryImportController : ControllerBase
         if (HttpContext.Request.ContentLength is > 0 && HttpContext.Request.ContentLength > options.MaxBatchSizeBytes)
             return ApiResults.Error(HttpContext, StatusCodes.Status413PayloadTooLarge, ErrorCodes.UploadTooLarge, "The upload batch exceeded the configured limit.");
 
+        Guid? requestKey = null;
+        if (Request.Headers.TryGetValue("Idempotency-Key", out var header))
+        {
+            if (header.Count != 1 || !Guid.TryParseExact(header[0], "D", out var key) || key == Guid.Empty)
+                return ApiResults.ValidationError(HttpContext, "Idempotency-Key", "Expected one non-empty UUID.");
+            requestKey = key;
+        }
+
         Guid? songRequestId = null;
         ImportStagingService.StagedResult staged;
         try
         {
             staged = await staging.StageAsync(HttpContext.Request, cancellationToken);
+        }
+        catch (LyricsPairingException)
+        {
+            return ApiResults.ValidationError(HttpContext, "files", "Lyrics pairing is ambiguous. Use one audio and one lyric file per matching name.");
         }
         catch (UploadLimitException)
         {
@@ -81,7 +96,7 @@ public sealed class LibraryImportController : ControllerBase
             logger.LogWarning("Ignored {Count} lyrics file(s) without a matching audio track: {Orphans}.",
                 staged.OrphanLyrics.Count, string.Join(", ", staged.OrphanLyrics));
 
-        var batchSaved = false;
+        var keepStagedFiles = false;
         try
         {
             // 读取可选的 songRequestId 表单字段（表单已由暂存服务解析并缓冲）。
@@ -95,66 +110,61 @@ public sealed class LibraryImportController : ControllerBase
                 songRequestId = parsedRequestId;
             }
 
-            var pendingFiles = staged.Audio
-                .Select(file => new PendingUpload(file.ItemId, file.DisplayName, file.StorageKey, file.ContentHash, file.SizeBytes))
-                .ToList();
-            if (pendingFiles.Count == 0)
+            if (staged.Audio.Count == 0)
                 return ApiResults.ValidationError(HttpContext, "files", "At least one audio file is required.");
-            if (songRequestId.HasValue && !await db.Queryable<SongRequestRecord>().AnyAsync(request => request.Id == songRequestId.Value, cancellationToken))
-                return ApiResults.NotFound(HttpContext);
 
-            var hashes = pendingFiles.Select(file => file.ContentHash).ToList();
-            var duplicateInLibrary = await db.Queryable<MediaAsset>().AnyAsync(asset => hashes.Contains(asset.ContentHash), cancellationToken);
-            var duplicateInQueue = await db.Queryable<LibraryImportItem>().AnyAsync(item => hashes.Contains(item.ContentHash) &&
-                item.Status != LibraryImportItemStatuses.Rejected && item.Status != LibraryImportItemStatuses.ProcessingFailed,
-                cancellationToken);
-            if (duplicateInLibrary || duplicateInQueue || hashes.Distinct(StringComparer.Ordinal).Count() != hashes.Count)
-                return ApiResults.Error(HttpContext, StatusCodes.Status409Conflict, ErrorCodes.ResourceConflict, "The upload batch contains audio that is already published or being processed.");
-
-            var createdByUserId = Guid.Parse(HttpContext.User.FindFirstValue("sub")!);
-            var batch = new LibraryImportBatch
-            {
-                Id = staged.BatchId,
-                CreatedByUserId = createdByUserId,
-                Status = LibraryImportStatuses.Queued,
-                Items = pendingFiles.Select(file => new LibraryImportItem
-                {
-                    Id = file.Id,
-                    BatchId = staged.BatchId,
-                    DisplayName = file.DisplayName,
-                    SourceStorageKey = file.StorageKey,
-                    ContentHash = file.ContentHash,
-                    SizeBytes = file.SizeBytes,
-                    SongRequestId = songRequestId,
-                    Status = LibraryImportItemStatuses.Uploaded
-                }).ToList()
-            };
-            // 批次、条目、审计和待发消息同事务提交。
-            var outboxIds = new List<Guid>();
+            var fingerprint = requestKey.HasValue
+                ? await LibraryUploadSubmission.FingerprintAsync(staged, songRequestId, cancellationToken)
+                : null;
+            var actor = AdminAudit.Capture(HttpContext);
+            LibraryUploadSubmission.Result submission;
             await db.Ado.BeginTranAsync();
             try
             {
-                await db.Insertable(batch).ExecuteCommandAsync(cancellationToken);
-                await db.Insertable(batch.Items.ToList()).ExecuteCommandAsync(cancellationToken);
-                foreach (var file in pendingFiles)
-                    outboxIds.Add(await MessageOutbox.EnqueueAsync(db, QueueNames.Imports, file.Id, cancellationToken));
-                AdminAudit.Add(HttpContext, db, "library_import.created", "import_batch", batch.Id, new { itemCount = batch.Items.Count });
-                await db.Ado.CommitTranAsync();
+                submission = await LibraryUploadSubmission.SaveInTransactionAsync(db, actor, staged, songRequestId,
+                    requestKey, fingerprint, cancellationToken);
+                if (submission.Status == UploadOutcome.Created)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    // COMMIT can succeed even when its acknowledgement is lost. Preserve that directory
+                    // until the database outcome is known. Never delete files a worker might now own.
+                    keepStagedFiles = true;
+                    await db.Ado.CommitTranAsync();
+                }
+                else
+                {
+                    await db.Ado.RollbackTranAsync();
+                }
             }
             catch
             {
+                if (keepStagedFiles)
+                    logger.LogWarning("Upload commit result uncertain for batch {BatchId}. Retaining staged files for reconciliation.", staged.BatchId);
                 await db.Ado.RollbackTranAsync();
                 throw;
             }
-            batchSaved = true;
-            foreach (var outboxId in outboxIds)
+
+            switch (submission.Status)
+            {
+                case UploadOutcome.KeyConflict:
+                    return ApiResults.Error(HttpContext, StatusCodes.Status409Conflict, ErrorCodes.ResourceConflict,
+                        "This Idempotency-Key was already used for a different upload.");
+                case UploadOutcome.RequestNotFound:
+                case UploadOutcome.BatchUnavailable:
+                    return ApiResults.NotFound(HttpContext);
+                case UploadOutcome.DuplicateAudio:
+                    return ApiResults.Error(HttpContext, StatusCodes.Status409Conflict, ErrorCodes.ResourceConflict,
+                        "The upload batch contains audio that is already published or being processed.");
+            }
+            var batch = submission.Batch!;
+            foreach (var outboxId in submission.OutboxIds ?? [])
                 await MessageOutboxDispatcher.TryDeliverAsync(db, messageBus, outboxId, cancellationToken);
-            var requests = await LoadRequestsAsync(db, [songRequestId], cancellationToken);
+            var requests = await LoadRequestsAsync(db, batch.Items.Select(item => item.SongRequestId), cancellationToken);
             return Results.Accepted($"/api/v1/admin/library/imports/{batch.Id}", ToDto(batch, requests, fulfillmentOptions.Value));
         }
         finally
         {
-            if (!batchSaved)
+            if (!keepStagedFiles)
                 staging.DeleteBatchDirectory(staged.BatchDirectory);
         }
     }
@@ -168,10 +178,13 @@ public sealed class LibraryImportController : ControllerBase
         [FromQuery] int pageSize = 20,
         CancellationToken cancellationToken = default)
     {
+        if (!User.TryGetUserId(out var ownerId))
+            return Results.Unauthorized();
         page = Math.Clamp(page, 1, 1000);
         pageSize = Math.Clamp(pageSize, 1, 1000);
-        // 仅拉取未被软删除的条目；若批次内所有条目都已被删除，则该批次也不展示。
+        // 批次历史仅供发起人查询。跨管理员审核仍走独立的 import-items 列表。
         var query = db.Queryable<LibraryImportBatch>()
+            .Where(batch => batch.CreatedByUserId == ownerId)
             .Where(batch => SqlFunc.Subqueryable<LibraryImportItem>()
                 .Where(item => item.BatchId == batch.Id && !item.IsDeleted && !item.IsUserUpload).Any());
         if (!string.IsNullOrWhiteSpace(status))
@@ -209,7 +222,10 @@ public sealed class LibraryImportController : ControllerBase
         IOptions<SongRequestFulfillmentOptions> fulfillmentOptions,
         CancellationToken cancellationToken)
     {
-        var batch = await db.Queryable<LibraryImportBatch>().FirstAsync(item => item.Id == importId, cancellationToken);
+        if (!User.TryGetUserId(out var ownerId))
+            return Results.Unauthorized();
+        var batch = await db.Queryable<LibraryImportBatch>()
+            .FirstAsync(item => item.Id == importId && item.CreatedByUserId == ownerId, cancellationToken);
         if (batch is null)
             return ApiResults.NotFound(HttpContext);
         batch.Items = await db.Queryable<LibraryImportItem>()
@@ -422,7 +438,8 @@ public sealed class LibraryImportController : ControllerBase
         QuarantineStoragePaths storagePaths,
         IOptions<SongRequestFulfillmentOptions> fulfillmentOptions,
         CancellationToken cancellationToken,
-        [FromServices] IOptions<SourceDownloadOptions>? sourceOptions = null)
+        [FromServices] IOptions<SourceDownloadOptions>? sourceOptions = null,
+        [FromServices] IAudioStorage? audioStorage = null)
     {
         var item = await db.Queryable<LibraryImportItem>().FirstAsync(candidate => candidate.Id == itemId && !candidate.IsUserUpload, cancellationToken);
         if (item is null)
@@ -433,8 +450,11 @@ public sealed class LibraryImportController : ControllerBase
         if (LibraryImportStateMachine.IsImmutable(item.Status))
             return ApiResults.Conflict(HttpContext, "This import item can no longer be edited.");
 
+        var before = ImportDiagnosisSnapshot.Capture(item);
+        var sourceTask = await db.Queryable<ExternalDownloadTask>()
+            .FirstAsync(task => task.ImportItemId == item.Id, cancellationToken);
+        var local = await ImportCatalog.LookupAsync(db, audioStorage, item, sourceTask, cancellationToken);
         var filled = new List<string>();
-        var artists = DeserializeList(item.ArtistsJson);
 
         // 原文和译文分别补空；人工原文也可继续查译文，但绝不覆盖。
         var shouldResolveLyrics = string.IsNullOrWhiteSpace(item.Lyrics)
@@ -443,8 +463,6 @@ public sealed class LibraryImportController : ControllerBase
         if (shouldResolveLyrics)
         {
             storagePaths.TryResolve(item.SourceStorageKey, out var sourcePath);
-            var sourceTask = await db.Queryable<ExternalDownloadTask>()
-                .FirstAsync(task => task.ImportItemId == item.Id, cancellationToken);
             var match = await lyricsResolver.ResolveAsync(
                 LibraryImportJob.CreateLyricsQuery(item, item.Lyrics, sourcePath, sourceTask),
                 cancellationToken);
@@ -480,7 +498,12 @@ public sealed class LibraryImportController : ControllerBase
         }
 
         var dto = await ToDtoAsync(item, db, fulfillmentOptions.Value, cancellationToken);
-        return Results.Ok(new EnrichImportItemResultDto(dto, filled));
+        var missing = MissingDiagnosisFields(item, storagePaths, includeLyrics: true);
+        var skipped = filled.Count > 0 ? Array.Empty<string>()
+            : missing.Count == 0 ? ["no_missing_fields"] : ["no_source_match"];
+        var diagnosis = BuildDiagnosis(before, item, local, filled, missing, skipped,
+            sourceTask, action: "pending_review", published: false, error: null);
+        return Results.Ok(new EnrichImportItemResultDto(dto, filled, diagnosis));
     }
 
     /// <summary>
@@ -652,6 +675,78 @@ public sealed class LibraryImportController : ControllerBase
         }
 
         return Results.Ok(new BulkPublishResultDto(candidates.Count, success, results.ToArray()));
+    }
+
+    /// <summary>Explicitly re-enrich, validate and publish every unreviewed administrator import.</summary>
+    [HttpPost("import-items/rematch-publish", Name = "RematchPublishImportItems")]
+    public async Task<IResult> RematchPublishItems(
+        ISqlSugarClient db,
+        ImportPublishService publisher,
+        ShineMusic.Service.Media.MediaTaskLeaseService leases,
+        ILyricsResolver lyricsResolver,
+        ImportMetadataEnricher metadataEnricher,
+        QuarantineStoragePaths storagePaths,
+        ILogger<LibraryImportController> logger,
+        CancellationToken cancellationToken)
+    {
+        var actorId = Guid.Parse(HttpContext.User.FindFirstValue("sub")!);
+        // Snapshot IDs over the whole server queue; page/search filters intentionally do not apply.
+        var candidates = await db.Queryable<LibraryImportItem>()
+            .Where(item => !item.IsDeleted && !item.IsUserUpload && item.PublishedTrackId == null
+                && item.Status == LibraryImportItemStatuses.PendingReview)
+            .OrderBy(item => item.CreatedAtUtc).OrderBy(item => item.Id)
+            .Select(item => new { item.Id, item.DisplayName }).ToListAsync(cancellationToken);
+        var results = new List<BulkPublishItemResult>(candidates.Count);
+        foreach (var candidate in candidates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var claim = await leases.TryClaimImportRematchAsync(candidate.Id, cancellationToken);
+            if (!claim.Acquired)
+            {
+                results.Add(new(candidate.Id, candidate.DisplayName, false, null, "条目正在处理或状态已改变，请稍后刷新。"));
+                continue;
+            }
+            await using var heartbeat = leases.StartImportHeartbeat(candidate.Id, claim.AttemptId, cancellationToken);
+            var itemToken = heartbeat.Token;
+            LibraryImportItem? item = null;
+            try
+            {
+                item = await db.Queryable<LibraryImportItem>().FirstAsync(row => row.Id == candidate.Id, itemToken);
+                var sourceTask = item.SourceProvider is null ? null
+                    : await db.Queryable<ExternalDownloadTask>().FirstAsync(task => task.ImportItemId == item.Id, itemToken);
+                if (!MetadataMerge.Locked(item, "lyrics") && string.IsNullOrWhiteSpace(item.Lyrics))
+                {
+                    storagePaths.TryResolve(item.SourceStorageKey, out var sourcePath);
+                    var match = await lyricsResolver.ResolveAsync(LibraryImportJob.CreateLyricsQuery(item, item.Lyrics, sourcePath, sourceTask), itemToken);
+                    ImportLyrics.ApplyMatch(item, match);
+                }
+                await metadataEnricher.EnrichFieldsAsync(item, itemToken);
+                await leases.UpdateOwnedAsync(item, claim.AttemptId, itemToken, rematch: true);
+                var result = await publisher.PublishAsync(item,
+                    new ImportPublishContext(actorId, HttpContext.TraceIdentifier, false, claim.AttemptId, IsRematch: true),
+                    false, null, itemToken);
+                if (result.Error is { } error)
+                {
+                    // Publication can mutate its in-memory entity before a transaction rolls back.
+                    // Reload the durable row rather than persisting an uncommitted Published state.
+                    item = await db.Queryable<LibraryImportItem>().FirstAsync(row => row.Id == candidate.Id, itemToken);
+                    item.ErrorMessage = error.Message.Length > 1000 ? error.Message[..1000] : error.Message;
+                    await leases.UpdateOwnedAsync(item, claim.AttemptId, itemToken, rematch: true);
+                }
+                results.Add(new(item.Id, item.DisplayName, result.Succeeded, result.TrackId, result.Error?.Message));
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception exception)
+            {
+                logger.LogWarning(exception, "Rematch publish failed for {ImportItemId}.", candidate.Id);
+                results.Add(new(candidate.Id, candidate.DisplayName, false, null, "重新校验入库失败，请检查文件和服务状态后重试。"));
+            }
+            finally
+            {
+                await leases.ReleaseImportAsync(candidate.Id, claim.AttemptId, CancellationToken.None);
+            }
+        }
+        return Results.Ok(new BulkPublishResultDto(candidates.Count, results.Count(item => item.Published), results));
     }
 
     /// <summary>
@@ -1030,5 +1125,4 @@ public sealed class LibraryImportController : ControllerBase
         internal static ImportItemEditSnapshot Capture(LibraryImportItem item) => new(item.Status, item.AttemptId, item.UpdatedAtUtc);
     }
 
-    private sealed record PendingUpload(Guid Id, string DisplayName, string StorageKey, string ContentHash, long SizeBytes);
 }

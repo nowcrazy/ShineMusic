@@ -16,6 +16,7 @@ public sealed partial class PlaylistImportService
         public string Status { get; set; } = string.Empty;
         public string? ErrorCode { get; set; }
         public Guid? ImportItemId { get; set; }
+        public Guid? ReusedTrackId { get; set; }
     }
 
     private sealed class SettlementImportSnapshot
@@ -32,23 +33,28 @@ public sealed partial class PlaylistImportService
     /// <summary>Settle one playlist using batched task/import snapshots and a single fallback matching pass.</summary>
     public async Task ResolvePendingAsync(Guid playlistId, CancellationToken cancellationToken)
     {
-        var pendings = await db.Queryable<UserPlaylistPendingTrack>()
+        var rows = await db.Queryable<UserPlaylistPendingTrack>()
             .Where(item => item.PlaylistId == playlistId
                 && (item.Status == PendingStatuses.Pending
                     || item.Status == PendingStatuses.Downloading
                     || item.Status == PendingStatuses.Failed
                     || item.Status == PendingStatuses.Rejected
-                    || item.Status == PendingStatuses.NeedsReview))
+                    || item.Status == PendingStatuses.NeedsReview
+                    || item.Status == PendingStatuses.StorageUnavailable))
             .OrderBy(item => item.SortOrder)
             .OrderBy(item => item.Id)
+            .LeftJoin<UserPlaylist>((item, playlist) => item.PlaylistId == playlist.Id)
+            .Select((item, playlist) => new { Pending = item, OwnerId = (Guid?)playlist.UserId })
             .ToListAsync(cancellationToken);
-        if (pendings.Count == 0) return;
+        if (rows.Count == 0) return;
+        var ownerId = rows[0].OwnerId;
+        var pendings = rows.Select(row => row.Pending).ToArray();
 
         var tasks = await LoadSettlementTasksAsync(pendings, cancellationToken);
         var imports = await LoadSettlementImportsAsync(tasks.Values, cancellationToken);
         var statuses = new List<SettlementStatusChange>();
         var promotions = new List<SettlementPromotion>();
-        var duplicates = new List<UserPlaylistPendingTrack>();
+        var candidates = new List<(UserPlaylistPendingTrack Pending, Guid? ExpectedId)>();
 
         foreach (var pending in pendings)
         {
@@ -64,9 +70,9 @@ public sealed partial class PlaylistImportService
             if (task.ImportItemId is { } importId && imports.TryGetValue(importId, out var import))
             {
                 // A later manual publication also settles previously rejected/failed rows.
-                if (import.PublishedTrackId is { } trackId)
+                if (import.Status == LibraryImportItemStatuses.Published && import.PublishedTrackId is { } trackId)
                 {
-                    promotions.Add(new(pending, trackId));
+                    candidates.Add((pending, trackId));
                     continue;
                 }
                 var status = import.Status switch
@@ -86,11 +92,16 @@ public sealed partial class PlaylistImportService
 
             if (task.Status == ExternalDownloadTaskStatuses.Failed)
             {
-                if (task.ErrorCode == ErrorCodes.SourceDuplicate) duplicates.Add(pending);
+                if (task.ErrorCode == ErrorCodes.SourceDuplicate) candidates.Add((pending, null));
                 else if (pending.Status != PendingStatuses.Failed) statuses.Add(new(pending, PendingStatuses.Failed));
             }
             else if (task.Status == ExternalDownloadTaskStatuses.Completed)
             {
+                if (task.ReusedTrackId is { } reused)
+                {
+                    candidates.Add((pending, reused));
+                    continue;
+                }
                 // A completed task without a published/import-review outcome cannot settle successfully.
                 if (pending.Status != PendingStatuses.Failed) statuses.Add(new(pending, PendingStatuses.Failed));
             }
@@ -100,14 +111,21 @@ public sealed partial class PlaylistImportService
             }
         }
 
-        if (duplicates.Count > 0)
+        if (candidates.Count > 0)
         {
-            var matched = await MatchLibraryBatchAsync(duplicates.Select(ToSettlementTrack).ToList(), cancellationToken);
-            for (var index = 0; index < duplicates.Count; index++)
+            var results = await LookupLocalCatalogAsync(candidates.Select(candidate =>
+                ToSettlementTrack(candidate.Pending)).ToArray(), ownerId, cancellationToken);
+            for (var index = 0; index < candidates.Count; index++)
             {
-                if (matched[index] is { } trackId) promotions.Add(new(duplicates[index], trackId));
-                else if (duplicates[index].Status != PendingStatuses.Failed)
-                    statuses.Add(new(duplicates[index], PendingStatuses.Failed));
+                var (pending, expected) = candidates[index];
+                if (results[index].PlayableTrackId is { } id && (expected is null || expected == id))
+                    promotions.Add(new(pending, id));
+                else if (results[index].StorageUnavailable)
+                    statuses.Add(new(pending, PendingStatuses.StorageUnavailable));
+                else if (results[index].Ambiguous)
+                    statuses.Add(new(pending, PendingStatuses.NeedsReview));
+                else if (pending.Status != PendingStatuses.Failed)
+                    statuses.Add(new(pending, PendingStatuses.Failed));
             }
         }
 
@@ -129,19 +147,25 @@ public sealed partial class PlaylistImportService
         if (pendings.Count == 0) return new(playlistId, 0, 0, 0, 0, 0);
 
         var tasks = await LoadSettlementTasksAsync(pendings, cancellationToken);
-        var eligible = pendings.Where(pending => !(pending.Status == PendingStatuses.Downloading
+        var eligible = pendings.Where(pending => pending.SearchAttemptId is null && !(pending.Status == PendingStatuses.Downloading
             && pending.DownloadTaskId is { } taskId && tasks.TryGetValue(taskId, out var task)
             && (task.Status == ExternalDownloadTaskStatuses.Queued
                 || task.Status == ExternalDownloadTaskStatuses.Downloading
                 || task.Status == ExternalDownloadTaskStatuses.ImportQueued))).ToList();
-        var matched = await MatchLibraryBatchAsync(eligible.Select(ToSettlementTrack).ToList(), cancellationToken);
+        var ownerId = await db.Queryable<UserPlaylist>().Where(item => item.Id == playlistId)
+            .Select(item => (Guid?)item.UserId).FirstAsync(cancellationToken);
+        var local = await LookupLocalCatalogAsync(eligible.Select(ToSettlementTrack).ToArray(), ownerId, cancellationToken);
         var promotions = new List<SettlementPromotion>();
         var statuses = new List<SettlementStatusChange>();
         for (var index = 0; index < eligible.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var pending = eligible[index];
-            if (matched[index] is { } trackId) promotions.Add(new(pending, trackId));
+            if (local[index].PlayableTrackId is { } trackId) promotions.Add(new(pending, trackId));
+            else if (local[index].StorageUnavailable)
+                statuses.Add(new(pending, PendingStatuses.StorageUnavailable, ClearTask: true));
+            else if (local[index].Ambiguous)
+                statuses.Add(new(pending, PendingStatuses.NeedsReview, ClearTask: true));
             else if (pending.Status != PendingStatuses.NeedsReview)
                 statuses.Add(new(pending, PendingStatuses.Pending, ClearTask: true));
         }
@@ -154,7 +178,7 @@ public sealed partial class PlaylistImportService
 
     private static ParsedPlaylistTrack ToSettlementTrack(UserPlaylistPendingTrack pending) =>
         new(pending.Title, DeserializeArtists(pending.ArtistsJson), pending.AlbumTitle,
-            pending.DurationMs, pending.SourceTrackId, pending.SourceUrl);
+            pending.DurationMs, pending.SourceTrackId, pending.SourceUrl) { SourcePlatform = pending.SourcePlatform };
 
     private async Task<Dictionary<Guid, SettlementTaskSnapshot>> LoadSettlementTasksAsync(
         IReadOnlyList<UserPlaylistPendingTrack> pendings, CancellationToken cancellationToken)
@@ -166,7 +190,8 @@ public sealed partial class PlaylistImportService
             var rows = await db.Queryable<ExternalDownloadTask>().Where(item => ids.Contains(item.Id))
                 .Select(item => new SettlementTaskSnapshot
                 {
-                    Id = item.Id, Status = item.Status, ErrorCode = item.ErrorCode, ImportItemId = item.ImportItemId
+                    Id = item.Id, Status = item.Status, ErrorCode = item.ErrorCode, ImportItemId = item.ImportItemId,
+                    ReusedTrackId = item.ReusedTrackId
                 }).ToListAsync(cancellationToken);
             foreach (var row in rows) result[row.Id] = row;
         }
@@ -180,7 +205,7 @@ public sealed partial class PlaylistImportService
         foreach (var ids in tasks.Where(item => item.ImportItemId.HasValue)
                      .Select(item => item.ImportItemId!.Value).Distinct().Chunk(SettlementReadBatchSize))
         {
-            var rows = await db.Queryable<LibraryImportItem>().Where(item => ids.Contains(item.Id))
+            var rows = await db.Queryable<LibraryImportItem>().Where(item => ids.Contains(item.Id) && !item.IsDeleted)
                 .Select(item => new SettlementImportSnapshot
                 {
                     Id = item.Id, Status = item.Status, PublishedTrackId = item.PublishedTrackId
@@ -204,13 +229,14 @@ public sealed partial class PlaylistImportService
                 var pending = change.Pending;
                 snapshots.Or(item => item.Id == pending.Id && item.PlaylistId == pending.PlaylistId
                     && item.Status == pending.Status && item.DownloadTaskId == pending.DownloadTaskId
-                    && item.UpdatedAtUtc == pending.UpdatedAtUtc);
+                    && item.UpdatedAtUtc == pending.UpdatedAtUtc && item.SearchAttemptId == pending.SearchAttemptId);
             }
             var status = group.Key.Status;
             var updatedAt = DateTime.UtcNow;
             var update = db.Updateable<UserPlaylistPendingTrack>()
                 .SetColumns(item => item.Status == status)
                 .SetColumns(item => item.UpdatedAtUtc == updatedAt)
+                .SetColumns(item => item.SearchAttemptId == (Guid?)null)
                 .Where(snapshots.ToExpression());
             if (group.Key.ClearTask) update = update.SetColumns(item => item.DownloadTaskId == (Guid?)null);
             applied += await update.ExecuteCommandAsync(cancellationToken);
@@ -256,7 +282,7 @@ public sealed partial class PlaylistImportService
                 var deleted = await db.Deleteable<UserPlaylistPendingTrack>()
                     .Where(item => item.Id == pending.Id && item.PlaylistId == playlistId
                         && item.Status == pending.Status && item.DownloadTaskId == pending.DownloadTaskId
-                        && item.UpdatedAtUtc == pending.UpdatedAtUtc)
+                        && item.UpdatedAtUtc == pending.UpdatedAtUtc && item.SearchAttemptId == pending.SearchAttemptId)
                     .ExecuteCommandAsync(cancellationToken);
                 if (deleted == 0) continue;
                 promoted += deleted;

@@ -50,6 +50,15 @@ public sealed class ExternalDownloadTask
     /// <summary>当前正在尝试的平台曲目 Id。换源时同步更新。</summary>
     public required string ProviderTrackId { get; set; }
 
+    /// <summary>歌单中原始平台和曲目编号，换源时保留。</summary>
+    [SugarColumn(IsNullable = true)]
+    public string? OriginalPlatform { get; set; }
+    [SugarColumn(IsNullable = true)]
+    public string? OriginalTrackId { get; set; }
+    /// <summary>出队复核命中的可播放曲目。歌单转正仍需复核实时可用性。</summary>
+    [SugarColumn(IsNullable = true)]
+    public Guid? ReusedTrackId { get; set; }
+
     /// <summary>
     /// 所有候选 provider 的曲目 Id 列表，JSON 数组：[{provider, providerTrackId, quality, title, artistsJson}]。
     /// 创建任务时按音质从好到坏排序，下载阶段按顺序依次尝试，AttemptIndex 标记当前位置。

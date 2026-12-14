@@ -214,6 +214,80 @@ test.describe('App H5 functional smoke', () => {
     await expect(page.getByRole('button', { name: '暂停' })).toBeVisible()
   })
 
+  test('H5 replay restarts the actual audio and progress while resume keeps its position', async ({ page }) => {
+    await mockApi(page)
+    await openHome(page)
+    await page.getByRole('button', { name: '曲库', exact: true }).click()
+    const selectTrack = page.getByRole('button', { name: '播放 测试曲目' })
+    // The player creates a detached Audio. Observe it without replacing browser playback or seeking.
+    await page.evaluate(() => {
+      const play = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play = function () {
+        if (this instanceof HTMLAudioElement) Object.assign(window, { qaAudio: this })
+        return play.call(this)
+      }
+    })
+    await selectTrack.click()
+    const position = () => page.evaluate(async () => {
+      const audio = (window as typeof window & { qaAudio: HTMLAudioElement }).qaAudio
+      const { state } = (await import('/src/services/player.ts')).usePlayer()
+      return { media: audio.currentTime, ui: state.currentTime, paused: audio.paused }
+    })
+    await expect.poll(async () => (await position()).media).toBeGreaterThan(0)
+    for (const paused of [false, true]) {
+      await page.evaluate(async () => (await import('/src/services/player.ts')).seek(4))
+      await expect.poll(async () => (await position()).media).toBeGreaterThanOrEqual(4)
+      if (paused) {
+        await page.locator('.now-play').click()
+        expect(await position()).toMatchObject({ paused: true })
+        await page.locator('.now-play').click()
+        expect((await position()).media).toBeGreaterThanOrEqual(4)
+        await page.locator('.now-play').click()
+      }
+      await selectTrack.click()
+      await expect.poll(async () => {
+        const { media, ui, paused } = await position()
+        return !paused && media > 0 && ui > 0 && media < 2 && ui < 2
+      }, { timeout: 3000 }).toBe(true)
+    }
+  })
+
+  test('custom wallpaper remains visible in the full player with readable lyric context', async ({ page }) => {
+    await mockApi(page)
+    await page.route('**/tracks/track-qa-1/lyrics', route => fulfillJson(route, [{
+      id: 'lyric-qa', trackId: track.id, language: 'zh-CN', format: 'lrc', role: 'original',
+      isDefault: true, updatedAtUtc: '2026-12-12T00:00:00Z',
+      content: Array.from({ length: 12 }, (_, index) => `[00:${String(index * 5).padStart(2, '0')}.00]歌词上下文第 ${index + 1} 行`).join('\n'),
+    }]))
+    await openHome(page)
+    // Apply through the same theme service used by the image picker, without a real account upload.
+    await page.evaluate(async () => {
+      const theme = await import('/src/services/theme.ts')
+      const wallpaper = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="400" height="800"><rect width="400" height="800" fill="#f4deb1"/><circle cx="100" cy="240" r="160" fill="#477c76"/></svg>')
+      theme.applyCustomTheme({ accent: '#f3be68', accent2: '#ee8f70', accent3: '#8fcebb', maskOpacity: 0.45, enabled: true }, wallpaper)
+    })
+    await page.getByRole('button', { name: '曲库', exact: true }).click()
+    await page.getByRole('button', { name: '播放 测试曲目' }).click()
+    await page.getByRole('button', { name: '打开播放器' }).click()
+    const overlay = page.locator('.player-overlay')
+    await expect(overlay).toBeVisible()
+    await expect(overlay.locator('.lyric-line')).toHaveCount(12)
+    const layout = await overlay.evaluate(element => {
+      const lyrics = element.querySelector('.lyric-view')!
+      const controls = element.querySelector('.player-controls')!
+      const rect = element.getBoundingClientRect()
+      const lyricRect = lyrics.getBoundingClientRect()
+      const controlRect = controls.getBoundingClientRect()
+      return { background: getComputedStyle(element).backgroundImage, inline: element.getAttribute('style'),
+        height: rect.height, width: rect.width, lyricHeight: lyricRect.height,
+        controlBottom: controlRect.bottom, viewport: innerHeight }
+    })
+    expect(layout.background).toContain('data:image/svg+xml')
+    expect(layout.lyricHeight).toBeGreaterThan(80)
+    expect(layout.controlBottom).toBeLessThanOrEqual(layout.viewport + 1)
+    await page.screenshot({ path: `../logs/local/ui-completion/player-wallpaper-${test.info().project.name}.png`, fullPage: true })
+  })
+
   test('login validates credentials, restores the session, and enables favorites and playlists', async ({ page }) => {
     const { calls } = await mockApi(page)
     await openHome(page)

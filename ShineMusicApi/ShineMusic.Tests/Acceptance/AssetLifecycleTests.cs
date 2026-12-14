@@ -41,6 +41,19 @@ public sealed class AssetLifecycleTests
     }
 
     [Theory]
+    [InlineData("flac", "flac", 900, false)]
+    [InlineData("mp3", "mp3", 320, false)]
+    [InlineData("mp3", "mp3", 128, false)]
+    [InlineData("opus", "ogg", 128, true)]
+    public void Persist_compatibility_copy_only_when_it_is_needed_as_primary(
+        string codec, string container, int bitrate, bool keep)
+    {
+        var item = new LibraryImportItem { Codec = codec, Container = container, BitrateKbps = bitrate, TranscodeBitrateKbps = 192 };
+        Assert.Equal(keep, PlaybackMediaPolicy.ShouldKeepCompatibilityCopy(item, originalFileAvailable: true));
+        Assert.False(PlaybackMediaPolicy.ShouldKeepCompatibilityCopy(item, originalFileAvailable: false));
+    }
+
+    [Theory]
     [InlineData("mp3", 256, true)]
     [InlineData("mp3", 192, false)]
     [InlineData("mp3", 128, false)]
@@ -123,6 +136,7 @@ public sealed class AssetLifecycleTests
         Assert.Equal(track.Id, active.TrackId);
         var retired = f.Db.Queryable<MediaAsset>().Single(a => a.Id == old.Id);
         Assert.False(retired.IsPublished);
+        Assert.Equal(DateTimeKind.Utc, retired.RetainUntilUtc!.Value.Kind);
         Assert.InRange(retired.RetainUntilUtc!.Value, DateTime.UtcNow.AddHours(23.9), DateTime.UtcNow.AddHours(24.1));
         Assert.True(File.Exists(Path.Combine(f.Root, old.StorageKey)));
         Assert.Equal(2, f.Db.Queryable<MediaAsset>().Count());
@@ -146,7 +160,7 @@ public sealed class AssetLifecycleTests
     public async Task Full_publication_selects_assets_and_repairs_housekeeping(bool flac, bool failHousekeeping)
     {
         using var f = new LifecycleFixture();
-        f.Db.CodeFirst.InitTables(typeof(Track), typeof(Artist), typeof(TrackArtist), typeof(Album), typeof(AlbumArtist), typeof(Genre), typeof(TrackGenre), typeof(Lyric), typeof(LibraryImportBatch), typeof(AdminAuditEntry), typeof(ExternalDownloadTask));
+        f.Db.CodeFirst.InitTables(typeof(Track), typeof(Artist), typeof(TrackArtist), typeof(Album), typeof(AlbumArtist), typeof(Genre), typeof(TrackGenre), typeof(Lyric), typeof(LibraryImportBatch), typeof(AdminAuditEntry), typeof(ExternalDownloadTask), typeof(CatalogMapping));
         var quarantine = Path.Combine(f.Root, "quarantine");
         Directory.CreateDirectory(quarantine);
         var key = flac ? "test.flac" : "test.mp3";
@@ -179,10 +193,11 @@ public sealed class AssetLifecycleTests
         var result = await publisher.PublishAsync(item, new ImportPublishContext(Guid.Empty, "test", false), false, null, default);
         Assert.True(result.Succeeded, result.Error?.Message);
         Assert.Equal(LibraryImportItemStatuses.Published, f.Db.Queryable<LibraryImportItem>().Single(i => i.Id == item.Id).Status);
-        Assert.Equal(flac ? 2 : 1, f.Db.Queryable<MediaAsset>().Count());
-        Assert.Equal(flac, Directory.Exists(Path.Combine(f.Root, "playback", $"{result.TrackId:N}")));
-        Assert.Single(f.Db.Queryable<MediaAsset>().Where(a => a.IsPrimary).ToList());
-        Assert.All(f.Db.Queryable<MediaAsset>().ToList(), a => Assert.True(File.Exists(Path.Combine(f.Root, a.StorageKey))));
+        var asset = Assert.Single(f.Db.Queryable<MediaAsset>().ToList());
+        Assert.True(asset.IsOriginal && asset.IsPublished && asset.IsPrimary);
+        Assert.Equal(item.Codec, asset.Codec);
+        Assert.Equal(bytes, File.ReadAllBytes(Path.Combine(f.Root, asset.StorageKey)));
+        Assert.False(Directory.Exists(Path.Combine(f.Root, "playback", $"{result.TrackId:N}")));
         if (failHousekeeping)
         {
             Assert.True(File.Exists(Path.Combine(quarantine, key)));
@@ -215,6 +230,7 @@ public sealed class AssetLifecycleTests
             var reused = await publisher.PublishAsync(item, new ImportPublishContext(Guid.Empty, "reuse", false), false, null, default);
             Assert.True(reused.Succeeded, reused.Error?.Message);
             Assert.Equal(result.TrackId, reused.TrackId);
+            Assert.Equal(result.TrackId, Assert.Single(f.Db.Queryable<CatalogMapping>().ToList()).TrackId);
             Assert.Equal(SongRequestStatuses.Fulfilled, f.Db.Queryable<SongRequestRecord>().Single(r => r.Id == request.Id).Status);
             Assert.Equal(1, f.Db.Queryable<SongRequestEventRecord>().Count());
             Assert.Equal(1, f.Db.Queryable<UserNotification>().Count());

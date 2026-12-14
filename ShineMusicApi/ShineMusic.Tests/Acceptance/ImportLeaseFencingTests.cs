@@ -229,22 +229,15 @@ public sealed class ImportLeaseFencingTests
     {
         using var f = new SourceDownloadAcceptanceFixture();
         InitializeCatalog(f);
-        var (item, attempt) = await ClaimedItemAsync(f);
-        await f.Lease().ReleaseImportAsync(item.Id, attempt, default);
-        var old = DateTime.UtcNow.AddMinutes(-10);
-        await f.Db.Updateable<LibraryImportItem>().SetColumns(row => row.Status == LibraryImportItemStatuses.PendingReview)
-            .SetColumns(row => row.IsMetadataReviewed == false).SetColumns(row => row.AutoScore == 95)
-            .SetColumns(row => row.UpdatedAtUtc == old).Where(row => row.Id == item.Id).ExecuteCommandAsync();
+        // Only an eligible external download reaches the automatic publication lease.
+        var item = await ImportPublicationRetryTests.SeedAsync(f);
         using var cancellation = new CancellationTokenSource();
         f.Db.Aop.OnLogExecuting = (sql, _) =>
         {
             if (sql.StartsWith("SELECT", StringComparison.OrdinalIgnoreCase)
                 && sql.Contains("external_download_tasks", StringComparison.OrdinalIgnoreCase)) cancellation.Cancel();
         };
-        var sweep = new LibraryImportRetrySweepJob(f.Db, f.Bus, Publisher(f), Options.Create(f.Options),
-            Options.Create(new LibraryImportOptions { AutoPublishEnabled = true, AutoPublishThreshold = 90 }),
-            NullLogger<LibraryImportRetrySweepJob>.Instance,
-            new StorageGovernanceService(Paths(f), NullLogger<StorageGovernanceService>.Instance), f.Lease());
+        var sweep = ImportPublicationRetryTests.Sweep(f);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sweep.SweepAsync(cancellation.Token));
         f.Db.Aop.OnLogExecuting = null;

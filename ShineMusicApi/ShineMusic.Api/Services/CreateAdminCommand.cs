@@ -2,7 +2,7 @@
 // 不限制“库中必须没有用户”：首次部署与后续追加管理员共用同一入口，可重复执行；
 // 用户名/邮箱的唯一性仍由 UserService.CreateAsync 校验，重复凭证会直接报错。
 // 支持两种模式：
-//   1) 环境变量非交互模式：ADMIN_EMAIL / ADMIN_USERNAME / ADMIN_NAME / ADMIN_PASSWORD
+//   1) 环境变量非交互模式：ADMIN_EMAIL / ADMIN_USERNAME / ADMIN_NAME / ADMIN_PASSWORD / ADMIN_PASSWORD_CONFIRMATION
 //   2) 交互模式：未设置环境变量时，控制台提示输入
 // 流程结束后由调用方决定是否退出进程（Program.cs 中执行完 return，不启动 Web 主机）。
 
@@ -37,40 +37,53 @@ public class CreateAdminCommand
         var userName = Environment.GetEnvironmentVariable("ADMIN_USERNAME");
         var displayName = Environment.GetEnvironmentVariable("ADMIN_NAME");
         var password = Environment.GetEnvironmentVariable("ADMIN_PASSWORD");
+        var passwordConfirmation = Environment.GetEnvironmentVariable("ADMIN_PASSWORD_CONFIRMATION");
 
         if (Console.IsInputRedirected &&
             (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(userName) ||
-             string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(password)))
+             string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(password) ||
+             string.IsNullOrWhiteSpace(passwordConfirmation)))
         {
-            Console.Error.WriteLine("Administrator details are missing and standard input is redirected. Run --create-admin in an interactive terminal, or set ADMIN_EMAIL, ADMIN_USERNAME, ADMIN_NAME and ADMIN_PASSWORD for this process.");
+            Console.Error.WriteLine("管理员信息不完整且标准输入已重定向。请在交互终端运行 --create-admin，或为当前进程设置 ADMIN_EMAIL、ADMIN_USERNAME、ADMIN_NAME、ADMIN_PASSWORD 和 ADMIN_PASSWORD_CONFIRMATION。");
             return false;
         }
 
         if (string.IsNullOrWhiteSpace(email))
         {
-            Console.Write("Admin email: ");
+            Console.Write("管理员邮箱：");
             email = Console.ReadLine()?.Trim();
         }
         if (string.IsNullOrWhiteSpace(userName))
         {
-            Console.Write("Admin username (login name): ");
+            Console.Write("用户名（登录名）：");
             userName = Console.ReadLine()?.Trim();
         }
         if (string.IsNullOrWhiteSpace(displayName))
         {
-            Console.Write("Display name (昵称): ");
+            Console.Write("显示昵称：");
             displayName = Console.ReadLine()?.Trim();
         }
         if (string.IsNullOrWhiteSpace(password))
         {
-            Console.Write("Password: ");
+            Console.Write("密码：");
             password = ReadPassword();
             Console.WriteLine();
         }
-        // username 与 email 均为登录凭证且各自唯一，必须分别填写，不做 fallback。
-        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(userName) || string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(password))
+        if (string.IsNullOrWhiteSpace(passwordConfirmation))
         {
-            Console.Error.WriteLine("Email, username, display name and password are required.");
+            Console.Write("确认密码：");
+            passwordConfirmation = ReadPassword();
+            Console.WriteLine();
+        }
+        // username 与 email 均为登录凭证且各自唯一，必须分别填写，不做 fallback。
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(userName) || string.IsNullOrWhiteSpace(displayName) || string.IsNullOrWhiteSpace(password) || string.IsNullOrWhiteSpace(passwordConfirmation))
+        {
+            Console.Error.WriteLine("邮箱、用户名、显示昵称、密码和确认密码均为必填项。");
+            return false;
+        }
+        if (!string.Equals(password, passwordConfirmation, StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine("两次输入的密码不一致，未创建管理员账号。");
             return false;
         }
 
@@ -108,7 +121,7 @@ public class CreateAdminCommand
             await _sqlSugar.Ado.RollbackTranAsync();
             throw;
         }
-        Console.WriteLine($"Administrator created: {admin.UserName} ({admin.Email}).");
+        Console.WriteLine($"管理员账号创建成功：{admin.UserName}（{admin.Email}）。");
         return true;
     }
 

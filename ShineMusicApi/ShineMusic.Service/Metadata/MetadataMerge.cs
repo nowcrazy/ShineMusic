@@ -160,5 +160,22 @@ public static class MetadataMerge
         Fill(item, "isrc", item.Isrc, tags.Isrc, string.IsNullOrWhiteSpace(item.Isrc), v => item.Isrc = v, "embedded");
         Fill(item, "cover", item.ArtworkStorageKey, tags.ArtworkStorageKey, string.IsNullOrWhiteSpace(item.ArtworkStorageKey), v => item.ArtworkStorageKey = v, "embedded");
         Fill(item, "lyrics", item.Lyrics, tags.Lyrics, string.IsNullOrWhiteSpace(item.Lyrics), v => item.Lyrics = v, "embedded");
+        ApplyFileNameFallback(item);
+    }
+
+    /// <summary>Use the uploaded display name, never the quarantine UUID, to fill absent identity tags.</summary>
+    public static void ApplyFileNameFallback(LibraryImportItem item)
+    {
+        var name = Path.GetFileNameWithoutExtension(item.DisplayName.Replace('\\', '/').Split('/').Last()).Trim();
+        var separator = name.IndexOf(" - ", StringComparison.Ordinal);
+        if (separator <= 0 || separator + 3 >= name.Length) return;
+        var artist = name[..separator].Trim();
+        var title = name[(separator + 3)..].Trim();
+        if (artist.Length == 0 || title.Length == 0) return;
+        if (string.IsNullOrWhiteSpace(item.Title) && !Locked(item, "title"))
+            Fill(item, "title", item.Title, title, true, value => item.Title = value, "filename");
+        if (List(item.ArtistsJson).Length == 0 && !Locked(item, "artists"))
+            Fill(item, "artists", Array.Empty<string>(), new[] { artist }, true,
+                value => item.ArtistsJson = JsonSerializer.Serialize(value), "filename");
     }
 }

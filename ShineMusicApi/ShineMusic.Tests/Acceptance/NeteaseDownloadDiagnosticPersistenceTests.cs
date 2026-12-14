@@ -234,21 +234,17 @@ public sealed class SourceDownloadDiagnosticPersistenceTests
             string providerTrackId, IReadOnlyList<AudioQualityLevel> qualityChain, Action<AudioUrlResolveDiagnostic> diagnostic,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            var resolver = new HttpAudioUrlResolver(http);
             var failures = new List<AudioUrlResolutionException>();
             var count = 0;
             try
             {
                 foreach (var path in paths)
                 {
-                    var endpoint = new HttpAudioUrlEndpointOptions
-                        { Enabled = true, Url = "https://resolver.example.test/" + path };
                     var resolverId = "custom:" + path;
                     SourceDownloadInfo? candidate;
                     try
                     {
-                        candidate = await resolver.ResolveAsync(new AudioUrlResolveRequest(Provider, providerTrackId,
-                            "320", resolverId, endpoint, 5, Diagnostic: value => diagnostic(value with { ResolverId = resolverId })), cancellationToken);
+                        candidate = await ResolveScriptedCandidateAsync(path, providerTrackId, resolverId, diagnostic, cancellationToken);
                     }
                     catch (AudioUrlResolutionException failure)
                     {
@@ -266,6 +262,46 @@ public sealed class SourceDownloadDiagnosticPersistenceTests
             finally
             {
                 diagnostic(new("resolution", count == 0 ? "no_candidates" : "candidates", CandidateCount: count));
+            }
+        }
+
+        // This fixture exercises durable task diagnostics, independently of any production source protocol.
+        private async Task<SourceDownloadInfo?> ResolveScriptedCandidateAsync(string path, string trackId,
+            string resolverId, Action<AudioUrlResolveDiagnostic> diagnostic, CancellationToken cancellationToken)
+        {
+            using var client = http.CreateClient("scripted-diagnostic-provider");
+            HttpResponseMessage response;
+            try
+            {
+                response = await client.GetAsync("https://resolver.example.test/" + path, cancellationToken);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                diagnostic(new("resolution", "timeout", ResolverId: resolverId));
+                throw new AudioUrlResolutionException("resolver_timeout", resolverId, true);
+            }
+            using (response)
+            {
+                if (!response.IsSuccessStatusCode)
+                {
+                    diagnostic(new("resolver_http", "http_error", (int)response.StatusCode, ResolverId: resolverId));
+                    throw AudioUrlResolutionException.FromStatus(response.StatusCode, resolverId,
+                        AudioUrlResolutionException.ReadRetryAfter(response, DateTimeOffset.UtcNow));
+                }
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                if (!document.RootElement.TryGetProperty("url", out var value)
+                    || value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()))
+                {
+                    diagnostic(new("resolution", "empty_or_invalid_url", ResolverId: resolverId));
+                    return null;
+                }
+                diagnostic(new("resolution", "candidate", ResolverId: resolverId));
+                return new SourceDownloadInfo(value.GetString()!, "mp3", false, 320, SourceQualities.High)
+                {
+                    ResolverId = resolverId,
+                    ResourceId = $"{Provider}:{trackId}:320",
+                    UseIsolatedDownloadClient = true
+                };
             }
         }
     }

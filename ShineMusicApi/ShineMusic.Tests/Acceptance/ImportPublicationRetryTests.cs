@@ -65,7 +65,7 @@ public sealed class ImportPublicationRetryTests
         var pending = new UserPlaylistPendingTrack
         {
             PlaylistId = playlist.Id, Title = item.Title!, ArtistsJson = item.ArtistsJson,
-            AlbumTitle = candidate, SourcePlatform = "test", Status = "downloading",
+            AlbumTitle = candidate, DurationMs = checked((int?)task.ExpectedDurationMs), SourcePlatform = "test", Status = "downloading",
             DownloadTaskId = task.Id, SortOrder = 7
         };
         await f.Db.Insertable(playlist).ExecuteCommandAsync();

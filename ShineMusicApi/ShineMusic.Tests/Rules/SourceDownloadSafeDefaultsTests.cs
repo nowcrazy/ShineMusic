@@ -30,12 +30,8 @@ public sealed class SourceDownloadSafeDefaultsTests
         foreach (var name in new[] { "Netease", "Migu", "Kuwo", "Kugou", "Qq", "Qishui", "Qianqian", "Audius", "Jamendo", "Bilibili", "Bodian" })
             Assert.Null(typeof(SourceDownloadOptions).GetProperty(name));
         Assert.Null(typeof(YtDlpSourceOptions).GetProperty("Enabled"));
-        var endpoint = new HttpAudioUrlEndpointOptions();
-        Assert.False(endpoint.Enabled);
-        Assert.Null(endpoint.Url);
-        Assert.Equal(AudioUrlEndpointTypes.HttpJson, endpoint.Type);
-        Assert.Empty(endpoint.Headers);
-        Assert.Empty(endpoint.DownloadHeaders);
+        foreach (var name in new[] { "PotPluginDir", "PotServerHome", "PlayerClients" })
+            Assert.Null(typeof(YtDlpSourceOptions).GetProperty(name));
     }
 
     [Fact]

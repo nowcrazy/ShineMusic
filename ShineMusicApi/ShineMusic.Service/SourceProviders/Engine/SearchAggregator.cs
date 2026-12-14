@@ -12,6 +12,7 @@
 // 本类**不做任何曲目身份判定**，匹配一律走 TrackIdentityMatcher.Evaluate（唯一决策点）。
 
 using ShineMusic.Service.SourceDownload;
+using ShineMusic.Model.Contracts;
 using ShineMusic.Service.SourceProviders.Abstractions;
 
 namespace ShineMusic.Service.SourceProviders.Engine;
@@ -21,6 +22,44 @@ public interface ISearchAggregator
 {
     /// <summary>V2 Registry 的 provider 快照（含被禁用的，供管理端提示与启动校验使用）。</summary>
     IReadOnlyList<ProviderDescriptor> Providers { get; }
+
+    /// <summary>平台编号空间别名（例如 netease）可选中独立搜索角色，结果仍使用真实角色名。</summary>
+    IReadOnlyList<string> GetSearchProviderNames(string providerOrNamespace)
+    {
+        var named = Providers.FirstOrDefault(item => string.Equals(item.ProviderName, providerOrNamespace, StringComparison.OrdinalIgnoreCase));
+        if (named is not null && named.Declares(ProviderCapability.Search))
+            return named.ConfigEnabled && named.SearchEnabled ? [named.ProviderName] : [];
+        var idNamespace = named?.TrackIdNamespace?.Trim() ?? providerOrNamespace.Trim();
+        return Providers.Where(item => item.ConfigEnabled && item.SearchEnabled && item.Declares(ProviderCapability.Search)
+                && (string.Equals(item.ProviderName, providerOrNamespace, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(string.IsNullOrWhiteSpace(item.TrackIdNamespace) ? item.ProviderName : item.TrackIdNamespace.Trim(),
+                        idNamespace, StringComparison.OrdinalIgnoreCase)))
+            .Select(item => item.ProviderName).ToArray();
+    }
+
+    /// <summary>仅明确共享编号空间的下载源可以直接接收此来源的曲目编号。</summary>
+    IReadOnlyList<ProviderDescriptor> GetDownloadProviders(string sourceProvider)
+    {
+        var source = Providers.FirstOrDefault(item =>
+            string.Equals(item.ProviderName, sourceProvider, StringComparison.OrdinalIgnoreCase));
+        if (source is null) return [];
+        var idNamespace = string.IsNullOrWhiteSpace(source.TrackIdNamespace)
+            ? source.ProviderName : source.TrackIdNamespace.Trim();
+        return Providers.Where(item => item.ConfigEnabled && item.DownloadEnabled
+                && item.Declares(ProviderCapability.Resolve)
+                && string.Equals(string.IsNullOrWhiteSpace(item.TrackIdNamespace)
+                    ? item.ProviderName : item.TrackIdNamespace.Trim(), idNamespace, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(item => string.Equals(item.ProviderName, sourceProvider, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(item => item.Priority).ToArray();
+    }
+
+    /// <summary>搜索结果保留歌曲身份，仅将任务归属映射到共享编号空间的下载实现。</summary>
+    IReadOnlyList<SourceSearchResult> RouteDownloadCandidates(SourceSearchResult candidate) =>
+        GetDownloadProviders(candidate.Provider).Select(provider => candidate with { Provider = provider.ProviderName }).ToArray();
+
+    /// <summary>管理端快照使用同一编号空间规则，不把无关平台的同字符串编号当成同曲。</summary>
+    IReadOnlyList<SourceSearchItemDto> RouteDownloadCandidates(SourceSearchItemDto candidate) =>
+        GetDownloadProviders(candidate.Provider).Select(provider => candidate with { Provider = provider.ProviderName }).ToArray();
 
     /// <summary>
     /// 并发搜索 V2 注册且可调度（配置 / 能力 / 健康三维放行）的搜索 provider。
@@ -108,7 +147,8 @@ public sealed class SearchAggregator : ISearchAggregator
 
         IReadOnlySet<string>? filter = providerNames is null
             ? null
-            : new HashSet<string>(providerNames, StringComparer.OrdinalIgnoreCase);
+            : new HashSet<string>(providerNames.SelectMany(name =>
+                ((ISearchAggregator)this).GetSearchProviderNames(name)), StringComparer.OrdinalIgnoreCase);
         var take = Math.Clamp(maxResultsPerProvider, 1, 50);
         var calls = await _orchestrator.SearchAsync(keyword, filter, cancellationToken).ConfigureAwait(false);
 

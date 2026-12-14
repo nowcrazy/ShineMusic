@@ -20,7 +20,7 @@ namespace ShineMusic.Tests.Integration;
 [Collection(ApiIntegrationCollection.Name)]
 public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
 {
-    private const int ExpectedOperationCount = 186;
+    private const int ExpectedOperationCount = 198;
     private static readonly Guid MissingId = Guid.Parse("77777777-7777-7777-7777-777777777777");
     private readonly ApiTestHost _host;
 
@@ -107,6 +107,23 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
     {
         var operation = Assert.Single(ApiRouteCatalog.Operations, operation => operation.Method == method && operation.Path == path);
 
+        Assert.True(operation.RequiresAuthentication);
+        Assert.True(operation.RequiresAdmin);
+        Assert.Equal(RoleNames.Admin, operation.RequiredRoles);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/v1/admin/library/import-items/rematch-publish")]
+    [InlineData("GET", "/api/v1/admin/catalog-mappings")]
+    [InlineData("GET", "/api/v1/admin/catalog-mappings/historical-candidates")]
+    [InlineData("POST", "/api/v1/admin/catalog-mappings/confirm")]
+    [InlineData("POST", "/api/v1/admin/catalog-mappings/{mappingId}/revoke")]
+    [InlineData("POST", "/api/v1/admin/tracks/backfill-metadata/preview")]
+    [InlineData("POST", "/api/v1/admin/tracks/backfill-metadata/apply")]
+    [InlineData("POST", "/api/v1/admin/tracks/backfill-metadata/rollback")]
+    public void Catalog_and_import_maintenance_require_an_administrator(string method, string path)
+    {
+        var operation = Assert.Single(ApiRouteCatalog.Operations, operation => operation.Method == method && operation.Path == path);
         Assert.True(operation.RequiresAuthentication);
         Assert.True(operation.RequiresAdmin);
         Assert.Equal(RoleNames.Admin, operation.RequiredRoles);
@@ -220,6 +237,11 @@ public sealed class ApiEndpointCoverageTests : IClassFixture<ApiTestHost>
 
     private static void AssertJsonErrorWhenPresent(HttpResponseMessage response, string method, string path)
     {
+        if (method == "HEAD")
+        {
+            Assert.Empty(response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult());
+            return;
+        }
         if (response.Content.Headers.ContentType?.MediaType?.Contains("json", StringComparison.OrdinalIgnoreCase) != true)
             return;
         var body = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();

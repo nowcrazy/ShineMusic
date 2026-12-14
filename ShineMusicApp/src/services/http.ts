@@ -4,8 +4,7 @@
  * 四大机制：
  * 1. baseURL 解析（resolveUrl）：
  *    - H5 开发环境默认使用相对路径，由 Vite devServer 代理转发到后端，天然避免浏览器跨域；
- *    - App / 小程序等非 H5 环境没有 devServer 代理，必须通过构建期环境变量
- *      VITE_API_BASE_URL 配置后端绝对地址进行直连，未配置时仅告警并返回相对路径；
+ *    - App 直连内置或用户自定义的服务器，正式包只接受 HTTPS。
  * 2. 鉴权头注入：默认每个请求附带 `Authorization: Bearer <accessToken>`，
  *    匿名接口（首页、目录、能力开关等）在调用时显式传入 withAuth = false；
  * 3. 401 单飞刷新与重试队列：收到 401 时调用 session 模块注册的 refreshHandler；
@@ -25,7 +24,7 @@ import { ApiErrorDetailContract, parseApiErrorResponse, parseApiResponse, type A
 /** 后端 API 统一版本前缀，所有业务路径均以此开头，与后端路由 /api/v1 对齐 */
 export const API_PREFIX = '/api/v1'
 /**
- * 后端基础地址（构建期内置）：由 vite.config.ts 从仓库根目录 config/hosts.json 统一注入 __SM_API_BASE__；
+ * 后端基础地址由 vite.config.ts 注入，发布包可用 SM_APP_RELEASE_ORIGIN 指定；
  * 为空串时 H5 走相对路径 + devServer 代理。
  * VITE_API_BASE_URL 仅作为兜底（特殊场景手动覆盖用），日常不要再改它。
  * 实际请求地址取 currentApiBase()：用户在设置页自定义的地址优先于构建期内置值。
@@ -35,19 +34,22 @@ export const API_BASE_URL: string =
 
 /** 用户自定义服务器地址的本地存储键（设置页写入；删除该键即恢复内置地址） */
 export const SERVER_BASE_STORAGE_KEY = 'sm-server-base'
+export const requireHttps = typeof __SM_REQUIRE_HTTPS__ !== 'undefined' && __SM_REQUIRE_HTTPS__
 
-/** 规范化服务器地址：去空白与尾部斜杠，未带协议时补 http:// */
-function normalizeServerBase(raw: string): string {
+/** 正式版手输域名默认 HTTPS，升级前保存的无协议地址不能自动迁移到新来源。 */
+function normalizeServerBase(raw: string, fromStorage = false): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
-  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`
+  if (requireHttps && fromStorage && !/^https:\/\//i.test(trimmed)) return ''
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `${requireHttps ? 'https' : 'http'}://${trimmed}`
   let parsed: HttpUrl
   try {
     parsed = parseHttpUrl(candidate)
   } catch {
     throw new Error(t('services.invalidServerAddress'))
   }
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password ||
+  if ((requireHttps ? parsed.protocol !== 'https:' : !['http:', 'https:'].includes(parsed.protocol)) ||
+      parsed.username || parsed.password ||
       (parsed.pathname !== '/' && parsed.pathname !== '') || parsed.search || parsed.hash) {
     throw new Error(t('services.serverOriginOnly'))
   }
@@ -58,7 +60,7 @@ function normalizeServerBase(raw: string): string {
 let overrideBase = ''
 try {
   const saved = uni.getStorageSync(SERVER_BASE_STORAGE_KEY)
-  if (typeof saved === 'string' && saved.trim()) overrideBase = normalizeServerBase(saved)
+  if (typeof saved === 'string' && saved.trim()) overrideBase = normalizeServerBase(saved, true)
 } catch {
   // 本地存储不可用时静默降级，走构建期内置地址
 }

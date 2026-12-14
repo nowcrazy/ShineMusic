@@ -13,8 +13,11 @@
  * - POST   /import-items/bulk-review      （批量审核：通过 / 拒绝多个条目）
  */
 import type { ApiPageResult } from '@/types/music'
+import { watch } from 'vue'
+import { sessionGeneration } from './session'
+import { newImportUploadKey, planImportUploadBatches, sendImportUploadBatches } from './import-upload-batches'
 import type {
-  ApiBulkPublishResult,
+  ApiBulkPublishResult, ApiEnrichImportItemResult,
   ApiImportScoreBreakdown,
   ApiImportPublicationRetry,
   ApiLibraryImportItemWithUploader,
@@ -25,15 +28,17 @@ import type {
 } from '@/types/api.generated'
 import { t } from '@/locale'
 import { getAccessToken } from './tokens'
-import { API_PREFIX, http, resolveUrl } from './http'
+import { API_PREFIX, assertSessionRevisionCurrent, captureSessionRevision, http, request, resolveUrl } from './http'
 import { uploadMultipart } from './files'
 import {
-  ApiBulkPublishResultContract, ApiBulkReviewItemResultContract, ApiImportMetadataContract,
+  ApiBulkPublishResultContract, ApiImportDiagnosisContract, ApiBulkReviewItemResultContract, ApiImportMetadataContract,
   ApiImportPublicationRetryContract, ApiImportScoreBreakdownContract, ApiImportSourceFileContract,
   ApiImportTranscodeContract, ApiLibraryImportItemContract, ApiLibraryImportItemWithUploaderContract,
   ApiImportRescoreResultContract, ApiPageResultContract, ApiPublishImportItemResultContract, ApiSongRequestMatchContract,
   contract, type ApiContract,
 } from '@/types/api.validation.generated'
+
+export type EnrichResult = Omit<ApiEnrichImportItemResult, 'item'> & { item: LibraryImportItem }
 
 /** 导入源文件信息 */
 export interface ImportSourceFile {
@@ -154,8 +159,9 @@ const bulkReviewContract = contract.object<BulkReviewResult>({
   total: { contract: contract.number }, success: { contract: contract.number },
   results: { contract: contract.array(ApiBulkReviewItemResultContract) },
 })
-const enrichResultContract = contract.object<{ item: LibraryImportItem; filled: string[] }>({
+const enrichResultContract = contract.object<EnrichResult>({
   item: { contract: importItemContract }, filled: { contract: contract.array(contract.string) },
+  diagnosis: { contract: contract.nullable(ApiImportDiagnosisContract), optional: true },
 })
 const unlinkResultContract: ApiContract<LibraryImportItem | void> = {
   check(value, path) {
@@ -229,11 +235,51 @@ export async function uploadImportFiles(filePaths: string[], songRequestId?: str
  * @param songRequestId 可选：关联的点歌需求 id
  * @returns 新建的导入批次
  */
-export async function uploadImportFilesBatch(files: File[], songRequestId?: string): Promise<LibraryImportBatch> {
+export async function uploadImportFilesBatch(
+  files: File[], songRequestId?: string, revision = captureSessionRevision(), idempotencyKey = newImportUploadKey(),
+): Promise<LibraryImportBatch> {
   if (files.length === 0) throw new Error(t('services.selectAtLeastOneFile'))
   return uploadMultipart(`${API_PREFIX}/admin/library/imports`, importBatchContract, files.map(file => ({
     field: 'files', source: file, filename: file.name,
-  })), songRequestId ? { songRequestId } : {})
+  })), songRequestId ? { songRequestId } : {}, revision, undefined, idempotencyKey)
+}
+
+// A network outage can unmount the entire authenticated UI until the session is restored.
+// Keep the exact unconfirmed batches in memory only, scoped to the original login/server.
+interface PendingImportUpload {
+  revision: number
+  songRequestId?: string
+  batches: { files: File[]; key: string }[]
+}
+let pending: PendingImportUpload | undefined
+export function discardPendingImportUpload() { pending = undefined }
+watch(sessionGeneration, discardPendingImportUpload, { flush: 'sync' })
+
+export function getPendingImportUpload() {
+  if (pending && pending.revision === captureSessionRevision()) {
+    return { files: pending.batches.flatMap(batch => batch.files), songRequestId: pending.songRequestId }
+  }
+}
+
+/** Automatically split large selections while keeping each audio/lyric pair together. */
+export async function uploadImportFilesBatches(files: File[], songRequestId?: string, progress?: (completed: number, total: number) => void) {
+  const revision = captureSessionRevision()
+  const retry = getPendingImportUpload()
+  const selection = new Set(files)
+  // Pairing may reorder files relative to the picker. Match by File identity, never name/size.
+  if (!pending || !retry || retry.songRequestId !== songRequestId || retry.files.length !== files.length ||
+      !retry.files.every(file => selection.has(file))) {
+    discardPendingImportUpload()
+    pending = { revision, songRequestId, batches: planImportUploadBatches(files).map(files => ({ files, key: newImportUploadKey() })) }
+  }
+  const attempt = pending
+  const result = await sendImportUploadBatches(attempt.batches.map(batch => batch.files),
+    (batch, index) => uploadImportFilesBatch(batch, songRequestId, revision, attempt.batches[index].key), progress)
+  assertSessionRevisionCurrent(revision)
+  if (pending === attempt) {
+    pending = result.remaining.length ? { ...attempt, batches: attempt.batches.slice(result.completed.length) } : undefined
+  }
+  return result
 }
 
 /**
@@ -402,6 +448,17 @@ export async function bulkPublishCandidates(threshold?: number): Promise<ApiBulk
   )
 }
 
+/** 显式重新匹配并校验全部待入库条目；不受页面筛选、分页和选中项限制。 */
+export async function rematchPublishImportItems(): Promise<ApiBulkPublishResult> {
+  return request<ApiBulkPublishResult>(
+    'POST',
+    `${API_PREFIX}/admin/library/import-items/rematch-publish`,
+    ApiBulkPublishResultContract,
+    undefined,
+    { timeoutMs: 15 * 60 * 1000 },
+  )
+}
+
 /**
  * 批量审核导入条目：一次请求对多个条目执行「通过」或「拒绝」。
  * - approve：置为元数据已审核 + ready_to_publish
@@ -417,13 +474,13 @@ export async function bulkReviewImportItems(payload: BulkReviewPayload): Promise
 }
 
 /**
- * 一键补全：调度歌词链（LRCLIB/酷狗/咪咕）+ iTunes 元数据，只补空字段。
+ * 一键补全先读取可复用的本地资料，再按缺项查询来源。
  * 返回更新后的条目与本次补齐的字段清单（lyrics/album/genres/releaseYear/cover/...）。
  */
 export async function enrichImportItem(
   itemId: string,
-): Promise<{ item: LibraryImportItem; filled: string[] }> {
-  return http.post<{ item: LibraryImportItem; filled: string[] }>(
+): Promise<EnrichResult> {
+  return http.post<EnrichResult>(
     `${API_PREFIX}/admin/library/import-items/${itemId}/enrich`,
     enrichResultContract,
   )

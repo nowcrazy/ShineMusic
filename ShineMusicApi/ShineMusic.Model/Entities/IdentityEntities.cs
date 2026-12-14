@@ -273,6 +273,9 @@ public sealed class UserPlaylistPendingTrack
     /// <summary>关联的音源下载任务 Id（可空，未找到可用源时为空）。</summary>
     [SugarColumn(IsNullable = true)]
     public Guid? DownloadTaskId { get; set; }
+    /// <summary>搜索处理权标识，超时接管时替换，旧轮不得写回。</summary>
+    [SugarColumn(IsNullable = true)]
+    public Guid? SearchAttemptId { get; set; }
     /// <summary>创建时间（UTC）。</summary>
     [SugarColumn(ColumnDataType = "timestamptz")]
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
@@ -314,6 +317,11 @@ public sealed class PlaylistDownloadQueueItem
     public string Status { get; set; } = "pending";
     [SugarColumn(IsNullable = true)]
     public Guid? DownloadTaskId { get; set; }
+    /// <summary>入队后命中可播放本地音频时复用的曲目，未复用时为空。</summary>
+    [SugarColumn(IsNullable = true)]
+    public Guid? ReusedTrackId { get; set; }
+    [SugarColumn(IsNullable = true)]
+    public Guid? SearchAttemptId { get; set; }
     [SugarColumn(ColumnDataType = "timestamptz")]
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
     [SugarColumn(ColumnDataType = "timestamptz")]

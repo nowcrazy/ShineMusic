@@ -10,6 +10,9 @@
     <Using Include="Microsoft.Extensions.Logging" />
     <!-- Link only the production matching path: no API host, database or concurrent service build. -->
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/ArtworkFetcher.cs" Link="ArtworkFetcher.cs" />
+    <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/MetadataLookupOptions.cs" Link="MetadataLookupOptions.cs" />
+    <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/MetadataRequestGate.cs" Link="MetadataRequestGate.cs" />
+    <Compile Include="../../ShineMusicApi/ShineMusic.Service/Media/IArtworkRenditionEncoder.cs" Link="IArtworkRenditionEncoder.cs" />
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/IdentityMetadataText.cs" Link="IdentityMetadataText.cs" />
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Media/SourceDownload/TrackIdentityMatcher.cs" Link="TrackIdentityMatcher.cs" />
   </ItemGroup>

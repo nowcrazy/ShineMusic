@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#10131a">
+  <title>页面无法打开 · Shine Music</title>
+  <style>
+    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #10131a; color: #f4f5f7; }
+    * { box-sizing: border-box; }
+    body { min-height: 100vh; min-height: 100dvh; margin: 0; display: grid; place-items: center; padding: 28px; }
+    main { width: min(100%, 420px); padding: 44px 28px; border: 1px solid #ffffff1a; border-radius: 28px; background: #ffffff09; text-align: center; }
+    .brand { color: #b9ed62; font-size: 14px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+    .code { margin: 30px 0 12px; color: #b9ed62; font-size: clamp(64px, 20vw, 88px); font-weight: 800; line-height: 1; letter-spacing: .08em; }
+    h1 { margin: 0; font-size: 23px; }
+    p { margin: 14px 0 28px; color: #b8bdc8; font-size: 15px; line-height: 1.7; }
+    button { min-height: 48px; padding: 0 26px; border: 0; border-radius: 999px; background: #b9ed62; color: #171b12; font: inherit; font-weight: 700; cursor: pointer; }
+    button:focus-visible { outline: 3px solid #f4f5f7; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand">Shine Music</div>
+    <div class="code" aria-label="404">404</div>
+    <h1 id="title">页面暂时无法打开</h1>
+    <p id="description">请检查网络连接后重试。</p>
+    <button id="retry" type="button" onclick="window.location.reload()">重新加载</button>
+  </main>
+  <script>
+    const language = (navigator.language || '').toLowerCase()
+    const copy = language.startsWith('ja')
+      ? ['ページを開けません', 'ネットワーク接続を確認して、もう一度お試しください。', '再読み込み']
+      : language.startsWith('en')
+        ? ['Page unavailable', 'Check your network connection and try again.', 'Try again']
+        : ['页面暂时无法打开', '请检查网络连接后重试。', '重新加载']
+    document.documentElement.lang = language.startsWith('ja') ? 'ja' : language.startsWith('en') ? 'en' : 'zh-CN'
+    document.getElementById('title').textContent = copy[0]
+    document.getElementById('description').textContent = copy[1]
+    document.getElementById('retry').textContent = copy[2]
+    document.title = `${copy[0]} · Shine Music`
+  </script>
+</body>
+</html>

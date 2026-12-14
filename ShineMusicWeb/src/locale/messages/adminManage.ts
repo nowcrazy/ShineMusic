@@ -32,7 +32,7 @@ export const adminManageMessages = {
       codeNoEmail: '注册码（未绑定邮箱）',
     },
     requestsAdmin: {
-      pageTitle: '需求管理',
+      pageTitle: '点歌需求',
       filterDeclined: '已拒绝',
       filterWithdrawn: '已撤回',
       empty: '暂无需求',

@@ -12,6 +12,9 @@ public sealed class SourceDownloadOptions
     /// <summary>仓库内 api-enhanced 源码服务的显式接入配置。</summary>
     public NeteaseEnhancedOptions NeteaseEnhanced { get; set; } = new();
 
+    /// <summary>管理员即时播放的显式跨源替代与验证缓存；不参与下载入库。</summary>
+    public PlaybackFallbackOptions PlaybackFallback { get; set; } = new();
+
     /// <summary>独立歌单元数据读取使用的 yt-dlp 桥接配置。</summary>
     public YtDlpSourceOptions YtDlp { get; set; } = new();
 
@@ -23,14 +26,13 @@ public sealed class SourceDownloadOptions
 
     /// <summary>
     /// 聚合搜索的单源预算（秒）：任一源超过该时长即放弃该源（标注 providerErrors 超时），
-    /// 其余源的结果照常返回；防止个别源（如不可达的 YouTube）挂起拖垮整体响应。默认 25 秒。
+    /// 其余源的结果照常返回，防止单个不可达源拖住整体响应。默认 25 秒。
     /// </summary>
     public int SearchBudgetSeconds { get; set; } = 25;
 
     /// <summary>
     /// 歌单批量补齐（后台 worker）的单源预算（秒）。默认 8 秒。
-    /// 批量补齐是「几百首排队」场景，追求吞吐而非单曲最优：预算收紧后慢源（如 yt-dlp 30s 超时）
-    /// 会被快速放弃，改由下载阶段的换源机制兜底，避免一首歌把整轮补齐拖住。
+    /// 批量补齐是「几百首排队」场景；预算收紧后及时跳过慢源，避免单曲拖住整轮补齐。
     /// </summary>
     public int BackfillSearchBudgetSeconds { get; set; } = 8;
 
@@ -89,56 +91,6 @@ public sealed class ScoreWeightsOptions
     public bool AllNonNegative => Title >= 0 && Lyrics >= 0 && Artists >= 0 && Album >= 0 && Duration >= 0 && Region >= 0 && ReleaseYear >= 0 && Artwork >= 0;
 }
 
-/// <summary>通用音频解析端点协议。</summary>
-public static class AudioUrlEndpointTypes
-{
-    /// <summary>显式配置的单步 GET/POST JSON 解析端点。</summary>
-    public const string HttpJson = "http-json";
-}
-
-/// <summary>有限 HTTP/JSON 协议的音频地址解析配置；默认关闭，不增加外部请求。</summary>
-public class HttpAudioUrlEndpointOptions
-{
-    /// <summary>该端点是否启用。通用端点需显式开启。</summary>
-    public bool Enabled { get; set; }
-
-    /// <summary>稳定的解析来源标识；不得放入 URL、凭据或签名参数。</summary>
-    public string? Id { get; set; }
-
-    /// <summary>端点类型（见 <see cref="AudioUrlEndpointTypes"/>）。</summary>
-    public string Type { get; set; } = AudioUrlEndpointTypes.HttpJson;
-
-    /// <summary>完整 URL 模板，支持 {id}/{level}/{provider} 占位符；须显式配置。</summary>
-    public string? Url { get; set; }
-
-    /// <summary>通用端点方法，仅允许 GET 或 POST。POST 只支持 JSON 对象。</summary>
-    public string Method { get; set; } = "GET";
-
-    /// <summary>POST JSON 字符串字段；值支持 {id}/{level}/{provider}，序列化时统一转义。</summary>
-    public Dictionary<string, string> Body { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>解析请求头；可配置普通 HTTP 请求头，禁止 Host/长度/连接等传输控制头。</summary>
-    public Dictionary<string, string> Headers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>后续音频 GET 所需请求头；不从解析响应自动复制敏感头。</summary>
-    public Dictionary<string, string> DownloadHeaders { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>音频 URL 的 JSON 路径，支持点分字段与数组下标，如 data[0].url。</summary>
-    public string ResponseUrlPath { get; set; } = "url";
-
-    /// <summary>可选容器字段的 JSON 路径。</summary>
-    public string? ResponseContainerPath { get; set; }
-
-    /// <summary>可选声明码率字段的 JSON 路径，单位 kbps。</summary>
-    public string? ResponseBitrateKbpsPath { get; set; }
-
-    /// <summary>可选过期时间字段的 JSON 路径，Unix 秒或 ISO 8601 UTC。</summary>
-    public string? ResponseExpiresAtPath { get; set; }
-
-    /// <summary>端点支持的音质参数；按允许音质档位调度，同档内保留配置顺序。</summary>
-    public string[] Levels { get; set; } = ["320", "192"];
-}
-
 /// <summary>独立歌单元数据读取使用的 yt-dlp 子进程桥接配置。</summary>
 public sealed class YtDlpSourceOptions
 {
@@ -164,29 +116,9 @@ public sealed class YtDlpSourceOptions
     /// </summary>
     public string JsRuntimes { get; set; } = "node";
 
-    /// <summary>
-    /// bgutil PO Token 插件目录（传给 yt-dlp --plugin-dirs）。YouTube CDN 直链 403 时需要 POT；
-    /// 目录不存在则跳过（优雅降级）。默认 ../tools/yt-dlp-plugins。
-    /// </summary>
-    public string PotPluginDir { get; set; } = "../tools/yt-dlp-plugins";
-
-    /// <summary>
-    /// bgutil POT 生成脚本的 server 目录（传给 youtubepot-bgutilscript:server_home）。
-    /// 目录不存在则跳过。默认 ../tools/bgutil-pot/server（需先 npm ci 再 npx tsc 编译）。
-    /// </summary>
-    public string PotServerHome { get; set; } = "../tools/bgutil-pot/server";
-
-    /// <summary>
-    /// YouTube 下载用的 player_client 列表（逗号分隔，作为独立 --extractor-args 传递）。
-    /// 默认客户端不会触发 POT 流程导致 CDN 403；mweb 会触发 gvs POT 请求。留空用 yt-dlp 默认集。
-    /// </summary>
-    public string PlayerClients { get; set; } = "mweb,web_music";
-
-    /// <summary>单次搜索子进程超时（秒）：scsearch 每条约 7s（实测 5 条 44s），放宽到 120s 覆盖默认 limit=20 的最坏情况。</summary>
+    /// <summary>歌单元数据解析子进程超时（秒），默认 120s；保留旧配置键以兼容已有部署。</summary>
     public int SearchTimeoutSeconds { get; set; } = 120;
 
-    /// <summary>单曲元数据抓取超时（秒），默认 30s。</summary>
-    public int MetadataTimeoutSeconds { get; set; } = 30;
 }
 
 /// <summary>下载行为限制。</summary>

@@ -1,0 +1,29 @@
+@baseUrl = http://127.0.0.1:5192
+
+### Host health
+GET {{baseUrl}}/health
+
+### Search concert items (not a studio song catalogue)
+GET {{baseUrl}}/search?query=Mogwai&limit=5
+
+### List original public FLAC files
+GET {{baseUrl}}/items/mogwai1996-04-26.flacf
+
+### Download and validate a complete file (201 only after verification)
+POST {{baseUrl}}/downloads
+Content-Type: application/json
+
+{
+  "identifier": "mogwai1996-04-26.flacf",
+  "fileName": "mogwai1996-04-26t03.flac"
+}
+
+### Replace ID with the id returned from POST
+GET {{baseUrl}}/downloads/00000000000000000000000000000000/file
+Range: bytes=0-1023
+
+### Invalid path (400)
+POST {{baseUrl}}/downloads
+Content-Type: application/json
+
+{"identifier":"mogwai1996-04-26.flacf","fileName":"../secret.flac"}

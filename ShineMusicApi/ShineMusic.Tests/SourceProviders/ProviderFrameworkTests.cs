@@ -3,9 +3,13 @@
 
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using ShineMusic.Api.Extensions;
 using ShineMusic.Model.Options;
+using ShineMusic.Model.Ports;
+using ShineMusic.Service;
 using ShineMusic.Service.SourceDownload;
 using ShineMusic.Service.SourceProviders.Abstractions;
 using ShineMusic.Service.SourceProviders.Adapters;
@@ -18,6 +22,32 @@ public sealed class ProviderFrameworkTests
 {
     private static IOptions<SourceDownloadOptions> Wrap(SourceDownloadOptions options) =>
         Microsoft.Extensions.Options.Options.Create(options);
+
+    private static void AddOfflinePlaybackDependencies(IServiceCollection services)
+    {
+        services.AddSingleton<IMediaTranscoder, UnexpectedMediaTranscoder>();
+        services.AddSingleton<IHostEnvironment>(new OfflineEnvironment());
+        services.AddSingleton<IOptions<FfmpegOptions>>(Options.Create(new FfmpegOptions()));
+        services.AddSingleton<FfmpegMediaService>();
+    }
+
+    private sealed class UnexpectedMediaTranscoder : IMediaTranscoder
+    {
+        public Task<MediaProbe> ProbeAsync(string sourcePath, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Provider registration tests must not probe audio.");
+
+        public Task TranscodeToAacAsync(string sourcePath, string destinationPath, int bitrateKbps,
+            CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Provider registration tests must not transcode audio.");
+    }
+
+    private sealed class OfflineEnvironment : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = "Testing";
+        public string ApplicationName { get; set; } = "ShineMusic.Tests";
+        public string ContentRootPath { get; set; } = Path.GetTempPath();
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
 
     // ─────────────────────── Registry：发现 / 能力索引 / 优先级 ───────────────────────
 
@@ -174,11 +204,12 @@ public sealed class ProviderFrameworkTests
     }
 
     [Fact]
-    public void Api_module_registers_one_disabled_enhanced_provider_and_shares_singletons()
+    public void Api_module_registers_three_disabled_single_role_providers_and_shares_singletons()
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(Wrap(FrameworkFixtures.Options()));
+        AddOfflinePlaybackDependencies(services);
         services.AddShineMusicProviderFrameworkModule();
         using var serviceProvider = services.BuildServiceProvider();
 
@@ -187,16 +218,26 @@ public sealed class ProviderFrameworkTests
         Assert.Equal("netease", source.Provider);
         Assert.False(source.IsEnabled);
         Assert.False(serviceProvider.GetRequiredService<IOptions<SourceDownloadOptions>>().Value.NeteaseEnhanced.Enabled);
-        var adapter = Assert.IsType<NeteaseEnhancedProviderAdapter>(Assert.Single(serviceProvider.GetServices<IMusicProvider>()));
+        var providers = serviceProvider.GetServices<IMusicProvider>().ToArray();
+        Assert.Equal(3, providers.Length);
+        var adapter = Assert.IsType<NeteaseEnhancedProviderAdapter>(providers[0]);
+        Assert.IsType<NeteaseSearchProvider>(providers[1]);
+        Assert.IsType<NeteaseMetadataProvider>(providers[2]);
         Assert.Same(serviceProvider.GetRequiredService<NeteaseEnhancedProviderAdapter>(), adapter);
         Assert.Equal("netease", adapter.ProviderName);
         Assert.False(adapter.IsConfigEnabled);
-        Assert.False(adapter.UsesVerifiedCapabilities);
+        Assert.False(((IMusicProvider)adapter).UsesVerifiedCapabilities);
         Assert.False(string.IsNullOrWhiteSpace(adapter.ConfigDisabledReason));
-        Assert.Same(source, typeof(LegacySourceProviderAdapter)
-            .GetProperty("Legacy", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(adapter));
+        Assert.All(providers, provider =>
+        {
+            Assert.Equal("netease", provider.TrackIdNamespace);
+            Assert.Equal("netease", provider.PolicyName);
+            Assert.Equal(1, new[] { typeof(IMusicSearchProvider), typeof(IMusicMetadataProvider), typeof(IMusicDownloadProvider) }
+                .Count(capability => capability.IsInstanceOfType(provider)));
+        });
         var registry = serviceProvider.GetRequiredService<ProviderRegistry>();
-        var descriptor = Assert.Single(registry.List());
+        Assert.Equal(3, registry.List().Count);
+        var descriptor = Assert.Single(registry.List(), item => item.ProviderName == "netease");
         Assert.Equal("netease", descriptor.ProviderName);
         Assert.False(descriptor.ConfigEnabled);
         Assert.Null(registry.Find("netease"));
@@ -206,6 +247,59 @@ public sealed class ProviderFrameworkTests
         Assert.NotNull(serviceProvider.GetRequiredService<ProviderOrchestrator>());
         Assert.Same(serviceProvider.GetRequiredService<ProviderHealthTracker>(),
             serviceProvider.GetRequiredService<ProviderHealthTracker>());
+    }
+
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, true)]
+    public void Netease_roles_inherit_existing_platform_policy_independently(bool metadata, bool search, bool download)
+    {
+        var options = FrameworkFixtures.Options(value =>
+        {
+            value.NeteaseEnhanced.Enabled = true;
+            value.NeteaseEnhanced.BaseUrl = "http://127.0.0.1:3001";
+            value.ProviderFramework.Providers["netease"] = new()
+            {
+                MetadataEnabled = metadata, SearchEnabled = search, DownloadEnabled = download, Priority = 17
+            };
+        });
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Wrap(options));
+        AddOfflinePlaybackDependencies(services);
+        services.AddShineMusicProviderFrameworkModule();
+        using var serviceProvider = services.BuildServiceProvider();
+        var registry = serviceProvider.GetRequiredService<ProviderRegistry>();
+
+        Assert.All(registry.List(), descriptor => Assert.Equal(17, descriptor.Priority));
+        Assert.Equal(metadata ? 1 : 0, registry.Resolve<IMusicMetadataProvider>(ProviderCapability.Metadata).Count);
+        Assert.Equal(search ? 1 : 0, registry.Resolve<IMusicSearchProvider>(ProviderCapability.Search).Count);
+        Assert.Equal(download ? 1 : 0, registry.Resolve<IMusicDownloadProvider>(ProviderCapability.Resolve).Count);
+    }
+
+    [Fact]
+    public void Explicit_role_policy_overrides_shared_platform_policy()
+    {
+        var options = FrameworkFixtures.Options(value =>
+        {
+            value.NeteaseEnhanced.Enabled = true;
+            value.NeteaseEnhanced.BaseUrl = "http://127.0.0.1:3001";
+            value.ProviderFramework.Providers["netease"] = new() { Enabled = false, Priority = 5 };
+            value.ProviderFramework.Providers["netease-search"] = new() { Enabled = true, Priority = 23 };
+        });
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Wrap(options));
+        AddOfflinePlaybackDependencies(services);
+        services.AddShineMusicProviderFrameworkModule();
+        using var serviceProvider = services.BuildServiceProvider();
+        var registry = serviceProvider.GetRequiredService<ProviderRegistry>();
+
+        Assert.Equal("netease-search", Assert.Single(registry.Resolve<IMusicSearchProvider>(ProviderCapability.Search)).ProviderName);
+        Assert.Equal(23, Assert.Single(registry.List(), descriptor => descriptor.ProviderName == "netease-search").Priority);
+        Assert.Empty(registry.Resolve<IMusicMetadataProvider>(ProviderCapability.Metadata));
+        Assert.Empty(registry.Resolve<IMusicDownloadProvider>(ProviderCapability.Resolve));
     }
 
     // ─────────────────────── 适配层：委托老实现、不制造第二条身份链 ───────────────────────

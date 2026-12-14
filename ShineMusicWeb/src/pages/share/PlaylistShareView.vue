@@ -143,7 +143,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="share-page">
     <header class="share-header">
-      <span class="brand"><span aria-hidden="true">♪</span> ShineMusic <small>歌单分享</small></span>
+      <span class="brand"><img src="/brand/shine-music-animated.svg" alt="" aria-hidden="true" /> ShineMusic <small>歌单分享</small></span>
       <div class="account">
         <span>{{ currentUser?.displayName || currentUser?.email }}</span>
         <el-button v-if="isAdmin" link @click="router.push('/dashboard')">管理后台</el-button>
@@ -252,7 +252,7 @@ onBeforeUnmount(() => {
 .share-page { min-height: 100%; display: flex; flex-direction: column; }
 .share-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding: 20px max(24px, calc((100vw - 1120px) / 2)); background: #fff; border-bottom: 1px solid var(--adm-border); }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; }
-.brand > span { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: white; background: var(--adm-primary); }
+.brand > img { display: block; flex: none; width: 34px; height: 34px; }
 .brand small { color: var(--adm-text-2); font-size: 13px; font-weight: 400; }
 .account { display: flex; align-items: center; gap: 12px; color: var(--adm-text-2); }
 .account > span { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

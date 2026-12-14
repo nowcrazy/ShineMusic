@@ -17,6 +17,7 @@ export async function uploadMultipart<T>(
   fields: Record<string, string> = {},
   revision = captureSessionRevision(),
   signal?: AbortSignal,
+  idempotencyKey?: string,
 ): Promise<T> {
   assertSessionRevisionCurrent(revision)
   assertAuthenticatedRequestAllowed()
@@ -28,6 +29,7 @@ export async function uploadMultipart<T>(
     assertSessionRevisionCurrent(revision)
     form.append(entry.field, file, entry.filename ?? (file instanceof File ? file.name : 'upload.bin'))
   }
-  const response = await fetchWithSession(url, { method: 'POST', body: form, signal }, revision)
+  const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined
+  const response = await fetchWithSession(url, { method: 'POST', body: form, signal, headers }, revision)
   return readJsonResponse(response, valueContract, revision)
 }

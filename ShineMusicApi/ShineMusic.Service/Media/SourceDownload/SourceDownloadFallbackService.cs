@@ -71,22 +71,14 @@ public sealed class SourceDownloadFallbackService(
         var candidates = searchAggregator.Providers
             .Where(descriptor => descriptor.ConfigEnabled
                 && descriptor.SearchEnabled
-                && descriptor.DownloadEnabled
-                && descriptor.Declares(ProviderCapability.Resolve)
                 && descriptor.Declares(ProviderCapability.Search)
-                && !string.Equals(descriptor.ProviderName, task.SourceProvider, StringComparison.OrdinalIgnoreCase))
+                && searchAggregator.GetDownloadProviders(descriptor.ProviderName).Any(download =>
+                    !string.Equals(download.ProviderName, task.SourceProvider, StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrWhiteSpace(targetProvider)
+                        || string.Equals(download.ProviderName, targetProvider.Trim(), StringComparison.OrdinalIgnoreCase))))
             .OrderByDescending(descriptor => descriptor.Priority)
             .Select(descriptor => descriptor.ProviderName)
             .ToList();
-        if (!string.IsNullOrWhiteSpace(targetProvider))
-        {
-            var matchedProvider = candidates.FirstOrDefault(name =>
-                string.Equals(name, targetProvider.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (matchedProvider is null)
-                return SwitchSourceResult.Fail(SwitchSourceFailureKind.ProviderUnavailable,
-                    $"Provider '{targetProvider}' is not available or enabled.");
-            candidates = [matchedProvider];
-        }
         if (candidates.Count == 0)
             return SwitchSourceResult.Fail(SwitchSourceFailureKind.ProviderUnavailable,
                 "No other enabled source providers are available to switch to.");
@@ -106,7 +98,11 @@ public sealed class SourceDownloadFallbackService(
                 continue;
             }
 
-            var matched = outcome.Results.FirstOrDefault(entry => MatchesCandidate(expectedTitle, primaryArtist, entry));
+            var matched = outcome.Results.SelectMany(searchAggregator.RouteDownloadCandidates)
+                .FirstOrDefault(entry => !string.Equals(entry.Provider, task.SourceProvider, StringComparison.OrdinalIgnoreCase)
+                    && (string.IsNullOrWhiteSpace(targetProvider)
+                        || string.Equals(entry.Provider, targetProvider.Trim(), StringComparison.OrdinalIgnoreCase))
+                    && MatchesCandidate(expectedTitle, primaryArtist, entry));
             if (matched is null)
                 continue;
 

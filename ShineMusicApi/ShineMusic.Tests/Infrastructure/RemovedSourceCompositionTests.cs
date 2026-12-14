@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using ShineMusic.Api.Controllers;
 using ShineMusic.Api.Extensions;
@@ -16,6 +17,8 @@ namespace ShineMusic.Tests.Infrastructure;
 
 public sealed class RemovedSourceCompositionTests
 {
+    private static readonly string[] ExpectedRoles = ["netease", "netease-search", "netease-metadata"];
+
     [Theory]
     [InlineData("netease")]
     [InlineData("migu")]
@@ -36,13 +39,17 @@ public sealed class RemovedSourceCompositionTests
         Assert.Equal("netease", source.Provider);
         Assert.False(source.IsEnabled);
         Assert.False(services.GetRequiredService<IOptions<SourceDownloadOptions>>().Value.NeteaseEnhanced.Enabled);
-        var provider = Assert.Single(services.GetServices<IMusicProvider>());
-        Assert.Equal("netease", provider.ProviderName);
-        Assert.False(provider.IsConfigEnabled);
+        var providers = services.GetServices<IMusicProvider>().ToArray();
+        Assert.Equal(ExpectedRoles, providers.Select(provider => provider.ProviderName));
+        Assert.All(providers, provider => Assert.False(provider.IsConfigEnabled));
         var registry = services.GetRequiredService<ProviderRegistry>();
-        var descriptor = Assert.Single(registry.List());
-        Assert.Equal("netease", descriptor.ProviderName);
-        Assert.False(descriptor.ConfigEnabled);
+        var descriptors = registry.List();
+        Assert.Equal(ExpectedRoles, descriptors.Select(descriptor => descriptor.ProviderName));
+        Assert.All(descriptors, descriptor =>
+        {
+            Assert.False(descriptor.ConfigEnabled);
+            Assert.Null(registry.Find(descriptor.ProviderName));
+        });
         Assert.Null(registry.Find(name));
         Assert.Empty(registry.Resolve<IMusicSearchProvider>(ProviderCapability.Search));
         Assert.Empty(registry.Resolve<IMusicMetadataProvider>(ProviderCapability.Metadata));
@@ -50,13 +57,17 @@ public sealed class RemovedSourceCompositionTests
         Assert.False(services.GetRequiredService<ProviderAccessService>().IsDownloadConfigured(name));
         Assert.False(services.GetRequiredService<ProviderAccessService>().IsDownloadConfigured("netease"));
         Assert.Empty(ProviderMetadataCatalog.ProviderNames);
-        var listed = Assert.Single(new SourceProvidersController().List(registry));
-        Assert.Equal("netease", listed.Provider);
-        Assert.False(listed.Enabled);
-        Assert.False(listed.Metadata.Enabled);
-        Assert.False(listed.Search.Enabled);
-        Assert.False(listed.Download.Enabled);
-        Assert.Empty(listed.MetadataFields);
+        var listed = new SourceProvidersController().List(registry);
+        Assert.Equal(ExpectedRoles, listed.Select(item => item.Provider));
+        Assert.All(listed, item =>
+        {
+            Assert.False(item.Enabled);
+            Assert.False(item.Metadata.Enabled);
+            Assert.False(item.Search.Enabled);
+            Assert.False(item.Download.Enabled);
+            Assert.Empty(item.MetadataFields);
+        });
+        Assert.Equal(0, services.GetRequiredService<NoNetworkHttpFactory>().RequestCount);
     }
 
     [Fact]
@@ -81,6 +92,8 @@ public sealed class RemovedSourceCompositionTests
         };
         var unavailable = await metadata.GetMetadata("netease", "123", registry, access, default);
         Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(unavailable).StatusCode);
+        var disabled = await metadata.GetMetadata("netease-metadata", "123", registry, access, default);
+        Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(disabled).StatusCode);
         Assert.Equal(0, services.GetRequiredService<NoNetworkHttpFactory>().RequestCount);
     }
 
@@ -96,7 +109,10 @@ public sealed class RemovedSourceCompositionTests
         }).Build();
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSingleton<IHostEnvironment>(new Acceptance.TestEnvironment { ContentRootPath = AppContext.BaseDirectory });
         services.Configure<SourceDownloadOptions>(configuration.GetSection(SourceDownloadOptions.SectionName));
+        services.AddShineMusicInfrastructurePorts();
         services.AddShineMusicMediaModule();
         services.AddSingleton<NoNetworkHttpFactory>();
         services.AddSingleton<IHttpClientFactory>(provider => provider.GetRequiredService<NoNetworkHttpFactory>());

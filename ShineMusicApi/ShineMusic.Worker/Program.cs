@@ -16,6 +16,7 @@
 //   # Web 侧：Worker__Mode=web dotnet run --project ShineMusicApi/ShineMusic.Api
 // =============================================================================
 
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -45,15 +46,17 @@ var host = Host.CreateDefaultBuilder(args)
     .ConfigureServices((context, services) =>
     {
         services.AddShineMusicOptions(context.Configuration, context.HostingEnvironment);
-        // Media Worker 固定只跑媒体组；Web 进程用 Worker:Mode=web 跑其余 3 个任务。
-        services.AddShineMusicInfrastructure(context.Configuration, HostedServiceMode.MediaOnly);
+        // Media Worker 固定只跑媒体组，API 用 Worker:Mode=web 承载非媒体组。
+        services.AddShineMusicInfrastructure(context.Configuration, context.HostingEnvironment.EnvironmentName,
+            HostedServiceMode.MediaOnly);
         services.AddShineMusicApplicationServices();
     })
     .Build();
 
 host.Services.GetRequiredService<ILoggerFactory>()
     .CreateLogger("Worker.Startup")
-    .LogInformation("ShineMusic Media Worker starting | ContentRoot={ContentRoot} | Mode=MediaOnly", apiContentRoot);
+    .LogInformation("ShineMusic Media Worker starting | ContentRoot={ContentRoot} | Mode=MediaOnly | Cache={Cache}",
+        apiContentRoot, host.Services.GetRequiredService<IDistributedCache>().GetType().Name);
 
 // Apply additive schema changes before the media hosted services claim or recover work.
 await using (var scope = host.Services.CreateAsyncScope())

@@ -20,7 +20,7 @@ export const homeMessages = {
       adminCollections: '精选歌单',
       adminCatalog: '曲目维护',
       adminImport: '曲库导入审核',
-      adminRequests: '需求管理',
+      adminRequests: '点歌需求',
       adminInvitation: '邀请管理',
       login: '登录',
       register: '邀请注册',

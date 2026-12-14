@@ -263,6 +263,7 @@ export const ApiBulkPublishItemResultContract: ApiContract<Api.ApiBulkPublishIte
   published: { contract: contract.boolean },
   trackId: { contract: contract.nullable(contract.string), optional: true },
   error: { contract: contract.nullable(contract.string), optional: true },
+  diagnosis: { contract: contract.nullable(contract.lazy(() => ApiImportDiagnosisContract)), optional: true },
 })
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
@@ -292,6 +293,72 @@ export const ApiBulkReviewResultContract: ApiContract<Api.ApiBulkReviewResult> =
   total: { contract: contract.number },
   success: { contract: contract.number },
   results: { contract: contract.array(contract.lazy(() => ApiBulkReviewItemResultContract)) },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export const ApiCatalogMappingContract: ApiContract<Api.ApiCatalogMapping> = contract.object<Api.ApiCatalogMapping>({
+  id: { contract: contract.string },
+  trackId: { contract: contract.string },
+  trackIdNamespace: { contract: contract.string },
+  externalTrackId: { contract: contract.string },
+  identifierType: { contract: contract.string },
+  conflictTrackId: { contract: contract.nullable(contract.string), optional: true },
+  isActive: { contract: contract.boolean },
+  verificationMethod: { contract: contract.nullable(contract.string), optional: true },
+  evidenceVersion: { contract: contract.nullable(contract.string), optional: true },
+  verifiedAtUtc: { contract: contract.nullable(contract.string), optional: true },
+  revokedAtUtc: { contract: contract.nullable(contract.string), optional: true },
+  revokeReason: { contract: contract.nullable(contract.string), optional: true },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export const ApiCatalogMetadataApplyContract: ApiContract<Api.ApiCatalogMetadataApply> = contract.object<Api.ApiCatalogMetadataApply>({
+  items: { contract: contract.array(contract.lazy(() => ApiCatalogMetadataSelectionContract)) },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export const ApiCatalogMetadataChangeContract: ApiContract<Api.ApiCatalogMetadataChange> = contract.object<Api.ApiCatalogMetadataChange>({
+  field: { contract: contract.string },
+  before: { contract: contract.nullable(contract.string), optional: true },
+  after: { contract: contract.nullable(contract.string), optional: true },
+  source: { contract: contract.string },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export const ApiCatalogMetadataPreviewContract: ApiContract<Api.ApiCatalogMetadataPreview> = contract.object<Api.ApiCatalogMetadataPreview>({
+  trackIds: { contract: contract.array(contract.string) },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export const ApiCatalogMetadataResultContract: ApiContract<Api.ApiCatalogMetadataResult> = contract.object<Api.ApiCatalogMetadataResult>({
+  items: { contract: contract.array(contract.lazy(() => ApiCatalogMetadataRowContract)) },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export const ApiCatalogMetadataRollbackContract: ApiContract<Api.ApiCatalogMetadataRollback> = contract.object<Api.ApiCatalogMetadataRollback>({
+  operationIds: { contract: contract.array(contract.string) },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export const ApiCatalogMetadataRowContract: ApiContract<Api.ApiCatalogMetadataRow> = contract.object<Api.ApiCatalogMetadataRow>({
+  trackId: { contract: contract.string },
+  title: { contract: contract.string },
+  version: { contract: contract.string },
+  status: { contract: contract.string },
+  changes: { contract: contract.array(contract.lazy(() => ApiCatalogMetadataChangeContract)) },
+  sharedAlbumTracks: { contract: contract.number },
+  originalScore: { contract: contract.nullable(contract.number), optional: true },
+  estimatedScore: { contract: contract.nullable(contract.number), optional: true },
+  operationId: { contract: contract.nullable(contract.string), optional: true },
+  issues: { contract: contract.array(contract.string) },
+  canRepairStatus: { contract: contract.boolean },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/CatalogMetadataDtos.cs` */
+export const ApiCatalogMetadataSelectionContract: ApiContract<Api.ApiCatalogMetadataSelection> = contract.object<Api.ApiCatalogMetadataSelection>({
+  trackId: { contract: contract.string },
+  version: { contract: contract.string },
+  repairStatus: { contract: contract.boolean },
 })
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ProfileDtos.cs` */
@@ -349,6 +416,16 @@ export const ApiCollectionSummaryContract: ApiContract<Api.ApiCollectionSummary>
 export const ApiCommentLikeResultContract: ApiContract<Api.ApiCommentLikeResult> = contract.object<Api.ApiCommentLikeResult>({
   likeCount: { contract: contract.number },
   likedByMe: { contract: contract.boolean },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export const ApiConfirmCatalogMappingContract: ApiContract<Api.ApiConfirmCatalogMapping> = contract.object<Api.ApiConfirmCatalogMapping>({
+  trackId: { contract: contract.string },
+  trackIdNamespace: { contract: contract.string },
+  externalTrackId: { contract: contract.string },
+  identifierType: { contract: contract.nullable(contract.string), optional: true },
+  reason: { contract: contract.string },
+  confirmed: { contract: contract.boolean },
 })
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/CollectionManagementController.cs` */
@@ -430,6 +507,7 @@ export const ApiDailyRecommendationContract: ApiContract<Api.ApiDailyRecommendat
 export const ApiEnrichImportItemResultContract: ApiContract<Api.ApiEnrichImportItemResult> = contract.object<Api.ApiEnrichImportItemResult>({
   item: { contract: contract.lazy(() => ApiLibraryImportItemContract) },
   filled: { contract: contract.array(contract.string) },
+  diagnosis: { contract: contract.nullable(contract.lazy(() => ApiImportDiagnosisContract)), optional: true },
 })
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/ExternalChartDtos.cs` */
@@ -536,11 +614,36 @@ export const ApiHealthStatusContract: ApiContract<Api.ApiHealthStatus> = contrac
   status: { contract: contract.string },
 })
 
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export const ApiHistoricalCatalogMappingCandidateContract: ApiContract<Api.ApiHistoricalCatalogMappingCandidate> = contract.object<Api.ApiHistoricalCatalogMappingCandidate>({
+  downloadTaskId: { contract: contract.string },
+  trackIdNamespace: { contract: contract.string },
+  externalTrackId: { contract: contract.string },
+  identifierType: { contract: contract.string },
+  candidateTrackId: { contract: contract.string },
+  sourceTitle: { contract: contract.nullable(contract.string), optional: true },
+  catalogTitle: { contract: contract.string },
+})
+
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
 export const ApiImportAudioCheckContract: ApiContract<Api.ApiImportAudioCheck> = contract.object<Api.ApiImportAudioCheck>({
   status: { contract: contract.string },
   reason: { contract: contract.nullable(contract.string), optional: true },
   messages: { contract: contract.array(contract.string) },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
+export const ApiImportDiagnosisContract: ApiContract<Api.ApiImportDiagnosis> = contract.object<Api.ApiImportDiagnosis>({
+  localReason: { contract: contract.string },
+  audioStatus: { contract: contract.string },
+  filled: { contract: contract.array(contract.string) },
+  missing: { contract: contract.array(contract.string) },
+  skipped: { contract: contract.array(contract.string) },
+  sources: { contract: contract.array(contract.string) },
+  candidates: { contract: contract.array(contract.string) },
+  beforeScore: { contract: contract.nullable(contract.number), optional: true },
+  afterScore: { contract: contract.nullable(contract.number), optional: true },
+  action: { contract: contract.string },
 })
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */
@@ -1212,6 +1315,11 @@ export const ApiRescoreImportItemsContract: ApiContract<Api.ApiRescoreImportItem
   pageSize: { contract: contract.number },
   includePublished: { contract: contract.boolean },
   itemIds: { contract: contract.nullable(contract.array(contract.string)), optional: true },
+})
+
+/** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/AdminCatalogMappingsController.cs` */
+export const ApiRevokeCatalogMappingContract: ApiContract<Api.ApiRevokeCatalogMapping> = contract.object<Api.ApiRevokeCatalogMapping>({
+  reason: { contract: contract.string },
 })
 
 /** 来源：`ShineMusicApi/ShineMusic.Model/Contracts/LibraryImportDtos.cs` */

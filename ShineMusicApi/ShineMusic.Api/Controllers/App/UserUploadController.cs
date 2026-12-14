@@ -63,6 +63,10 @@ public sealed class UserUploadController : ControllerBase
         {
             staged = await staging.StageAsync(HttpContext.Request, cancellationToken);
         }
+        catch (LyricsPairingException)
+        {
+            return ApiResults.ValidationError(HttpContext, "files", "Lyrics pairing is ambiguous. Use one audio and one lyric file per matching name.");
+        }
         catch (UploadLimitException)
         {
             return ApiResults.Error(HttpContext, StatusCodes.Status413PayloadTooLarge, ErrorCodes.UploadTooLarge, "The file or batch exceeded the configured upload limit.");
@@ -119,7 +123,8 @@ public sealed class UserUploadController : ControllerBase
                 .Select((asset, track) => new { asset.TrackId, track.PublishedAt, track.OwnerUserId })
                 .FirstAsync(cancellationToken);
 
-            if (existing is not null)
+            var hasPairedLyrics = staging.HasPairedLyrics(file.StorageKey);
+            if (existing is not null && !hasPairedLyrics)
             {
                 if (!await db.Queryable<UserLibraryItem>().AnyAsync(item => item.UserId == userId && item.TrackId == existing.TrackId, cancellationToken))
                 {

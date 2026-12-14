@@ -245,19 +245,29 @@ public sealed record BulkPublishResultDto(int Total, int Success, IReadOnlyList<
 /// <param name="Published">是否发布成功。</param>
 /// <param name="TrackId">成功时返回的曲目标识；失败时为 null。</param>
 /// <param name="Error">失败原因；成功时为 null。</param>
+/// <param name="Diagnosis">仅本次重新匹配的判断与操作结果。</param>
 public sealed record BulkPublishItemResult(
     Guid ItemId,
     string DisplayName,
     bool Published,
     Guid? TrackId,
-    string? Error);
+    string? Error,
+    ImportDiagnosisDto? Diagnosis = null);
+
+/// <summary>单次本地查询、补全与入库结果，独立于历史警告。</summary>
+public sealed record ImportDiagnosisDto(string LocalReason, string AudioStatus,
+    IReadOnlyList<string> Filled, IReadOnlyList<string> Missing, IReadOnlyList<string> Skipped,
+    IReadOnlyList<string> Sources, IReadOnlyList<string> Candidates,
+    double? BeforeScore, double? AfterScore, string Action);
 
 /// <summary>
 /// 元数据/歌词一键补全结果：更新后的导入项与本次实际补齐的字段清单。
 /// </summary>
 /// <param name="Item">补全后的导入项最新状态（前端直接用它刷新表单）。</param>
 /// <param name="Filled">本次补齐的字段标识列表（lyrics/translatedLyrics/album/genres/releaseYear/cover/trackNumber/discNumber/explicit）；空数组表示外部源均无命中。</param>
-public sealed record EnrichImportItemResultDto(LibraryImportItemDto Item, IReadOnlyList<string> Filled);
+/// <param name="Diagnosis">本次补全的判断与操作结果。</param>
+public sealed record EnrichImportItemResultDto(LibraryImportItemDto Item, IReadOnlyList<string> Filled,
+    ImportDiagnosisDto? Diagnosis = null);
 
 /// <summary>
 /// 批量审核请求体：一次请求对多个导入条目执行「通过」或「拒绝」。

@@ -106,7 +106,7 @@ public sealed class PlaylistImportReliabilityTests
     public async Task Settlement_distinguishes_processing_failure_from_review(string importStatus, string expected)
     {
         using var f = new SourceDownloadAcceptanceFixture();
-        f.Db.CodeFirst.InitTables<UserPlaylistPendingTrack, UserPlaylistTrack>();
+        f.Db.CodeFirst.InitTables<UserPlaylist, UserPlaylistPendingTrack, UserPlaylistTrack>();
         var task = f.Seed(ExternalDownloadTaskStatuses.Completed);
         var item = new LibraryImportItem { DisplayName = "audio.flac", SourceStorageKey = "audio.flac", ContentHash = "hash", Status = importStatus };
         f.Db.Insertable(item).ExecuteCommand();

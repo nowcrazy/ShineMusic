@@ -293,7 +293,7 @@ async function handleLogout() {
   <el-container class="layout">
     <el-aside :width="store.sidebarCollapsed ? '64px' : '232px'" class="aside">
       <div class="brand" :class="{ mini: store.sidebarCollapsed }">
-        <div class="brand-mark">♪</div>
+        <img class="brand-mark" src="/brand/shine-music-animated.svg" alt="" aria-hidden="true" />
         <div v-if="!store.sidebarCollapsed" class="brand-copy">
           <span class="brand-name">ShineMusic</span>
           <span class="brand-sub">管理后台</span>
@@ -496,16 +496,10 @@ async function handleLogout() {
 }
 
 .brand-mark {
-  display: grid;
+  display: block;
   flex: none;
-  place-items: center;
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  background: linear-gradient(135deg, #5be07a, #34a56f);
-  color: #07240f;
-  font-size: 19px;
-  font-weight: 700;
 }
 
 .brand-copy {
@@ -728,7 +722,7 @@ async function handleLogout() {
 
 .aside { box-shadow: 10px 0 32px rgba(5, 25, 18, 0.12); position: relative; z-index: 2; }
 .brand { height: 72px; padding: 0 20px; border-bottom-color: rgba(180, 229, 207, 0.12); }
-.brand-mark { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(145deg, #7af0ae, #16a66a 70%); box-shadow: 0 8px 20px rgba(22, 166, 106, 0.25); color: #082417; }
+.brand-mark { width: 38px; height: 38px; filter: drop-shadow(0 6px 10px rgba(22, 166, 106, 0.18)); }
 .brand-name { letter-spacing: 0.5px; }
 .brand-sub { margin-top: 2px; color: #78988b; }
 .menu { padding: 18px 10px; }

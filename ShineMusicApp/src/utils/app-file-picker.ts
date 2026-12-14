@@ -128,7 +128,12 @@ function copyUriToCache(resolver: any, uri: any, displayName: string): string {
   if (!cacheDir) throw new Error('cache dir unavailable')
   const dir = android.invoke(cacheDir, 'getAbsolutePath') as string
   const safeName = displayName.replace(/[\\/:*?"<>|]/g, '_')
-  const dest = `${dir}/sm-upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safeName}`
+  // uni.uploadFile 以本地路径的 basename 作为 multipart filename。
+  // 将随机隔离标识放在目录中，确保同名音频和歌词上传后仍能按主干配对。
+  const uploadDir = `${dir}/sm-upload-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const File = android.importClass('java.io.File')
+  if (!android.invoke(new File(uploadDir), 'mkdirs')) throw new Error('upload cache dir unavailable')
+  const dest = `${uploadDir}/${safeName}`
 
   const input = android.invoke(resolver, 'openInputStream', uri)
   if (!input) throw new Error('openInputStream failed')

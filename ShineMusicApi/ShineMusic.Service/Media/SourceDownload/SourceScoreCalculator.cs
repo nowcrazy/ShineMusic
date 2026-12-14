@@ -194,10 +194,12 @@ public static class SourceScoreCalculator
             : Partial(max, "已有歌词文本，尚未核验与歌曲的对应关系；排序分不作为正确率");
     }
 
-    private static bool AuditEvidence(LibraryImportItem item, List<MetadataFieldAuditDto> audit, string field, bool independent, bool measured = false) =>
+    internal static bool AuditEvidence(LibraryImportItem item, List<MetadataFieldAuditDto> audit, string field,
+        bool independent, bool measured = false, string? comparedSource = null) =>
         audit.Any(row => row.Field == field && row.CandidateJson is null && MatchesCurrent(item, field, row.ValueJson)
             && (measured ? row.Source == "ffprobe"
                 : row.Source == "embedded" || MetadataProviders.Contains(row.Source) && !string.IsNullOrWhiteSpace(row.SourceId)
+                    && !string.Equals(row.Source, comparedSource, StringComparison.OrdinalIgnoreCase)
                     && (!independent || !string.Equals(row.Source, item.SourceProvider, StringComparison.OrdinalIgnoreCase))));
 
     private static bool HasConflict(LibraryImportItem item, List<MetadataFieldAuditDto> audit, string field) =>

@@ -83,7 +83,8 @@ public sealed record ProviderDescriptor(
     bool DownloadEnabled,
     IReadOnlyList<ProviderCapabilityDescriptor> Capabilities,
     string? DisabledReason = null,
-    bool MetadataEnabled = true)
+    bool MetadataEnabled = true,
+    string? TrackIdNamespace = null)
 {
     /// <summary>未声明的能力按 Unknown 处理（不放行）。</summary>
     public ProviderStatus StateOf(ProviderCapability capability) =>

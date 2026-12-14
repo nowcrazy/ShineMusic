@@ -1,4 +1,3 @@
-using System.Reflection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ShineMusic.Model.Entities;
@@ -14,13 +13,12 @@ public sealed class PlaylistBatchMatchingTests
     private static PlaylistImportService Service(SourceDownloadAcceptanceFixture fixture) => new(
         fixture.Db, [], fixture.Legacy, fixture.Aggregator(),
         new SourceDownloadService(fixture.Db, fixture.Legacy, fixture.Bus, fixture.Access()),
-        new PlaylistParseCache(), Options.Create(fixture.Options), NullLogger<PlaylistImportService>.Instance);
+        new PlaylistParseCache(), Options.Create(fixture.Options), NullLogger<PlaylistImportService>.Instance,
+        audioStorage: PlaylistBatchTestData.Storage(fixture));
 
     private static Task<IReadOnlyList<Guid?>> Match(
         PlaylistImportService service, IReadOnlyList<ParsedPlaylistTrack> tracks, CancellationToken cancellationToken = default) =>
-        (Task<IReadOnlyList<Guid?>>)typeof(PlaylistImportService)
-            .GetMethod("MatchLibraryBatchAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(service, [tracks, cancellationToken])!;
+        service.MatchPublishedLibraryAsync(tracks, cancellationToken);
 
     private static void Init(SourceDownloadAcceptanceFixture fixture) =>
         fixture.Db.CodeFirst.InitTables<Track, Album, Artist, TrackArtist>();
@@ -47,6 +45,7 @@ public sealed class PlaylistBatchMatchingTests
         fixture.Db.Insertable(artistRow).ExecuteCommand();
         fixture.Db.Insertable(track).ExecuteCommand();
         fixture.Db.Insertable(new TrackArtist { TrackId = track.Id, ArtistId = artistRow.Id }).ExecuteCommand();
+        PlaylistBatchTestData.SeedAudio(fixture, [track]);
         return track;
     }
 
@@ -80,12 +79,12 @@ public sealed class PlaylistBatchMatchingTests
     }
 
     [Fact]
-    public async Task Batch_preserves_album_preference_fallback_and_any_exact_artist_overlap()
+    public async Task Batch_requires_full_artist_credits_and_does_not_pick_the_nearest_recording()
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
         Init(fixture);
         var first = Seed(fixture, "Song", album: "First", durationMs: 121000);
-        var second = Seed(fixture, "Song", album: "Second", durationMs: 120000);
+        Seed(fixture, "Song", album: "Second", durationMs: 120000);
         var matches = await Match(Service(fixture),
         [
             Input("Song", album: " FIRST! "),
@@ -93,7 +92,7 @@ public sealed class PlaylistBatchMatchingTests
             Input("Song", ["Wrong", "Singer"], "First"),
             Input("Song", ["Wrong"], "First")
         ]);
-        Assert.Equal(new Guid?[] { first.Id, second.Id, first.Id, null }, matches);
+        Assert.Equal(new Guid?[] { first.Id, null, null, null }, matches);
     }
 
     [Fact]
@@ -101,7 +100,7 @@ public sealed class PlaylistBatchMatchingTests
     {
         using var fixture = new SourceDownloadAcceptanceFixture();
         Init(fixture);
-        var unique = Seed(fixture, "Unique", durationMs: null);
+        Seed(fixture, "Unique", durationMs: null);
         Seed(fixture, "Ambiguous", durationMs: 120000);
         Seed(fixture, "Ambiguous", durationMs: 121000);
         var inside = Seed(fixture, "Inside", durationMs: 124999);
@@ -117,7 +116,7 @@ public sealed class PlaylistBatchMatchingTests
             Input("Boundary"),
             Input("AlbumFirst", album: "Chosen")
         ]);
-        Assert.Equal(new Guid?[] { unique.Id, null, null, inside.Id, null, null }, matches);
+        Assert.Equal(new Guid?[] { null, null, null, inside.Id, null, null }, matches);
     }
 
     [Fact]
@@ -149,6 +148,7 @@ public sealed class PlaylistBatchMatchingTests
         foreach (var batch in albums.Chunk(200)) fixture.Db.Insertable(batch).ExecuteCommand();
         foreach (var batch in tracks.Select(track => new TrackArtist { TrackId = track.Id, ArtistId = artist.Id }).Chunk(200))
             fixture.Db.Insertable(batch).ExecuteCommand();
+        PlaylistBatchTestData.SeedAudio(fixture, tracks);
         var service = Service(fixture);
         var selects = 0;
         fixture.Db.Aop.OnLogExecuting = (sql, _) =>
@@ -160,6 +160,6 @@ public sealed class PlaylistBatchMatchingTests
         Assert.Equal(tracks.Select(track => (Guid?)track.Id).Concat([tracks[0].Id]), matches);
         // 3 title chunks + 3 album chunks + 3 artist chunks, independent of
         // repeated input occurrences and without per-song database roundtrips.
-        Assert.Equal(9, selects);
+        Assert.Equal(9 + 3, selects); // plus three bounded asset reads.
     }
 }

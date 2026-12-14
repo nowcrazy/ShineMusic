@@ -56,7 +56,7 @@ async function handleSubmit() {
   <div class="login-page">
     <section class="brand-panel">
       <div class="brand-logo">
-        <span class="mark">♪</span>
+        <img class="mark" src="/brand/shine-music-animated.svg" alt="" aria-hidden="true" />
         <span class="name">ShineMusic</span>
       </div>
       <div class="brand-body">
@@ -164,15 +164,10 @@ async function handleSubmit() {
 }
 
 .brand-logo .mark {
-  display: grid;
-  place-items: center;
+  display: block;
+  flex: none;
   width: 38px;
   height: 38px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #5be07a, #34a56f);
-  color: #07240f;
-  font-size: 21px;
-  font-weight: 700;
 }
 
 .brand-logo .name {

@@ -27,6 +27,52 @@ public sealed class SourceScoreCalculatorTests
         SourceScoreCalculator.InputFingerprint(item));
 
     [Fact]
+    public void Machine_evidence_is_replayed_only_for_the_same_recording_and_measured_file()
+    {
+        var item = FullItem();
+        var original = new TrackIdentity(item.Title!, ["周杰伦"], item.DurationMs, item.AlbumTitle);
+        MetadataMerge.RecordExisting(item, "title", item.Title, "embedded");
+        MetadataMerge.RecordExisting(item, "artists", original.Artists, "embedded");
+        MetadataMerge.RecordExisting(item, "album", item.AlbumTitle, "embedded");
+        MetadataMerge.RecordExisting(item, "durationMs", item.DurationMs, "ffprobe");
+        Assert.False(ImportScoringPolicy.RecordMachineEvidence(item, original,
+            original with { Artists = ["周杰伦", "另一位"] }, "itunes", "1"));
+        Assert.True(ImportScoringPolicy.RecordMachineEvidence(item, original,
+            original with { DurationMs = item.DurationMs + 250 }, "itunes", "1"));
+        var score = ImportScoringPolicy.Evaluate(item, null, null);
+        Assert.Equal("matched", score.VerificationStatus);
+        Assert.Contains("独立元数据证据", score.Title.Reason);
+        Assert.DoesNotContain("管理员", score.Title.Reason);
+        Assert.Contains("实际音频探测", score.Duration.Reason);
+        ImportScoringPolicy.Apply(item, score);
+        Assert.Null(ImportScoringPolicy.ReadEvidence(item));
+        Assert.Equal(score.Total, ImportScoringPolicy.Evaluate(item, null, null).Total);
+        item.ContentHash = "embedded-copy";
+        Assert.Equal("unverified", ImportScoringPolicy.Evaluate(item, null, null).VerificationStatus);
+        ImportScoringPolicy.RefreshEmbeddedEvidence(item, "hash");
+        Assert.Equal("matched", ImportScoringPolicy.Evaluate(item, null, null).VerificationStatus);
+        item.DurationMs++;
+        Assert.Equal("unverified", ImportScoringPolicy.Evaluate(item, null, null).VerificationStatus);
+        item.DurationMs--;
+        item.Title += " (Live)";
+        Assert.Equal("unverified", ImportScoringPolicy.Evaluate(item, null, null).VerificationStatus);
+    }
+
+    [Fact]
+    public void Same_source_and_newly_filled_values_cannot_create_independent_confirmation()
+    {
+        var item = FullItem();
+        var reference = new TrackIdentity(item.Title!, ["周杰伦"], item.DurationMs, item.AlbumTitle);
+        MetadataMerge.RecordExisting(item, "title", item.Title, "itunes", "1");
+        MetadataMerge.RecordExisting(item, "artists", reference.Artists, "itunes", "1");
+        MetadataMerge.RecordExisting(item, "durationMs", item.DurationMs, "ffprobe");
+        Assert.False(ImportScoringPolicy.RecordMachineEvidence(item, reference, reference, "itunes", "1"));
+        Assert.False(ImportScoringPolicy.RecordMachineEvidence(item, reference with { Title = "" }, reference, "qq", "2"));
+        Assert.Null(ImportScoringPolicy.ReadEvidence(item));
+        Assert.Equal("unverified", ImportScoringPolicy.Evaluate(item, null, null).VerificationStatus);
+    }
+
+    [Fact]
     public void All_metadata_present_without_verification_receives_partial_points()
     {
         var result = SourceScoreCalculator.Calculate(FullItem());

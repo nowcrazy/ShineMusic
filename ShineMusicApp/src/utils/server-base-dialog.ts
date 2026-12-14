@@ -1,4 +1,4 @@
-import { currentApiBase, currentApiOrigin, getApiBaseOverride, http, setApiBaseOverride } from '@/services/http'
+import { currentApiBase, currentApiOrigin, getApiBaseOverride, http, requireHttps, setApiBaseOverride } from '@/services/http'
 import { ApiHealthStatusContract } from '@/types/api.validation.generated'
 
 /**
@@ -11,7 +11,7 @@ export function promptServerBase(t: (key: string) => string, onChanged?: (base: 
     title: t('drawer.serverAddress'),
     editable: true,
     content: getApiBaseOverride(),
-    placeholderText: t('drawer.serverPlaceholder'),
+    placeholderText: t(requireHttps ? 'drawer.httpsPlaceholder' : 'drawer.serverPlaceholder'),
     confirmText: t('drawer.serverSaveTest'),
     success: ({ confirm, content }) => {
       if (!confirm) return
@@ -19,7 +19,7 @@ export function promptServerBase(t: (key: string) => string, onChanged?: (base: 
       try {
         setApiBaseOverride(content ?? '')
       } catch {
-        uni.showToast({ title: t('drawer.serverInvalidAddress'), icon: 'none' })
+        uni.showToast({ title: t(requireHttps ? 'drawer.httpsInvalidAddress' : 'drawer.serverInvalidAddress'), icon: 'none' })
         return
       }
       const base = currentApiBase()

@@ -23,14 +23,14 @@ const pageSize = 20
 let sequence = 0
 const canLoadMore = computed(() => props.mode !== 'genres' && entries.value.length < total.value)
 
-async function load(reset = true) {
+async function load(reset = true, preserve = false) {
   if (!reset && loading.value) return
   const request = ++sequence
   const mode = props.mode
   const nextPage = reset ? 1 : page.value + 1
   loading.value = true
   error.value = false
-  if (reset) { entries.value = []; total.value = 0; page.value = 0 }
+  if (reset && !preserve) { entries.value = []; total.value = 0; page.value = 0 }
   try {
     let items: Entry[]
     let count: number
@@ -64,6 +64,8 @@ async function load(reset = true) {
     if (request === sequence) loading.value = false
   }
 }
+
+defineExpose({ refresh: () => load(true, true) })
 
 function open(entry: Entry) {
   if (props.mode === 'genres') {

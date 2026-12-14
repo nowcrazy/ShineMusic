@@ -257,6 +257,32 @@ public sealed class MediaTaskLeaseTests
     }
 
     [Fact]
+    public async Task Rematch_claim_and_every_write_require_unlinked_non_private_pending_review()
+    {
+        using var f = new LeaseFixture();
+        var ready = f.Seed(true, LibraryImportItemStatuses.ReadyToPublish);
+        var id = f.Seed(true, LibraryImportItemStatuses.PendingReview);
+        Assert.False((await f.First.Lease.TryClaimImportRematchAsync(id, default)).Acquired);
+        f.Db.Updateable<LibraryImportItem>()
+            .SetColumns(row => row.TranscodeStatus == "succeeded")
+            .SetColumns(row => row.TranscodedStorageKey == "lease-test.flac")
+            .Where(row => row.Id == ready || row.Id == id).ExecuteCommand();
+        Assert.False((await f.First.Lease.TryClaimImportRematchAsync(ready, default)).Acquired);
+        var claim = await f.First.Lease.TryClaimImportRematchAsync(id, default);
+        Assert.True(claim.Acquired);
+        Assert.False((await f.Second.Lease.TryClaimImportRematchAsync(id, default)).Acquired);
+        var stale = f.Import(id);
+        var linked = Guid.NewGuid();
+        f.Db.Updateable<LibraryImportItem>().SetColumns(row => row.PublishedTrackId == linked)
+            .Where(row => row.Id == id).ExecuteCommand();
+        await Assert.ThrowsAsync<MediaLeaseLostException>(() =>
+            f.First.Lease.UpdateOwnedAsync(stale, claim.AttemptId, default, rematch: true));
+        Assert.Equal(linked, f.Import(id).PublishedTrackId);
+        await f.First.Lease.ReleaseImportAsync(id, claim.AttemptId, default);
+        Assert.False((await f.Second.Lease.TryClaimImportRematchAsync(id, default)).Acquired);
+    }
+
+    [Fact]
     public async Task Publication_claim_moves_pending_review_to_ready_and_can_renew()
     {
         using var f = new LeaseFixture();

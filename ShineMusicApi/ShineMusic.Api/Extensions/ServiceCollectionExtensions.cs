@@ -128,6 +128,7 @@ public static class ServiceCollectionExtensions
             services.AddDataProtection(), "ShineMusic");
         Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions.TryAddSingleton<TimeProvider>(services, TimeProvider.System);
         services.AddSingleton<ShineMusic.Common.ClientNetworkProbeTokens>();
+        services.AddSingleton<ShineMusic.Api.Application.PlaybackTickets>();
         services.AddOptions<RequestLoggingOptions>()
             .Bind(configuration.GetSection(RequestLoggingOptions.SectionName))
             .Validate(options => options.SlowRequestThresholdMs > 0,
@@ -356,8 +357,6 @@ public static class ServiceCollectionExtensions
                 "SourceDownload:Download:MaxConcurrentDownloads must be between 1 and 4.")
             .Validate(options => options.YtDlp.SearchTimeoutSeconds is >= 10 and <= 300,
                 "SourceDownload:YtDlp:SearchTimeoutSeconds must be between 10 and 300.")
-            .Validate(options => options.YtDlp.MetadataTimeoutSeconds is >= 5 and <= 120,
-                "SourceDownload:YtDlp:MetadataTimeoutSeconds must be between 5 and 120.")
             .Validate(options => !options.NeteaseEnhanced.Enabled || options.NeteaseEnhanced.HasValidBaseUrl,
                 "SourceDownload:NeteaseEnhanced:BaseUrl must be HTTPS or loopback HTTP, without credentials, query or fragment.")
             .Validate(options => options.NeteaseEnhanced.TimeoutSeconds is >= 1 and <= 120,
@@ -407,14 +406,18 @@ public static class ServiceCollectionExtensions
         return services;
     }
 
-    /// <summary>注册基础设施：PostgreSQL（SqlSugar 作用域）、Redis 缓存（无连接串时回退内存）、RabbitMQ 消息总线与消费者。</summary>
+    /// <summary>注册 PostgreSQL、缓存、RabbitMQ 与后台任务。部署时要求显式配置 Redis。</summary>
     /// <param name="services">服务集合。</param>
     /// <param name="configuration">应用配置（数据库连接串、Redis、RabbitMQ）。</param>
+    /// <param name="environmentName">宿主的实际运行环境。</param>
     /// <param name="mode">当前进程承载哪一组后台任务；默认 <see cref="HostedServiceMode.All"/> 保持单体行为。</param>
+    /// <param name="maintenanceOnly">只运行管理命令并退出，不启动 HTTP 或后台任务。</param>
     public static IServiceCollection AddShineMusicInfrastructure(
         this IServiceCollection services,
         IConfiguration configuration,
-        HostedServiceMode mode = HostedServiceMode.All)
+        string environmentName,
+        HostedServiceMode mode = HostedServiceMode.All,
+        bool maintenanceOnly = false)
     {
         // ===== 数据库：PostgreSQL（SqlSugar）=====
         var configuredConnectionString = configuration[$"{DatabaseOptions.SectionName}:ConnectionString"];
@@ -426,7 +429,7 @@ public static class ServiceCollectionExtensions
         });
         services.AddScoped<ISqlSugarClient>(serviceProvider => serviceProvider.GetRequiredService<SqlSugarClient>());
 
-        // ===== Redis：分布式缓存（无连接串时回退进程内内存缓存）=====
+        // ===== Redis：仅本地开发、隔离测试和一次性命令可使用进程内缓存 =====
         var redisConnectionString = configuration[$"{RedisOptions.SectionName}:ConnectionString"];
         if (!string.IsNullOrWhiteSpace(redisConnectionString))
         {
@@ -440,6 +443,13 @@ public static class ServiceCollectionExtensions
         }
         else
         {
+            if (!maintenanceOnly &&
+                !string.Equals(environmentName, Environments.Development, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(environmentName, "Testing", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    "Redis:ConnectionString is required outside Development and Testing. Set Redis__ConnectionString.");
+            }
             services.AddDistributedMemoryCache();
         }
 

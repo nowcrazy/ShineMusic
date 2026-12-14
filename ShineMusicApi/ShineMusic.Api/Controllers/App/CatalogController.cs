@@ -1,5 +1,6 @@
 using ShineMusic.Repository.Persistence;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Options;
@@ -102,34 +103,63 @@ public sealed class CatalogController : ControllerBase
         return Results.Ok(TrackDtoMapper.ToDto(track));
     }
 
+    /// <summary>Exchange a live bearer session for a short-lived ticket on a single track.</summary>
+    [Authorize]
+    [HttpPost("tracks/{trackId:guid}/playback-ticket", Name = "IssuePlaybackTicket")]
+    [Tags("Tracks")]
+    [ProducesResponseType(typeof(PlaybackTickets.Grant), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
+    public async Task<IResult> IssuePlaybackTicket(
+        ITrackPlaybackStore playbackStore,
+        PlaybackTickets tickets,
+        Guid trackId,
+        CancellationToken cancellationToken)
+    {
+        Response.Headers.CacheControl = "private, no-store";
+        var visibility = await playbackStore.GetVisibilityAsync(trackId, cancellationToken);
+        if (!CanPlay(visibility, User.GetUserId(), User.IsInRole("admin")))
+            return ApiResults.NotFound(HttpContext);
+
+        var grant = tickets.Issue(trackId, User);
+        return grant is null ? AuthenticationRequired() : Results.Ok(grant);
+    }
+
     [HttpGet("tracks/{trackId:guid}/stream", Name = "StreamTrack")]
+    [HttpHead("tracks/{trackId:guid}/stream", Name = "HeadTrack")]
     [Tags("Tracks")]
     public async Task<IResult> StreamTrack(
         ITrackPlaybackStore playbackStore,
         IAudioStorage audioStorage,
         IOptions<FeatureOptions> featureOptions,
         ITemporaryPlaybackService temporaryPlayback,
+        PlaybackTickets tickets,
         Guid trackId,
         string? format,
         CancellationToken cancellationToken)
     {
         // All failures and private responses must remain out of shared and browser storage.
         HttpContext.Response.Headers.CacheControl = "private, no-store";
-        // 播放资格规则在领域层；接口层只负责把 HttpContext 折算成简单参数。
-        if (PlaybackEligibility.IsAuthenticationRequired(
-                featureOptions.Value.AnonymousPlayback,
-                HttpContext.User.Identity?.IsAuthenticated == true))
-            return Results.Json(new ApiErrorResponse(new ApiErrorDetail(
-                ErrorCodes.AuthenticationRequired, "Authentication is required.", HttpContext.TraceIdentifier)),
-                statusCode: StatusCodes.Status401Unauthorized);
+        var userId = User.GetUserId();
+        var authenticated = User.Identity?.IsAuthenticated == true;
+        var hasTicket = Request.Query.TryGetValue("ticket", out var values);
+        if (hasTicket)
+        {
+            // Fail closed even for public tracks. Never fall back to a different identity or anonymous playback.
+            if (values.Count != 1 || Request.Headers.ContainsKey("Authorization") || Request.Query.ContainsKey("access_token"))
+                return AuthenticationRequired();
+            var scope = tickets.Read(values[0], trackId);
+            if (scope is null || !await HttpContext.RequestServices.GetRequiredService<UserService>()
+                    .IsSessionActiveAsync(scope.UserId, scope.SessionId, DateTime.UtcNow, cancellationToken))
+                return AuthenticationRequired();
+            userId = scope.UserId;
+            authenticated = true;
+        }
+        if (PlaybackEligibility.IsAuthenticationRequired(featureOptions.Value.AnonymousPlayback, authenticated))
+            return AuthenticationRequired();
 
         // Private originals are visible only to their uploader; candidate audition has a separate admin route.
         var visibility = await playbackStore.GetVisibilityAsync(trackId, cancellationToken);
-        if (visibility is null || visibility.IsRecycled || !PlaybackEligibility.CanAccess(
-                visibility.PublishedAt,
-                visibility.OwnerUserId,
-                HttpContext.User.IsInRole("admin"),
-                HttpContext.User.GetUserId()))
+        if (!CanPlay(visibility, userId, !hasTicket && User.IsInRole("admin")))
             return ApiResults.NotFound(HttpContext);
 
         var asset = await playbackStore.GetPublishedAudioAsync(trackId, cancellationToken);
@@ -145,13 +175,20 @@ public sealed class CatalogController : ControllerBase
         }
 
         // Revalidation keeps visibility and the anonymous-playback switch authoritative on each request.
-        var cacheControl = visibility.PublishedAt is null
+        var cacheControl = hasTicket || visibility?.PublishedAt is null
             ? "private, no-store"
             : featureOptions.Value.AnonymousPlayback ? "public, no-cache" : "private, no-cache";
         return await PlaybackStreamResults.CreateAsync(HttpContext, filePath, contentType,
             $"{asset.AssetId:N}:{asset.ContentHash}:{asset.StorageKey}", temporaryPlayback, trackId,
             format, cacheControl, cancellationToken);
     }
+
+    private static bool CanPlay(TrackPlaybackVisibility? visibility, Guid? userId, bool isAdmin) =>
+        visibility is { IsRecycled: false } &&
+        PlaybackEligibility.CanAccess(visibility.PublishedAt, visibility.OwnerUserId, isAdmin, userId);
+
+    private IResult AuthenticationRequired() =>
+        ApiResults.Error(HttpContext, StatusCodes.Status401Unauthorized, ErrorCodes.AuthenticationRequired, "Authentication is required.");
 
     [HttpGet("albums", Name = "GetAlbums")]
     [Tags("Albums")]

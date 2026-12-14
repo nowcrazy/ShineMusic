@@ -41,8 +41,10 @@ async function until(predicate, description) {
   throw new Error(`Timed out waiting for ${description}`)
 }
 
-function harness({ libraryHttp, realVueAndCollections = false, withoutUrl = false, withoutArrayAt = false, urlImplementation = URL } = {}) {
+function harness({ libraryHttp, realVueAndCollections = false, withoutUrl = false, withoutArrayAt = false, urlImplementation = URL,
+  requireHttps = false, savedServer = '' } = {}) {
   const storage = new Map()
+  if (savedServer) storage.set('sm-server-base', savedServer)
   const requests = []
   const resets = new Map()
   const cache = new Map()
@@ -95,6 +97,7 @@ function harness({ libraryHttp, realVueAndCollections = false, withoutUrl = fals
   const context = vm.createContext({
     URL: withoutUrl ? undefined : urlImplementation, console, setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
     __SM_API_BASE__: origin,
+    __SM_REQUIRE_HTTPS__: requireHttps,
     location: { origin },
     uni: {
       getStorageSync: key => storage.get(key) ?? '',
@@ -172,6 +175,28 @@ function harness({ libraryHttp, realVueAndCollections = false, withoutUrl = fals
 test.afterEach(() => {
   for (const session of activeSessions) session.endSession()
   activeSessions.clear()
+})
+
+for (const withoutUrl of [false, true]) {
+  test('Release uses only HTTPS for saved and entered servers, withoutUrl=' + withoutUrl, () => {
+    const h = harness({ withoutUrl, requireHttps: true, savedServer: 'http://192.168.1.8:5180' })
+    assert.equal(h.http.currentApiBase(), origin)
+    h.http.setApiBaseOverride('music.example.org')
+    assert.equal(h.http.currentApiBase(), 'https://music.example.org')
+    assert.throws(() => h.http.setApiBaseOverride('HTTP://192.168.1.8:5180'))
+    assert.equal(h.storage.get('sm-server-base'), 'https://music.example.org')
+    h.http.setApiBaseOverride('')
+    assert.equal(h.http.currentApiBase(), origin)
+    const other = harness({ withoutUrl, requireHttps: true, savedServer: 'https://other.example.org/' })
+    assert.equal(other.http.currentApiBase(), 'https://other.example.org')
+  })
+}
+
+test('Debug keeps the local HTTP server for development', () => {
+  const h = harness({ savedServer: 'http://192.168.1.8:5180' })
+  assert.equal(h.http.currentApiBase(), 'http://192.168.1.8:5180')
+  h.http.setApiBaseOverride('localhost:5180')
+  assert.equal(h.http.currentApiBase(), 'http://localhost:5180')
 })
 
 test('App login and server changes work without browser URL or Array.at globals', async () => {

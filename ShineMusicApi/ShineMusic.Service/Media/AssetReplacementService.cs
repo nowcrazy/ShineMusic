@@ -20,13 +20,34 @@ public sealed class AssetReplacementService(ISqlSugarClient db, LibraryStoragePa
 {
     public async Task<ImportPublishResult> ReplaceAsync(Track track, LibraryImportItem item,
         string sourcePath, CancellationToken ct, Func<CancellationToken, Task>? beforeCommit = null,
-        Func<CancellationToken, Task>? beforeMutation = null, Func<CancellationToken, Task>? saveItem = null)
+        Func<CancellationToken, Task>? beforeMutation = null, Func<CancellationToken, Task>? saveItem = null,
+        bool allowRepair = false)
     {
         var previousTrackId = item.PublishedTrackId;
         var previousStatus = item.Status;
         var current = await db.Queryable<MediaAsset>().FirstAsync(a => a.TrackId == track.Id && a.IsPublished && a.IsPrimary, ct);
-        if (current is null) return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "primary_asset_missing");
-        if (!AssetReplacementPolicy.IsUpgrade(current, item))
+        if (current is null && !allowRepair)
+            return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "primary_asset_missing");
+        var repair = current is null;
+        if (allowRepair && current is not null)
+        {
+            if (!paths.TryResolve(current.StorageKey, out var path))
+                return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "invalid_asset_path");
+            try
+            {
+                using var stream = File.OpenRead(path);
+                repair = stream.Length == 0;
+            }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { repair = true; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return ImportPublishResult.Failure(ImportPublishErrorKind.Internal, "storage_unavailable");
+            }
+        }
+        if (repair && !PlaybackMediaPolicy.CanReuseOriginal(item))
+            return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "repair_requires_playable_original");
+        if (!repair && current is not null && (!AssetReplacementPolicy.IsUpgrade(current, item)
+            || allowRepair && !current.IsOriginal))
         {
             await db.Ado.BeginTranAsync();
             try
@@ -63,6 +84,7 @@ public sealed class AssetReplacementService(ISqlSugarClient db, LibraryStoragePa
             if (!string.Equals(probe.Codec, item.Codec, StringComparison.OrdinalIgnoreCase)
                 || probe.Container != item.Container || probe.BitrateKbps != item.BitrateKbps
                 || probe.DurationMs is not > 0
+                || allowRepair && (track.DurationMs is not > 0 || Math.Abs(probe.DurationMs.Value - track.DurationMs.Value) >= 5000)
                 || !ShineMusic.Model.Domain.AudioAdmissionPolicy.IsAcceptable(probe.Codec, probe.Container, probe.BitrateKbps))
                 return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "replacement_probe_mismatch");
             await db.Ado.BeginTranAsync();
@@ -70,16 +92,34 @@ public sealed class AssetReplacementService(ISqlSugarClient db, LibraryStoragePa
             {
                 if (beforeMutation is not null) await beforeMutation(ct);
                 var until = DateTime.UtcNow.Add(retention);
-                var changed = await db.Updateable<MediaAsset>()
-                    .SetColumns(a => a.IsPrimary == false).SetColumns(a => a.IsPublished == false)
-                    .SetColumns(a => a.RetainUntilUtc == until)
-                    .Where(a => a.Id == current.Id && a.IsPublished && a.IsPrimary)
-                    .ExecuteCommandAsync(ct);
-                if (changed != 1) throw new InvalidOperationException("replacement_concurrent_change");
-                await db.Updateable<MediaAsset>()
-                    .SetColumns(a => a.IsPrimary == false)
-                    .SetColumns(a => a.IsPublished == false).SetColumns(a => a.RetainUntilUtc == until)
-                    .Where(a => a.TrackId == track.Id && a.IsPublished).ExecuteCommandAsync(ct);
+                if (allowRepair)
+                {
+                    // Serialize repairs even for a newly catalogued track that has no asset row to lock.
+                    var locked = await db.Updateable<Track>()
+                        .SetColumns(t => t.Title == t.Title)
+                        .Where(t => t.Id == track.Id && !t.IsRecycled && t.PublishedAt != null)
+                        .ExecuteCommandAsync(ct);
+                    if (locked != 1) throw new InvalidOperationException("catalog_changed");
+                }
+                if (current is null)
+                {
+                    if (await db.Queryable<MediaAsset>().AnyAsync(a => a.TrackId == track.Id && a.IsPublished && a.IsPrimary, ct))
+                        throw new InvalidOperationException("replacement_concurrent_change");
+                }
+                else
+                {
+                    var changed = await db.Updateable<MediaAsset>()
+                        .SetColumns(a => a.IsPrimary == false).SetColumns(a => a.IsPublished == false)
+                        .SetColumns(a => a.RetainUntilUtc == until)
+                        .Where(a => a.Id == current.Id && a.IsPublished && a.IsPrimary)
+                        .ExecuteCommandAsync(ct);
+                    if (changed != 1) throw new InvalidOperationException("replacement_concurrent_change");
+                }
+                if (!repair)
+                    await db.Updateable<MediaAsset>()
+                        .SetColumns(a => a.IsPrimary == false)
+                        .SetColumns(a => a.IsPublished == false).SetColumns(a => a.RetainUntilUtc == until)
+                        .Where(a => a.TrackId == track.Id && a.IsPublished && !a.IsOriginal).ExecuteCommandAsync(ct);
                 await db.Insertable(asset).ExecuteCommandAsync(ct);
                 item.PublishedTrackId = track.Id;
                 item.Status = LibraryImportItemStatuses.Published;

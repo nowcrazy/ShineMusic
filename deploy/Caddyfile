@@ -1,0 +1,4 @@
+# Replace this example host with the real HTTPS origin's DNS name before installation.
+music.example.org {
+	reverse_proxy 127.0.0.1:5180
+}

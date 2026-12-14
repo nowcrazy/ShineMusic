@@ -13,6 +13,7 @@
 import { computed, ref, onUnmounted, watch } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
+import ImportDiagnosis from '@/components/ImportDiagnosis.vue'
 import {
   AlertCircle,
   Check,
@@ -26,9 +27,11 @@ import {
 } from 'lucide-vue-next'
 import { isAdmin } from '@/services/session'
 import { pickLocalFiles } from '@/utils/app-file-picker'
-import { ApiError } from '@/services/http'
+import { planImportUploadBatches } from '@/utils/import-upload-batches'
+import { ApiError, captureApiContext, assertApiContextCurrent } from '@/services/http'
 import { describeError, ErrorCodes } from '@/services/errors'
 import { REGION_CATEGORY_VALUES } from '@/constants/region-category'
+import type { ApiBulkPublishResult, ApiImportDiagnosis } from '@/types/api.generated'
 import {
   enrichImportItem,
   getImportBatches,
@@ -37,6 +40,7 @@ import {
   ImportItemStatus,
   ImportItemStatusLabel,
   publishImportItem,
+  rematchPublishImportItems,
   rejectImportItem,
   unlinkImportItemSongRequest,
   updateImportItem,
@@ -57,6 +61,9 @@ const loading = ref(false)
 const uploading = ref(false)
 const saving = ref(false)
 const publishing = ref(false)
+const rematching = ref(false)
+const rematchResult = ref<ApiBulkPublishResult | null>(null)
+const currentDiagnosis = ref<ApiImportDiagnosis | null>(null)
 const enriching = ref(false)
 const loadError = ref('')
 const verifiedFields = ref<string[]>([])
@@ -308,6 +315,28 @@ async function refreshBatchesSilently() {
   }
 }
 
+function handleRematchPublish() {
+  if (rematching.value || uploading.value || publishing.value || saving.value || enriching.value || verifyingScore.value) return
+  uni.showModal({
+    title: t('importReview.rematchTitle'),
+    content: t('importReview.rematchConfirm'),
+    success: async (res) => {
+      if (!res.confirm || rematching.value) return
+      rematching.value = true
+      rematchResult.value = null
+      try {
+        rematchResult.value = await rematchPublishImportItems()
+        await loadBatches()
+        if (selectedItem.value && !reviewHasUnsavedChanges.value) selectItem(selectedItem.value)
+      } catch (error) {
+        uni.showToast({ title: describeError(error, t('importReview.rematchFailed')), icon: 'none', duration: 5000 })
+      } finally {
+        rematching.value = false
+      }
+    },
+  })
+}
+
 /** 拉取导入批次列表 */
 async function loadBatches() {
   loading.value = true
@@ -332,7 +361,11 @@ interface PickedFile {
   path: string
   name: string
   file: File | undefined
+  size: number
 }
+const retryUploadFiles = ref<PickedFile[]>([])
+const uploadProgress = ref('')
+let retryUploadContext: ReturnType<typeof captureApiContext> | undefined
 
 /**
  * 归一化 uni.chooseFile / uni.chooseMessageFile 返回的 tempFiles。
@@ -344,9 +377,9 @@ function extractPickedFiles(tempFiles: unknown): PickedFile[] {
   const list = Array.isArray(tempFiles) ? tempFiles : [tempFiles]
   const picked: PickedFile[] = []
   for (const entry of list) {
-    const item = entry as { path?: string; name?: string; file?: File } | null | undefined
+    const item = entry as { path?: string; name?: string; file?: File; size?: number } | null | undefined
     if (!item?.path) continue
-    picked.push({ path: item.path, name: item.name ?? '', file: item.file })
+    picked.push({ path: item.path, name: item.name ?? '', file: item.file, size: item.file?.size ?? item.size ?? NaN })
   }
   return picked
 }
@@ -365,7 +398,7 @@ function handleUpload() {
   if (uploading.value) return
   // #ifdef H5
   uni.chooseFile({
-    count: 20,
+    count: 200,
     extension: ['.mp3', '.flac', '.wav', '.m4a', '.aac', '.ogg', '.wma', '.aiff', '.ape', '.lrc', '.txt'],
     success: async (res) => {
       await doUpload(extractPickedFiles(res.tempFiles))
@@ -375,7 +408,7 @@ function handleUpload() {
   // #ifdef APP-PLUS
   // App 端没有 chooseFile：走原生 SAF 选择器（uni.chooseMessageFile 是小程序 API，App 上不弹任何界面）
   pickLocalFiles()
-    .then((files) => doUpload(files.map((entry) => ({ path: entry.path, name: entry.name, file: undefined }))))
+    .then((files) => doUpload(files.map((entry) => ({ path: entry.path, name: entry.name, size: entry.size, file: undefined }))))
     .catch((error) => {
       uni.showToast({ title: t('importReview.uploadFailedWith', { message: (error as Error).message }), icon: 'none' })
     })
@@ -384,7 +417,7 @@ function handleUpload() {
   uni.chooseMessageFile({
     count: 10,
     type: 'file',
-    extension: ['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'wma', 'aiff', 'ape'],
+    extension: ['mp3', 'flac', 'wav', 'm4a', 'aac', 'ogg', 'wma', 'aiff', 'ape', 'lrc', 'txt'],
     success: async (res) => {
       await doUpload(extractPickedFiles(res.tempFiles))
     },
@@ -392,55 +425,72 @@ function handleUpload() {
   // #endif
 }
 
-/**
- * 执行上传。
- * H5：所有文件（音频 + 同名歌词）合并为一个批次，一次 multipart 请求上传，
- *     后端按文件名主干把 .lrc/.txt 配到对应音频，实现真正的批量导入。
- * 非 H5：uni.uploadFile 只支持单文件，逐个建批次；歌词文件跳过（该端不支持配对）。
- */
+/** 顺序上传安全批次；失败时仅保留当前及后续批次，成功批次不再重传。 */
 async function doUpload(files: PickedFile[]) {
-  if (!files.length) return
-  uploading.value = true
-  let successCount = 0
-
-  // #ifdef H5
-  const nativeFiles = files
-    .map((entry) => entry.file)
-    .filter((file): file is File => file instanceof File)
-  if (nativeFiles.length === files.length) {
-    try {
-      const batch = await uploadImportFilesBatch(nativeFiles, targetRequest.value?.id)
-      successCount = batch.items.length
-    } catch (err) {
-      uni.showToast({ title: t('importReview.uploadFailedWith', { message: (err as Error).message }), icon: 'none' })
-    }
-    uploading.value = false
-    if (successCount > 0) {
-      uni.showToast({ title: t('importReview.uploadedCount', { count: successCount }), icon: 'success' })
-      await loadBatches()
-    }
+  if (!files.length || uploading.value) return
+  const context = files === retryUploadFiles.value && retryUploadContext ? retryUploadContext : captureApiContext()
+  try { assertApiContextCurrent(context) }
+  catch {
+    retryUploadFiles.value = []
+    uploadProgress.value = ''
     return
   }
-  // #endif
-
-  for (const entry of files) {
-    if (/\.(lrc|txt)$/i.test(entry.name || entry.path)) continue
-    try {
-      await uploadImportFiles([entry.path], targetRequest.value?.id)
-      successCount++
-    } catch (err) {
-      uni.showToast({ title: t('importReview.uploadFailedWith', { message: (err as Error).message }), icon: 'none' })
-    }
+  let planned: PickedFile[][]
+  try { planned = planImportUploadBatches(files) }
+  catch (error) {
+    uni.showToast({ title: t('importReview.' + (error as Error).message), icon: 'none' })
+    return
   }
-  uploading.value = false
-  if (successCount > 0) {
-    uni.showToast({ title: t('importReview.uploadedFilesCount', { count: successCount }), icon: 'success' })
-    await loadBatches()
+  uploading.value = true
+  retryUploadFiles.value = []
+  retryUploadContext = context
+  const songRequestId = targetRequest.value?.id
+  let successCount = 0
+  try {
+    for (let index = 0; index < planned.length; index++) {
+      uploadProgress.value = t('importReview.uploadBatchProgress', { current: index + 1, total: planned.length })
+      const entries = planned[index]!
+      try {
+        assertApiContextCurrent(context)
+        let uploaded: LibraryImportBatch
+        // #ifdef H5
+        const nativeFiles = entries.map(entry => entry.file).filter((file): file is File => file instanceof File)
+        if (nativeFiles.length === entries.length) uploaded = await uploadImportFilesBatch(nativeFiles, songRequestId)
+        else uploaded = await uploadImportFiles(entries, songRequestId)
+        // #endif
+        // #ifndef H5
+        uploaded = await uploadImportFiles(entries, songRequestId)
+        // #endif
+        assertApiContextCurrent(context)
+        successCount += uploaded.items.length
+      } catch (error) {
+        try { assertApiContextCurrent(context) }
+        catch {
+          retryUploadFiles.value = []
+          uploadProgress.value = ''
+          return
+        }
+        retryUploadFiles.value = planned.slice(index).flat()
+        uploadProgress.value = t('importReview.uploadBatchPartial', {
+          count: successCount, remaining: retryUploadFiles.value.filter(file => !/\.(lrc|txt)$/i.test(file.name)).length,
+          message: describeError(error, (error as Error).message),
+        })
+        return
+      }
+    }
+    uploadProgress.value = t('importReview.uploadedCount', { count: successCount })
+    uni.showToast({ title: uploadProgress.value, icon: 'success' })
+  } finally {
+    uploading.value = false
+    let current = true
+    try { assertApiContextCurrent(context) } catch { current = false }
+    if (successCount && current) await loadBatches()
   }
 }
 
 /** 选中条目并填充编辑表单 */
 function selectItem(item: LibraryImportItem) {
+  currentDiagnosis.value = null
   selectedReviewUpdatedAt.value = item.updatedAt
   verifiedFields.value = []
   verificationReason.value = ''
@@ -482,7 +532,8 @@ function parseOptionalNumber(value: string): number | null {
 /** 一键补全：调度歌词链 + iTunes 元数据，只填充表单中仍为空的字段（不覆盖人工输入） */
 async function handleEnrich() {
   const item = selectedItem.value
-  if (!item || enriching.value) return
+  if (!item || enriching.value || rematching.value || saving.value || publishing.value || verifyingScore.value) return
+  currentDiagnosis.value = null
   enriching.value = true
   try {
     const result = await enrichImportItem(item.id)
@@ -494,16 +545,9 @@ async function handleEnrich() {
         break
       }
     }
-    // 只填表单空字段，保留管理员已输入的内容
-    const m = result.item.metadata
-    if (!artists.value.trim() && m.artists.length > 0) artists.value = m.artists.join('、')
-    if (!albumTitle.value.trim() && m.albumTitle) albumTitle.value = m.albumTitle
-    if (!trackNumber.value.trim() && m.trackNumber) trackNumber.value = String(m.trackNumber)
-    if (!discNumber.value.trim() && m.discNumber) discNumber.value = String(m.discNumber)
-    if (!releaseYear.value.trim() && m.releaseYear) releaseYear.value = String(m.releaseYear)
-    if (!genres.value.trim() && m.genres.length > 0) genres.value = m.genres.join('、')
-    if (!lyrics.value.trim() && m.lyrics) lyrics.value = m.lyrics
-    if (!translatedLyrics.value.trim() && m.translatedLyrics) translatedLyrics.value = m.translatedLyrics
+    if (selectedItemId.value !== item.id) return
+    if (!reviewHasUnsavedChanges.value) selectItem(result.item)
+    currentDiagnosis.value = result.diagnosis ?? null
     uni.showToast({
       title: result.filled.length > 0
         ? t('importReview.autoFillFilled', { count: result.filled.length })
@@ -880,6 +924,19 @@ function statusClass(status: string): string {
       </view>
     </view>
 
+    <view class="state-message">{{ $t('importReview.batchLyricsHint') }}</view>
+    <button :disabled="rematching || uploading || publishing || saving || enriching || verifyingScore" :loading="rematching" @tap="handleRematchPublish">{{ $t('importReview.rematchTitle') }}</button>
+    <view v-if="rematching" class="state-message">{{ $t('importReview.rematchWaiting') }}</view>
+    <view v-if="rematchResult" class="batch-card rematch-report">
+      <view>{{ $t('importReview.rematchSummary', { total: rematchResult.total, success: rematchResult.success, remaining: rematchResult.total - rematchResult.success }) }}</view>
+      <view class="state-message">{{ $t('importReview.rematchSkipped') }}</view>
+      <view v-for="result in rematchResult.items" :key="result.itemId" class="item-list">
+        <text>{{ result.displayName }} · {{ result.published ? $t('importReview.rematchSuccess') : $t('importReview.rematchPending') }}</text>
+        <ImportDiagnosis v-if="result.diagnosis || result.error" :diagnosis="result.diagnosis" :error="result.error" />
+      </view>
+    </view>
+    <view v-if="uploadProgress" class="state-message">{{ uploadProgress }}</view>
+    <button v-if="retryUploadFiles.length" :disabled="uploading" @tap="doUpload(retryUploadFiles)">{{ $t('importReview.uploadBatchRetry') }}</button>
     <view v-if="loading" class="state-message">{{ $t('importReview.loadingRecords') }}</view>
     <view v-else-if="loadError" class="state-message error"><AlertCircle :size="17" /><text>{{ loadError }}</text></view>
     <view v-else-if="!activeBatches.length" class="state-message">
@@ -1046,6 +1103,7 @@ function statusClass(status: string): string {
       <!-- 元数据编辑表单 -->
       <view class="edit-form">
         <text class="form-heading">{{ $t('importReview.fixMetadata') }}</text>
+        <ImportDiagnosis v-if="currentDiagnosis" :diagnosis="currentDiagnosis" />
         <text class="lyric-title">{{ $t('importReview.coreMetadataHeading') }}</text>
         <label class="form-field"><text>{{ $t('importReview.fieldTitleRequired') }}</text><input v-model="title" maxlength="300" :placeholder="$t('importReview.titlePlaceholder')" /></label>
         <label class="form-field"><text>{{ $t('importReview.fieldArtistRequired') }}</text><input v-model="artists" :placeholder="$t('importReview.artistsPlaceholder')" maxlength="2000" /></label>
@@ -1123,7 +1181,7 @@ function statusClass(status: string): string {
           <view
             v-if="selectedItem.status !== ImportItemStatus.Published"
             class="enrich-button"
-            :class="{ disabled: enriching }"
+            :class="{ disabled: enriching || rematching || publishing || saving || verifyingScore }"
             @tap="handleEnrich"
           >
             <Sparkles :size="17" /><text>{{ enriching ? $t('importReview.autoFilling') : $t('importReview.autoFillBtn') }}</text>
@@ -1213,6 +1271,8 @@ function statusClass(status: string): string {
 .batch-status { padding: 6rpx 16rpx; border-radius: 20rpx; font-size: 14rpx; font-weight: 600; }
 
 .item-list { display: flex; flex-direction: column; }
+.rematch-report { padding: 24rpx; font-size: 26rpx; color: var(--sm-text); }
+.rematch-report .item-list { border-top: 1rpx solid var(--sm-divider); padding: 16rpx 0; }
 .item-row { display: flex; align-items: center; gap: 14rpx; padding: 16rpx 22rpx; border-bottom: 1rpx solid var(--sm-surface-2); }
 .item-row:last-child { border-bottom: 0; }
 .item-row.active { background: var(--sm-accent-soft); }

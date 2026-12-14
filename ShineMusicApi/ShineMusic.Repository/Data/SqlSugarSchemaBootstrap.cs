@@ -74,6 +74,7 @@ public static class SqlSugarSchemaBootstrap
             EnsureMediaLeaseIndexes(db);
             EnsureMessageOutboxIndexes(db);
             EnsurePlaylistShareColumn(db, logger);
+            EnsureCatalogMappingIndexes(db);
             return;
         }
 
@@ -136,6 +137,13 @@ public static class SqlSugarSchemaBootstrap
         EnsureColumn(db, logger, "external_download_tasks", "retry_round_id", "uuid");
         EnsureColumn(db, logger, "user_playlist_pending_tracks", "search_diagnostics_json", "text");
         EnsureColumn(db, logger, "playlist_download_queue_items", "search_diagnostics_json", "text");
+        EnsureColumn(db, logger, "external_download_tasks", "original_platform");
+        EnsureColumn(db, logger, "external_download_tasks", "original_track_id");
+        EnsureColumn(db, logger, "external_download_tasks", "original_owner_id", "uuid");
+        EnsureColumn(db, logger, "external_download_tasks", "reused_track_id", "uuid");
+        EnsureColumn(db, logger, "user_playlist_pending_tracks", "search_attempt_id", "uuid");
+        EnsureColumn(db, logger, "playlist_download_queue_items", "search_attempt_id", "uuid");
+        EnsureColumn(db, logger, "playlist_download_queue_items", "reused_track_id", "uuid");
         // 元数据与导入身份升级：仅增加可空列，兼容存量数据，不重写既有列。
         foreach (var table in new[] { "tracks", "library_import_items" })
         {
@@ -166,6 +174,7 @@ public static class SqlSugarSchemaBootstrap
         // 存量库：details_json 早期由 CodeFirst 默认建为 varchar(255)，写入完整请求快照会触发
         // PG 22001（推荐策略保存 500 的根因）。varchar→text 在 PG 中二进制兼容、不重写表，幂等升级一次。
         EnsureTextColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.DetailsJson)));
+        EnsureCatalogMappingIndexes(db);
     }
 
     /// <summary>幂等补充可空分享标识及非空值唯一索引，不回填、不改变既有歌单。</summary>
@@ -192,6 +201,7 @@ public static class SqlSugarSchemaBootstrap
         db.Ado.ExecuteCommand("ALTER TABLE tracks ADD COLUMN IF NOT EXISTS recycle_expires_at_utc timestamptz NULL");
         db.Ado.ExecuteCommand("ALTER TABLE library_import_items ADD COLUMN IF NOT EXISTS participates_in_public_review boolean NOT NULL DEFAULT false");
         db.Ado.ExecuteCommand("ALTER TABLE library_import_items ADD COLUMN IF NOT EXISTS original_storage_key varchar(255) NULL");
+        db.Ado.ExecuteCommand("ALTER TABLE library_import_items ADD COLUMN IF NOT EXISTS original_content_hash varchar(255) NULL");
         foreach (var table in new[] { "library_import_items", "media_assets" })
         {
             foreach (var column in new[] { "sample_rate_hz", "bits_per_sample", "channels" })
@@ -274,6 +284,15 @@ public static class SqlSugarSchemaBootstrap
         db.Ado.ExecuteCommand("CREATE INDEX IF NOT EXISTS ix_library_import_items_status_lease ON library_import_items (status, lease_until_utc)");
     }
 
+    /// <summary>Keep one active provider key mapped to one track and support bounded lookups.</summary>
+    public static void EnsureCatalogMappingIndexes(ISqlSugarClient db)
+    {
+        db.Ado.ExecuteCommand("ALTER TABLE catalog_mappings ADD COLUMN IF NOT EXISTS conflict_track_id uuid NULL");
+        db.Ado.ExecuteCommand("CREATE UNIQUE INDEX IF NOT EXISTS ux_catalog_mappings_public_key ON catalog_mappings (track_id_namespace, external_track_id, identifier_type) WHERE owner_user_id IS NULL AND is_active");
+        db.Ado.ExecuteCommand("CREATE UNIQUE INDEX IF NOT EXISTS ux_catalog_mappings_private_key ON catalog_mappings (track_id_namespace, external_track_id, identifier_type, owner_user_id) WHERE owner_user_id IS NOT NULL AND is_active");
+        db.Ado.ExecuteCommand("CREATE INDEX IF NOT EXISTS ix_catalog_mappings_track ON catalog_mappings (track_id)");
+    }
+
     /// <summary>
     /// 手动建 user_playlist_pending_tracks（snake_case），规避 SqlSugar CodeFirst 在 PG 下
     /// 强制小写标识符与 PascalCase 不兼容的问题。保留历史表，按实体定义创建缺失表。
@@ -298,6 +317,7 @@ public static class SqlSugarSchemaBootstrap
                 "sort_order" integer NOT NULL,
                 "status" character varying NOT NULL,
                 "download_task_id" uuid NULL,
+                "search_attempt_id" uuid NULL,
                 "created_at_utc" timestamp with time zone NOT NULL,
                 "updated_at_utc" timestamp with time zone NOT NULL,
                 "search_diagnostics_json" text NULL
@@ -324,6 +344,8 @@ public static class SqlSugarSchemaBootstrap
                 "source_url" character varying NULL,
                 "status" character varying NOT NULL,
                 "download_task_id" uuid NULL,
+                "reused_track_id" uuid NULL,
+                "search_attempt_id" uuid NULL,
                 "created_at_utc" timestamp with time zone NOT NULL,
                 "updated_at_utc" timestamp with time zone NOT NULL,
                 "search_diagnostics_json" text NULL

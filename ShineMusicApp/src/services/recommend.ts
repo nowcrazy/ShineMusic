@@ -72,9 +72,10 @@ async function refreshDailySilently(limit?: number): Promise<void> {
  * - 后续调用：立即返回缓存，后台静默刷新。
  * - 后端保证同一自然日内结果稳定，所以缓存跨次调用完全安全。
  * - 跨日时刷新会自动替换缓存。
+ * @param force 等待本次刷新并报告失败，保留已有缓存。
  */
-export async function getDailyRecommendations(limit?: number): Promise<DailyRecommendation> {
-  if (_dailyCache) {
+export async function getDailyRecommendations(limit?: number, force = false): Promise<DailyRecommendation> {
+  if (_dailyCache && !force) {
     void refreshDailySilently(limit)
     return _dailyCache
   }

@@ -45,4 +45,8 @@ public sealed record ParsedPlaylistTrack(
     string? AlbumTitle,
     int? DurationMs,
     string? SourceTrackId,
-    string? SourceUrl);
+    string? SourceUrl)
+{
+    /// <summary>平台命名空间与平台曲目编号分开保存。</summary>
+    public string? SourcePlatform { get; init; }
+}

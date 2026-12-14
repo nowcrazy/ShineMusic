@@ -10,6 +10,7 @@ using Microsoft.Extensions.Options;
 using ShineMusic.Model.Contracts;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
+using ShineMusic.Model.Ports;
 using ShineMusic.Service.SourceDownload;
 using ShineMusic.Service.SourceProviders.Engine;
 using SqlSugar;
@@ -60,10 +61,15 @@ public sealed partial class PlaylistImportService(
     SourceDownloadService sourceDownloadService,
     PlaylistParseCache parseCache,
     IOptions<SourceDownloadOptions> options,
-    ILogger<PlaylistImportService> logger)
+    ILogger<PlaylistImportService> logger,
+    ProviderAccessService? providerAccess = null,
+    IAudioStorage? audioStorage = null)
 {
     /// <summary>后台补齐时单曲之间的节流间隔：对音源平台搜索接口保持温和，避免批量触发限流。</summary>
     private static readonly TimeSpan BackfillThrottle = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan PlaylistSearchLease = TimeSpan.FromMinutes(15);
+    private static ParsedPlaylist WithPlatform(ParsedPlaylist playlist, string platform) =>
+        playlist with { Tracks = playlist.Tracks.Select(track => track with { SourcePlatform = platform }).ToArray() };
 
     /// <summary>pending 状态常量。</summary>
     public static class PendingStatuses
@@ -71,6 +77,9 @@ public sealed partial class PlaylistImportService(
         public const string Pending = "pending";
         public const string Downloading = "downloading";
         public const string NoSource = "no_source";
+        public const string Reused = "reused";
+        /// <summary>曲库存储暂不可用，等待后台重试本地查找。</summary>
+        public const string StorageUnavailable = "storage_unavailable";
         public const string Failed = "failed";
         /// <summary>
         /// 待人工审核：音频已下载完成，但自动评分低于自动发布阈值，条目停在 pending_review，
@@ -118,9 +127,10 @@ public sealed partial class PlaylistImportService(
     public async Task<PlaylistParsePreview> ParsePreviewAsync(string url, Guid userId, CancellationToken cancellationToken)
     {
         var (platform, parsed) = await ParseAsync(url, cancellationToken);
+        parsed = WithPlatform(parsed, platform);
         parseCache.Set(userId, url, platform, parsed);
 
-        var matchedIds = await MatchLibraryBatchAsync(parsed.Tracks, cancellationToken);
+        var matchedIds = await MatchLibraryBatchAsync(parsed.Tracks, cancellationToken, userId);
         var tracks = new List<PlaylistPreviewTrack>(parsed.Tracks.Count);
         for (var index = 0; index < parsed.Tracks.Count; index++)
         {
@@ -158,6 +168,7 @@ public sealed partial class PlaylistImportService(
         // 优先复用预览阶段的解析结果：避免二次抓取平台接口（大歌单解析 20~60 秒）。
         if (!parseCache.TryGet(userId, url, out var parsed, out var platform))
             (platform, parsed) = await ParseAsync(url, cancellationToken);
+        parsed = WithPlatform(parsed, platform);
         if (parsed.ExpectedTrackCount is { } expectedCount && expectedCount != parsed.Tracks.Count)
             throw new PlaylistParseException($"歌单未完整解析：平台声明 {expectedCount} 首，实际 {parsed.Tracks.Count} 首，未创建歌单。");
 
@@ -181,7 +192,8 @@ public sealed partial class PlaylistImportService(
         {
         await db.Insertable(playlist).ExecuteCommandAsync(cancellationToken);
 
-        var matchedIds = await MatchLibraryBatchAsync(parsed.Tracks, cancellationToken);
+        var localResults = await LookupLocalCatalogAsync(parsed.Tracks, userId, cancellationToken);
+        var matchedIds = localResults.Select(result => result.PlayableTrackId).ToArray();
         var matchedCount = 0;
         var pendingCount = 0;
         var linkedTrackIds = new HashSet<Guid>();
@@ -219,7 +231,11 @@ public sealed partial class PlaylistImportService(
                 SourceTrackId = track.SourceTrackId,
                 SourceUrl = track.SourceUrl,
                 SortOrder = index,
-                Status = downloadMissing ? PendingStatuses.Pending : PendingStatuses.Skipped,
+                Status = !downloadMissing ? PendingStatuses.Skipped
+                    : localResults[index].StorageUnavailable ? PendingStatuses.StorageUnavailable : PendingStatuses.Pending,
+                SearchDiagnosticsJson = localResults[index].StorageUnavailable
+                    ? LocalDiagnostic(localResults[index])
+                    : null,
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now
             };
@@ -229,6 +245,14 @@ public sealed partial class PlaylistImportService(
 
         await InsertPlaylistRowsAsync(playlistTracks, cancellationToken);
         await InsertPlaylistRowsAsync(pendingTracks, cancellationToken);
+        var mappings = matchedIds.Select((trackId, index) => (trackId, track: parsed.Tracks[index]))
+            .Where(item => item.trackId.HasValue)
+            .Select(item => (Key: CatalogKey.Create(platform, item.track.SourceTrackId), TrackId: item.trackId!.Value))
+            .Where(binding => binding.Key is not null)
+            .Select(binding => (binding.Key!, binding.TrackId))
+            .ToArray();
+        if (mappings.Length > 0)
+            await CatalogMappings.ConfirmBatchAsync(db, mappings, "playlist", cancellationToken, userId);
         await db.Ado.CommitTranAsync();
         RecordPlaylistTransaction("import", transactionStopwatch, parsed.Tracks.Count);
         return new PlaylistImportResult(playlist.Id, parsed.Tracks.Count, matchedCount, pendingCount);
@@ -260,6 +284,7 @@ public sealed partial class PlaylistImportService(
         }
         else if (!cached)
             (platform, parsed) = await ParseAsync(url, cancellationToken);
+        parsed = WithPlatform(parsed, platform);
 
         var tracks = selectedIndices is null ? parsed.Tracks
             : selectedIndices.OrderBy(index => index).Select(index => parsed.Tracks[index]).ToArray();
@@ -267,7 +292,8 @@ public sealed partial class PlaylistImportService(
         var now = DateTime.UtcNow;
         var matchedCount = 0;
         var queueItems = new List<PlaylistDownloadQueueItem>();
-        var matchedIds = await MatchLibraryBatchAsync(tracks, cancellationToken);
+        var localResults = await LookupLocalCatalogAsync(tracks, userId, cancellationToken);
+        var matchedIds = localResults.Select(result => result.PlayableTrackId).ToArray();
         for (var index = 0; index < tracks.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -288,20 +314,31 @@ public sealed partial class PlaylistImportService(
                 SourcePlatform = platform,
                 SourceTrackId = track.SourceTrackId,
                 SourceUrl = track.SourceUrl,
-                Status = PendingStatuses.Pending,
+                Status = localResults[index].StorageUnavailable ? PendingStatuses.StorageUnavailable : PendingStatuses.Pending,
+                SearchDiagnosticsJson = localResults[index].StorageUnavailable
+                    ? LocalDiagnostic(localResults[index])
+                    : null,
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now
             });
         }
 
         // Keep all write batches atomic, as the previous single bulk INSERT was.
-        if (queueItems.Count > 0)
+        var mappingBindings = matchedIds.Select((trackId, index) => (trackId, track: tracks[index]))
+            .Where(item => item.trackId.HasValue)
+            .Select(item => (Key: CatalogKey.Create(platform, item.track.SourceTrackId), TrackId: item.trackId!.Value))
+            .Where(binding => binding.Key is not null)
+            .Select(binding => (binding.Key!, binding.TrackId))
+            .ToArray();
+        if (queueItems.Count > 0 || mappingBindings.Length > 0)
         {
             var transactionStopwatch = Stopwatch.StartNew();
             await db.Ado.BeginTranAsync();
             try
             {
                 await InsertPlaylistRowsAsync(queueItems, cancellationToken);
+                if (mappingBindings.Length > 0)
+                    await CatalogMappings.ConfirmBatchAsync(db, mappingBindings, "playlist-queue", cancellationToken, userId);
                 await db.Ado.CommitTranAsync();
                 RecordPlaylistTransaction("queue", transactionStopwatch, tracks.Count);
             }
@@ -353,122 +390,193 @@ public sealed partial class PlaylistImportService(
         }
 
         // ===== 2) 补齐：最老优先取批，逐条建下载任务 =====
-        var rows = await db.Queryable<UserPlaylistPendingTrack>()
-            .Where(item => item.Status == PendingStatuses.Pending)
-            .OrderBy(item => item.CreatedAtUtc)
-            .Take(Math.Clamp(batchSize, 1, 100))
-            .ToListAsync(cancellationToken);
-        if (rows.Count == 0)
-            return new PlaylistBackfillOutcome(settled, 0, 0, 0);
-
-        var playlistIds = rows.Select(item => item.PlaylistId).Distinct().ToList();
-        var userByPlaylist = (await db.Queryable<UserPlaylist>()
+        var staleBefore = DateTime.UtcNow - PlaylistSearchLease;
+        var ids = await db.Queryable<UserPlaylistPendingTrack>()
+            .Where(item => (item.Status == PendingStatuses.Pending || item.Status == PendingStatuses.StorageUnavailable)
+                && (item.SearchAttemptId == null || item.UpdatedAtUtc < staleBefore))
+            .OrderBy(item => item.UpdatedAtUtc).OrderBy(item => item.Id)
+            .Take(Math.Clamp(batchSize, 1, 100)).Select(item => item.Id).ToListAsync(cancellationToken);
+        if (ids.Count == 0) return new(settled, 0, 0, 0);
+        var attemptId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        await db.Updateable<UserPlaylistPendingTrack>()
+            .SetColumns(item => item.SearchAttemptId == (Guid?)attemptId)
+            .SetColumns(item => item.UpdatedAtUtc == now)
+            .Where(item => ids.Contains(item.Id)
+                && (item.Status == PendingStatuses.Pending || item.Status == PendingStatuses.StorageUnavailable)
+                && (item.SearchAttemptId == null || item.UpdatedAtUtc < staleBefore))
+            .ExecuteCommandAsync(cancellationToken);
+        try
+        {
+            var rows = await db.Queryable<UserPlaylistPendingTrack>()
+                .Where(item => ids.Contains(item.Id) && item.SearchAttemptId == attemptId)
+                .OrderBy(item => item.CreatedAtUtc).OrderBy(item => item.SortOrder)
+                .ToListAsync(cancellationToken);
+            var playlistIds = rows.Select(item => item.PlaylistId).Distinct().ToList();
+            if (playlistIds.Count == 0) return new(settled, 0, 0, 0);
+            var userByPlaylist = (await db.Queryable<UserPlaylist>()
                 .Where(item => playlistIds.Contains(item.Id))
                 .Select(item => new { item.Id, item.UserId })
-                .ToListAsync(cancellationToken))
-            .ToDictionary(item => item.Id, item => item.UserId);
-
-        var stopwatch = Stopwatch.StartNew();
-        int processed = 0, queued = 0, noSource = 0;
-        foreach (var pending in rows)
-        {
-            if (cancellationToken.IsCancellationRequested || stopwatch.Elapsed >= timeBudget)
-                break;
-
-            processed++;
-            if (!userByPlaylist.TryGetValue(pending.PlaylistId, out var userId))
+                .ToListAsync(cancellationToken)).ToDictionary(item => item.Id, item => item.UserId);
+            var stopwatch = Stopwatch.StartNew();
+            var local = await LookupLocalCatalogAsync(rows.Select(ToSettlementTrack).ToArray(), null, cancellationToken);
+            int processed = 0, queued = 0, noSource = 0;
+            var promotions = new List<SettlementPromotion>();
+            for (var i = 0; i < rows.Count; i++)
             {
-                // 歌单已被删除：pending 行成为孤儿，标记失败终态避免无限重试。
-                await MarkPendingAsync(pending, PendingStatuses.Failed, cancellationToken);
-                continue;
+                var pending = rows[i];
+                if (!userByPlaylist.ContainsKey(pending.PlaylistId))
+                {
+                    await MarkPendingAsync(pending, PendingStatuses.Failed, cancellationToken);
+                    processed++;
+                }
+                else if (local[i].PlayableTrackId is { } id)
+                    promotions.Add(new(pending, id));
             }
-
-            var track = new ParsedPlaylistTrack(
-                pending.Title,
-                DeserializeArtists(pending.ArtistsJson),
-                pending.AlbumTitle,
-                pending.DurationMs,
-                pending.SourceTrackId,
-                pending.SourceUrl);
-            await TryStartSilentDownloadAsync(
-                pending,
-                track,
-                userId,
-                cancellationToken,
-                // 批量补齐走更紧的搜索预算并跳过可下载预判：以吞吐优先，慢源交给下载阶段换源兜底。
-                searchBudgetSeconds: Math.Clamp(options.Value.BackfillSearchBudgetSeconds, 3, 300),
-                precheckDownloadable: false);
-            pending.UpdatedAtUtc = DateTime.UtcNow;
-            await db.Updateable(pending).ExecuteCommandAsync(cancellationToken);
-
-            if (pending.Status == PendingStatuses.Downloading)
-                queued++;
-            else if (pending.Status == PendingStatuses.NoSource)
-                noSource++;
-
-            await Task.Delay(BackfillThrottle, cancellationToken);
+            foreach (var group in promotions.GroupBy(item => item.Pending.PlaylistId))
+                processed += await ApplySettlementPromotionsAsync(group.Key, group.ToList(), cancellationToken);
+            for (var i = 0; i < rows.Count && stopwatch.Elapsed < timeBudget; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var pending = rows[i];
+                if (!userByPlaylist.TryGetValue(pending.PlaylistId, out var userId)
+                    || local[i].PlayableTrackId.HasValue) continue;
+                processed++;
+                if (local[i].StorageUnavailable || local[i].Ambiguous)
+                {
+                    pending.SearchDiagnosticsJson = LocalDiagnostic(local[i]);
+                    pending.Status = local[i].Ambiguous ? PendingStatuses.NeedsReview : PendingStatuses.StorageUnavailable;
+                }
+                else
+                {
+                    if (DateTime.UtcNow - now >= PlaylistSearchLease) break;
+                    await TryStartSilentDownloadAsync(pending, ToSettlementTrack(pending), userId,
+                        cancellationToken, Math.Clamp(options.Value.BackfillSearchBudgetSeconds, 3, 300), false);
+                }
+                await SaveClaimedPendingSearchAsync(pending, attemptId, cancellationToken);
+                if (pending.Status == PendingStatuses.Downloading) queued++;
+                if (pending.Status == PendingStatuses.NoSource) noSource++;
+                if (!local[i].StorageUnavailable && !local[i].Ambiguous)
+                    await Task.Delay(BackfillThrottle, cancellationToken);
+            }
+            return new(settled, processed, queued, noSource);
         }
-
-        return new PlaylistBackfillOutcome(settled, processed, queued, noSource);
+        finally
+        {
+            // Release unprocessed rows on cancellation or budget expiry. Crashed workers age out.
+            await db.Updateable<UserPlaylistPendingTrack>()
+                .SetColumns(item => item.SearchAttemptId == (Guid?)null)
+                .Where(item => ids.Contains(item.Id) && item.SearchAttemptId == attemptId)
+                .ExecuteCommandAsync(CancellationToken.None);
+        }
     }
 
     /// <summary>后台处理独立加入下载队列的曲目，不创建或关联任何用户歌单。</summary>
     public async Task<(int Processed, int Queued, int NoSource)> ProcessDownloadQueueAsync(
         int batchSize, TimeSpan timeBudget, CancellationToken cancellationToken)
     {
-        var rows = await db.Queryable<PlaylistDownloadQueueItem>()
-            .Where(item => item.Status == PendingStatuses.Pending)
-            .OrderBy(item => item.CreatedAtUtc)
-            .Take(Math.Clamp(batchSize, 1, 100))
-            .ToListAsync(cancellationToken);
-        var stopwatch = Stopwatch.StartNew();
-        int processed = 0, queued = 0, noSource = 0;
-        foreach (var row in rows)
+        var staleBefore = DateTime.UtcNow - PlaylistSearchLease;
+        var ids = await db.Queryable<PlaylistDownloadQueueItem>()
+            .Where(item => (item.Status == PendingStatuses.Pending || item.Status == PendingStatuses.StorageUnavailable)
+                && (item.SearchAttemptId == null || item.UpdatedAtUtc < staleBefore))
+            .OrderBy(item => item.UpdatedAtUtc).OrderBy(item => item.Id)
+            .Take(Math.Clamp(batchSize, 1, 100)).Select(item => item.Id).ToListAsync(cancellationToken);
+        if (ids.Count == 0) return (0, 0, 0);
+        var attemptId = Guid.NewGuid();
+        var now = DateTime.UtcNow;
+        await db.Updateable<PlaylistDownloadQueueItem>()
+            .SetColumns(item => item.SearchAttemptId == (Guid?)attemptId)
+            .SetColumns(item => item.UpdatedAtUtc == now)
+            .Where(item => ids.Contains(item.Id)
+                && (item.Status == PendingStatuses.Pending || item.Status == PendingStatuses.StorageUnavailable)
+                && (item.SearchAttemptId == null || item.UpdatedAtUtc < staleBefore))
+            .ExecuteCommandAsync(cancellationToken);
+        try
         {
-            if (cancellationToken.IsCancellationRequested || stopwatch.Elapsed >= timeBudget)
-                break;
-
-            processed++;
-            var pending = new UserPlaylistPendingTrack
+            var rows = await db.Queryable<PlaylistDownloadQueueItem>()
+                .Where(item => ids.Contains(item.Id) && item.SearchAttemptId == attemptId)
+                .OrderBy(item => item.CreatedAtUtc).ToListAsync(cancellationToken);
+            var stopwatch = Stopwatch.StartNew();
+            var pendingRows = rows.Select(row => new UserPlaylistPendingTrack
             {
-                PlaylistId = Guid.Empty,
-                Title = row.Title,
-                ArtistsJson = row.ArtistsJson,
-                AlbumTitle = row.AlbumTitle,
-                DurationMs = row.DurationMs,
-                SourcePlatform = row.SourcePlatform,
-                SourceTrackId = row.SourceTrackId,
-                SourceUrl = row.SourceUrl,
-                Status = PendingStatuses.Pending
-            };
-            var track = new ParsedPlaylistTrack(
-                row.Title,
-                DeserializeArtists(row.ArtistsJson),
-                row.AlbumTitle,
-                row.DurationMs,
-                row.SourceTrackId,
-                row.SourceUrl);
-            await TryStartSilentDownloadAsync(
-                pending,
-                track,
-                row.UserId,
-                cancellationToken,
-                searchBudgetSeconds: Math.Clamp(options.Value.BackfillSearchBudgetSeconds, 3, 300),
-                precheckDownloadable: false);
-
-            row.Status = pending.Status;
-            row.DownloadTaskId = pending.DownloadTaskId;
-            row.SearchDiagnosticsJson = pending.SearchDiagnosticsJson;
-            row.UpdatedAtUtc = DateTime.UtcNow;
-            await db.Updateable(row).ExecuteCommandAsync(cancellationToken);
-            if (row.Status == PendingStatuses.Downloading)
-                queued++;
-            else if (row.Status == PendingStatuses.NoSource)
-                noSource++;
-            await Task.Delay(BackfillThrottle, cancellationToken);
+                Id = row.Id, SearchAttemptId = attemptId,
+                Title = row.Title, ArtistsJson = row.ArtistsJson,
+                AlbumTitle = row.AlbumTitle, DurationMs = row.DurationMs,
+                SourcePlatform = row.SourcePlatform, SourceTrackId = row.SourceTrackId,
+                SourceUrl = row.SourceUrl, Status = PendingStatuses.Pending
+            }).ToArray();
+            var local = await LookupLocalCatalogAsync(pendingRows.Select(ToSettlementTrack).ToArray(), null, cancellationToken);
+            int processed = 0, queued = 0, noSource = 0;
+            for (var i = 0; i < rows.Count && stopwatch.Elapsed < timeBudget; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var row = rows[i];
+                var pending = pendingRows[i];
+                processed++;
+                if (local[i].PlayableTrackId.HasValue || local[i].StorageUnavailable || local[i].Ambiguous)
+                {
+                    pending.SearchDiagnosticsJson = LocalDiagnostic(local[i]);
+                    pending.Status = local[i].PlayableTrackId.HasValue ? PendingStatuses.Reused
+                        : local[i].Ambiguous ? PendingStatuses.NeedsReview : PendingStatuses.StorageUnavailable;
+                }
+                else
+                {
+                    if (DateTime.UtcNow - now >= PlaylistSearchLease) break;
+                    await TryStartSilentDownloadAsync(pending, ToSettlementTrack(pending), row.UserId,
+                        cancellationToken, Math.Clamp(options.Value.BackfillSearchBudgetSeconds, 3, 300), false);
+                }
+                await SaveClaimedQueueSearchAsync(row, pending, local[i].PlayableTrackId, attemptId, cancellationToken);
+                if (pending.Status == PendingStatuses.Downloading) queued++;
+                if (pending.Status == PendingStatuses.NoSource) noSource++;
+                if (pending.Status is PendingStatuses.Downloading or PendingStatuses.NoSource)
+                    await Task.Delay(BackfillThrottle, cancellationToken);
+            }
+            return (processed, queued, noSource);
         }
+        finally
+        {
+            await db.Updateable<PlaylistDownloadQueueItem>()
+                .SetColumns(item => item.SearchAttemptId == (Guid?)null)
+                .Where(item => ids.Contains(item.Id) && item.SearchAttemptId == attemptId)
+                .ExecuteCommandAsync(CancellationToken.None);
+        }
+    }
 
-        return (processed, queued, noSource);
+    private static string? LocalDiagnostic(LocalCatalogResult result) => SerializeDiagnostics(
+        [new("local", result.PlayableTrackId.HasValue ? SearchOutcomes.Matched : SearchOutcomes.Skipped,
+            result.PlayableTrackId.HasValue ? 1 : 0, result.StorageUnavailable ? "本地存储不可用，等待重试。"
+            : result.Ambiguous ? "录音有多个候选，需核验。" : "已复用本地可播放音频。", result.Reason, "local")]);
+
+    private async Task SaveClaimedPendingSearchAsync(
+        UserPlaylistPendingTrack row, Guid attemptId, CancellationToken cancellationToken)
+    {
+        await db.Updateable<UserPlaylistPendingTrack>()
+            .SetColumns(item => item.Status == row.Status)
+            .SetColumns(item => item.DownloadTaskId == row.DownloadTaskId)
+            .SetColumns(item => item.SearchDiagnosticsJson == row.SearchDiagnosticsJson)
+            .SetColumns(item => item.SearchAttemptId == (Guid?)null)
+            .SetColumns(item => item.UpdatedAtUtc == DateTime.UtcNow)
+            .Where(item => item.Id == row.Id
+                && (item.Status == PendingStatuses.Pending || item.Status == PendingStatuses.StorageUnavailable)
+                && item.SearchAttemptId == attemptId)
+            .ExecuteCommandAsync(cancellationToken);
+    }
+
+    private async Task SaveClaimedQueueSearchAsync(
+        PlaylistDownloadQueueItem row, UserPlaylistPendingTrack result, Guid? reusedTrackId, Guid attemptId,
+        CancellationToken cancellationToken)
+    {
+        await db.Updateable<PlaylistDownloadQueueItem>()
+            .SetColumns(item => item.Status == result.Status)
+            .SetColumns(item => item.ReusedTrackId == reusedTrackId)
+            .SetColumns(item => item.DownloadTaskId == result.DownloadTaskId)
+            .SetColumns(item => item.SearchDiagnosticsJson == result.SearchDiagnosticsJson)
+            .SetColumns(item => item.SearchAttemptId == (Guid?)null)
+            .SetColumns(item => item.UpdatedAtUtc == DateTime.UtcNow)
+            .Where(item => item.Id == row.Id
+                && (item.Status == PendingStatuses.Pending || item.Status == PendingStatuses.StorageUnavailable)
+                && item.SearchAttemptId == attemptId)
+            .ExecuteCommandAsync(cancellationToken);
     }
 
     /// <summary>
@@ -657,20 +765,12 @@ public sealed partial class PlaylistImportService(
         }
     }
 
-    /// <summary>
-    /// 曲库匹配：先按标题 + 艺人 + 专辑精确匹配；没有专辑命中时退回标题 + 艺人。
-    /// 艺人始终为必需条件，避免同名异曲被直接转正。
-    /// </summary>
-    private async Task<Guid?> MatchLibraryAsync(
-        string title,
-        IReadOnlyList<string> artists,
-        int? durationMs,
-        CancellationToken cancellationToken,
-        string? albumTitle = null)
+    private Task<CreateSourceDownloadTasksResult> CreatePlaylistTasksAsync(
+        CreateSourceDownloadTasksRequest request, Guid userId, UserPlaylistPendingTrack pending, CancellationToken token)
     {
-        var matches = await MatchLibraryBatchAsync(
-            [new ParsedPlaylistTrack(title, artists, albumTitle, durationMs, null, null)], cancellationToken);
-        return matches[0];
+        var claim = new PlaylistSearchClaim(pending.Id, pending.SearchAttemptId!.Value,
+            pending.PlaylistId == Guid.Empty, pending.SourcePlatform, pending.SourceTrackId);
+        return sourceDownloadService.CreateTasksCoreAsync(request, userId, claim, token);
     }
 
     /// <summary>
@@ -758,7 +858,7 @@ public sealed partial class PlaylistImportService(
                     c.DurationMs, c.Genres, c.CoverUrl, c.SourcePageUrl, c.License,
                     c.Quality, c.IsLosslessAvailable, c.ReleaseYear)).ToList()
             };
-            var created = await sourceDownloadService.CreateTasksAsync(request, userId, cancellationToken);
+            var created = await CreatePlaylistTasksAsync(request, userId, pending, cancellationToken);
             var taskRow = created.Created.Count > 0 ? created.Created[0] : null;
             taskRow ??= await db.Queryable<ExternalDownloadTask>().FirstAsync(
                     candidate => candidate.SourceProvider == primary.Provider && candidate.ProviderTrackId == primary.ProviderTrackId,
@@ -795,16 +895,21 @@ public sealed partial class PlaylistImportService(
 
         var provider = providers.FirstOrDefault(candidate =>
             string.Equals(candidate.Provider, "netease", StringComparison.OrdinalIgnoreCase) && candidate.IsEnabled);
-        if (provider is null)
+        if (provider is null && providerAccess is null)
             return null;
 
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(searchBudgetSeconds ?? options.Value.SearchBudgetSeconds, 3, 30)));
         try
         {
-            var detail = await provider.GetTrackAsync(track.SourceTrackId, budget.Token).WaitAsync(budget.Token);
+            var detail = providerAccess is not null
+                ? await providerAccess.GetMetadataForIdentityAsync("netease", track.SourceTrackId,
+                    new TrackIdentity(track.Title, track.Artists, track.DurationMs, track.AlbumTitle), budget.Token)
+                : await provider!.GetTrackAsync(track.SourceTrackId, budget.Token).WaitAsync(budget.Token);
+            if (detail is not null)
+                detail = searchAggregator.RouteDownloadCandidates(detail).FirstOrDefault(candidate =>
+                    string.Equals(candidate.Provider, "netease", StringComparison.OrdinalIgnoreCase));
             if (detail is null
-                || !string.Equals(detail.Provider, provider.Provider, StringComparison.OrdinalIgnoreCase)
                 || detail.ProviderTrackId != track.SourceTrackId
                 || EvaluateDownloadCandidate(track, detail).Verdict != IdentityVerdict.Matched)
                 return null;
@@ -820,7 +925,7 @@ public sealed partial class PlaylistImportService(
                         IsLosslessAvailable = qualities.Any(quality => quality.IsLossless)
                     };
             }
-            if (precheckDownloadable
+            if (precheckDownloadable && provider is not null
                 && !await provider.CanDownloadAsync(detail.ProviderTrackId, budget.Token).WaitAsync(budget.Token))
                 return null;
             return detail;
@@ -862,10 +967,12 @@ public sealed partial class PlaylistImportService(
         var aggregated = await searchAggregator.SearchAsync(
             query, maxResultsPerProvider: 10, cancellationToken: cancellationToken);
         // 搜索源可以只提供信息；补齐队列只使用明确配置下载能力的源。
-        var providerResults = aggregated.Outcomes.Where(outcome => searchAggregator.Providers.Any(descriptor =>
-            string.Equals(descriptor.ProviderName, outcome.ProviderName, StringComparison.OrdinalIgnoreCase)
-            && descriptor.ConfigEnabled && descriptor.DownloadEnabled
-            && descriptor.Declares(ShineMusic.Service.SourceProviders.Abstractions.ProviderCapability.Resolve))).ToArray();
+        var providerResults = aggregated.Outcomes.SelectMany(outcome =>
+            searchAggregator.GetDownloadProviders(outcome.ProviderName).Select(download => new ProviderSearchOutcome(
+                download.ProviderName,
+                outcome.Results.Select(result => result with { Provider = download.ProviderName }).ToArray(),
+                outcome.ErrorCode, outcome.ErrorMessage, searchAggregator.FindLegacyProvider(download.ProviderName))))
+            .ToArray();
 
         // 逐源诊断（只记录，不改变候选筛选）：超时/异常源以往被悄悄丢弃，这里显式落库。
         var songAndArtistMatches = providerResults
@@ -955,9 +1062,9 @@ public sealed partial class PlaylistImportService(
         var bestByProvider = selectedMatches
             .Where(candidate => sourceDownloadService.IsDownloadAvailable(candidate.Result.Provider))
             .Where(candidate => EvaluateDownloadCandidate(track, candidate.Result).Verdict == IdentityVerdict.Matched)
-            .GroupBy(candidate => candidate.Provider)
+            .GroupBy(candidate => candidate.Result.Provider, StringComparer.OrdinalIgnoreCase)
             .Select(group => (
-                Provider: group.Key,
+                Provider: searchAggregator.FindLegacyProvider(group.Key),
                 Result: PickBestCandidate(group.Select(candidate => candidate.Result), track)!))
             .ToList();
 
@@ -1152,7 +1259,7 @@ public sealed partial class PlaylistImportService(
             ExpectedTrack = new SourceExpectedTrackDto(track.Title, track.Artists, track.AlbumTitle, track.DurationMs),
             Candidates = sorted
         };
-        var created = await sourceDownloadService.CreateTasksAsync(request, userId, cancellationToken);
+        var created = await CreatePlaylistTasksAsync(request, userId, pending, cancellationToken);
         var taskRow = created.Created.Count > 0 ? created.Created[0] : null;
         taskRow ??= await db.Queryable<ExternalDownloadTask>().FirstAsync(
                 candidate => candidate.SourceProvider == primary.Provider && candidate.ProviderTrackId == primary.ProviderTrackId,

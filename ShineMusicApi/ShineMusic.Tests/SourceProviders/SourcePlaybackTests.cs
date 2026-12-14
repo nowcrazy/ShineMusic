@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using ShineMusic.Api.Controllers;
 using ShineMusic.Model.Contracts;
@@ -27,7 +28,7 @@ public sealed class SourcePlaybackTests
         harness.Context.Request.Headers.Cookie = "session=browser-cookie";
         harness.Handler.Send = (request, _) =>
         {
-            Assert.Equal(HttpAudioUrlResolver.DownloadHttpClientName, harness.Clients.Name);
+            Assert.Equal(PublicAudioHttpTransport.DownloadHttpClientName, harness.Clients.Name);
             Assert.Null(request.Headers.Authorization);
             Assert.False(request.Headers.Contains("Cookie"));
             Assert.Equal("audio/*", request.Headers.Accept.ToString());
@@ -343,6 +344,40 @@ public sealed class SourcePlaybackTests
         return error;
     }
 
+    [Fact]
+    public async Task Streams_verified_local_audio_with_range_without_requesting_the_upstream()
+    {
+        var path = Path.GetTempFileName();
+        await File.WriteAllTextAsync(path, "0123456789");
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        try
+        {
+            var source = new PlaybackSource
+            {
+                OnPlayback = (_, _) => Task.FromResult(FrameworkFixtures.Info("", false, 128, "mp3") with
+                {
+                    VerifiedPlaybackFilePath = path,
+                    ResolverId = "migu",
+                }),
+            };
+            var harness = new Harness(source: source);
+            harness.Context.RequestServices = services;
+            harness.Context.Request.Method = HttpMethods.Get;
+            harness.Context.Request.Headers.Range = "bytes=2-4";
+
+            var result = await harness.PlayAsync();
+            await result.ExecuteAsync(harness.Context);
+
+            Assert.Equal(206, harness.Context.Response.StatusCode);
+            Assert.Equal("234", Encoding.UTF8.GetString(harness.Body.ToArray()));
+            Assert.Equal("bytes 2-4/10", harness.Context.Response.Headers.ContentRange);
+            Assert.Equal("migu", harness.Context.Response.Headers["X-Audio-Source"]);
+            Assert.Equal("128", harness.Context.Response.Headers["X-Audio-Bitrate-Kbps"]);
+            Assert.Equal(0, harness.Handler.Calls);
+        }
+        finally { File.Delete(path); }
+    }
+
     private sealed class Harness
     {
         public Harness(bool downloadEnabled = true, IMusicSourceProvider? source = null)
@@ -351,9 +386,16 @@ public sealed class SourcePlaybackTests
             {
                 DownloadEnabled = downloadEnabled,
             });
-            var (registry, health, orchestrator) = FrameworkFixtures.Build(Options, new FakeV2Provider("netease"));
+            var actual = source ?? Source;
+            IMusicProvider registered = actual switch
+            {
+                ISourcePlaybackProvider playback => new PlaybackBridge(actual, playback),
+                ILazySourceDownloadProvider lazy => new LazyBridge(actual, lazy),
+                _ => new DownloadBridge(actual),
+            };
+            var (registry, health, orchestrator) = FrameworkFixtures.Build(Options, registered);
             Health = health;
-            Access = new ProviderAccessService(registry, orchestrator, health, [source ?? Source], NullLogger<ProviderAccessService>.Instance);
+            Access = new ProviderAccessService(registry, orchestrator, health, NullLogger<ProviderAccessService>.Instance);
             Controller.ControllerContext = new ControllerContext { HttpContext = Context };
             Context.Response.Body = Body;
             Handler.Send = (_, _) => Task.FromResult(AudioResponse());
@@ -383,6 +425,43 @@ public sealed class SourcePlaybackTests
             Content.Headers.ContentType = new MediaTypeHeaderValue("audio/mpeg");
             return new HttpResponseMessage(status) { Content = Content };
         }
+    }
+
+    private class DownloadBridge(IMusicSourceProvider source) : IMusicDownloadProvider
+    {
+        public string ProviderName => source.Provider;
+        public bool IsConfigEnabled => source.IsEnabled;
+        public string? ConfigDisabledReason => source.DisabledReason;
+        public IReadOnlyList<ProviderCapabilityDescriptor> DeclaredCapabilities =>
+            FrameworkFixtures.Capabilities((ProviderCapability.Resolve, ProviderStatus.Available));
+
+        public async Task<DownloadResult> DownloadAsync(DownloadRequest request, CancellationToken cancellationToken = default) =>
+            new()
+            {
+                Stage = DownloadStage.Resolved,
+                ProviderName = ProviderName,
+                ProviderTrackId = request.ProviderTrackId,
+                Candidate = await source.ResolveDownloadAsync(request.ProviderTrackId, cancellationToken),
+            };
+    }
+
+    private sealed class PlaybackBridge(IMusicSourceProvider source, ISourcePlaybackProvider playback)
+        : DownloadBridge(source), ISourcePlaybackProvider
+    {
+        public Task<SourceDownloadInfo> ResolvePlaybackAsync(string trackId, CancellationToken cancellationToken) =>
+            playback.ResolvePlaybackAsync(trackId, cancellationToken);
+    }
+
+    private sealed class LazyBridge(IMusicSourceProvider source, ILazySourceDownloadProvider lazy)
+        : DownloadBridge(source), ILazySourceDownloadProvider
+    {
+        public IAsyncEnumerable<SourceDownloadInfo> ResolveDownloadCandidatesLazilyAsync(
+            string providerTrackId, IReadOnlyList<AudioQualityLevel> qualityChain, CancellationToken cancellationToken) =>
+            lazy.ResolveDownloadCandidatesLazilyAsync(providerTrackId, qualityChain, cancellationToken);
+
+        public Task<SourceDownloadInfo?> RefreshDownloadAsync(
+            string providerTrackId, SourceDownloadInfo previous, CancellationToken cancellationToken) =>
+            lazy.RefreshDownloadAsync(providerTrackId, previous, cancellationToken);
     }
 
     private class DownloadOnlySource : IMusicSourceProvider

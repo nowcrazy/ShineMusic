@@ -141,6 +141,9 @@ public sealed class LibraryImportJob(
             var warnings = metadata.Warnings.ToList();
             var sourceTask = item.SourceProvider is null ? null : await db.Queryable<ExternalDownloadTask>()
                 .FirstAsync(task => task.ImportItemId == item.Id, cancellationToken);
+            // 先从唯一匹配的公开曲目补空，避免为已有的歌词、封面和发行信息再次联网。
+            await ImportCatalog.FillMissingMetadataAsync(db, item, sourceTask, libraryPaths, storagePaths,
+                attemptId, cancellationToken);
             var lyricsQuery = CreateLyricsQuery(item, item.Lyrics ?? metadata.Lyrics, sourcePath, sourceTask);
             var shouldResolveLyrics = string.IsNullOrWhiteSpace(item.Lyrics)
                 ? !MetadataMerge.Locked(item, "lyrics")
@@ -161,6 +164,43 @@ public sealed class LibraryImportJob(
             }
             item.WarningsJson = JsonSerializer.Serialize(warnings);
             await metadataEnricher.EnrichAsync(item, cancellationToken);
+            // Local imports retain one audio source with the resolved LRC text in its tags.
+            // Work on an attempt-owned copy; a stale worker must never modify another
+            // attempt's source or an already content-addressed library asset.
+            if (item.SourceProvider is null && !string.IsNullOrWhiteSpace(item.Lyrics))
+            {
+                var previousKey = item.SourceStorageKey;
+                var previousHash = item.ContentHash;
+                var previousSize = item.SizeBytes;
+                var previousScore = item.AutoScoreBreakdownJson;
+                var embeddedKey = $"uploads/{item.BatchId:N}/{item.Id:N}-{attemptId:N}.{extension}";
+                if (!storagePaths.TryResolve(embeddedKey, out var embeddedPath))
+                    throw new IOException("The embedded audio destination is invalid.");
+                Directory.CreateDirectory(Path.GetDirectoryName(embeddedPath)!);
+                EmbeddedLyricsWriter.WriteCopy(sourcePath, embeddedPath, item);
+                try
+                {
+                    await mediaService.ValidateCompleteAsync(embeddedPath, cancellationToken);
+                    await using var embedded = File.OpenRead(embeddedPath);
+                    item.ContentHash = Convert.ToHexString(await SHA256.HashDataAsync(embedded, cancellationToken)).ToLowerInvariant();
+                    ImportScoringPolicy.RefreshEmbeddedEvidence(item, previousHash);
+                    item.SizeBytes = embedded.Length;
+                    item.SourceStorageKey = embeddedKey;
+                    await leases.UpdateOwnedAsync(item, attemptId, cancellationToken);
+                }
+                catch
+                {
+                    item.SourceStorageKey = previousKey;
+                    item.ContentHash = previousHash;
+                    item.SizeBytes = previousSize;
+                    item.AutoScoreBreakdownJson = previousScore;
+                    File.Delete(embeddedPath);
+                    throw;
+                }
+                sourcePath = embeddedPath;
+                TryDeleteQuarantineFile(previousKey);
+                TryDeleteQuarantineFile(Path.ChangeExtension(previousKey, ".lrc"));
+            }
             if (item.IsUserUpload)
             {
                 var uploaderId = await db.Queryable<LibraryImportBatch>().Where(batch => batch.Id == item.BatchId)
@@ -272,48 +312,11 @@ public sealed class LibraryImportJob(
                 }
                 else
                 {
-                    // 管理员手动导入：与音源抓歌相同，转码完成后评分；达标直通发布，未达标转人工审核。
+                    // 本地管理员上传等待显式重新匹配入库或人工发布，不由后台自动公开。
                     var identity = SourceDownload.SourceScoreCalculator.EvaluateTaskIdentity(item, sourceTask);
                     var score = ImportScoringPolicy.Evaluate(item, sourceDownloadOptions.Value.ScoreWeights, identity);
                     ImportScoringPolicy.Apply(item, score);
-
-                    if (ImportScoringPolicy.AutomaticRejectionReason(item, score) is null && AutoPublishPolicy.ShouldAutoPublish(
-                            hasSourceProvider: false,
-                            score.Total,
-                            Thresholds()))
-                    {
-                        item.IsMetadataReviewed = true;
-                        item.Status = LibraryImportItemStatuses.ReadyToPublish;
-                        item.UpdatedAtUtc = DateTime.UtcNow;
-                        releaseLease = false;
-                        await leases.UpdateOwnedAsync(item, attemptId, cancellationToken);
-
-                        var previousPublishedTrackId = item.PublishedTrackId;
-                        var publishResult = await publishService.PublishAsync(
-                            item,
-                            new ImportPublishContext(Guid.Empty, $"auto-publish:{item.Id:N}", IsAutomatic: true, AttemptId: attemptId),
-                            forceFulfill: false,
-                            overrideReason: null,
-                            cancellationToken);
-                        if (publishResult.Succeeded)
-                        {
-                            committed = true;
-                            releaseLease = true;
-                            // PublishAsync 内部已完成事务提交、批次收口与隔离区清理。
-                            return;
-                        }
-                        // 直通失败不阻断：降级转人工审核，由管理员在审核页处理。
-                        logger.LogWarning("Auto-publish failed for manual import item {ImportItemId} (score {Score}): {Message}; falling back to manual review.",
-                            item.Id, score.Total, publishResult.Error?.Message);
-                        item.IsMetadataReviewed = false;
-                        item.Status = LibraryImportItemStatuses.PendingReview;
-                        item.PublishedTrackId = previousPublishedTrackId;
-                        ImportPublicationRetryPolicy.RecordFailure(item, publishResult.Error!, DateTime.UtcNow);
-                    }
-                    else
-                    {
-                        item.Status = LibraryImportItemStatuses.PendingReview;
-                    }
+                    item.Status = LibraryImportItemStatuses.PendingReview;
                 }
             }
             item.UpdatedAtUtc = DateTime.UtcNow;
@@ -765,6 +768,8 @@ public sealed class LibraryImportRetrySweepJob(
     /// <summary>执行一轮恢复扫描与重投递。</summary>
     public async Task SweepAsync(CancellationToken cancellationToken)
     {
+        // Preserve constructor compatibility; local administrator uploads no longer use automatic publication options.
+        _ = libraryImportOptions;
         await storageGovernance.CleanupRetiredAsync(db, cancellationToken);
         await publishService.RepairPublicationHousekeepingAsync(cancellationToken);
         var now = DateTime.UtcNow;
@@ -841,11 +846,10 @@ public sealed class LibraryImportRetrySweepJob(
         // ===== 3) 自动发布兜底：pending_review 但 AutoScore ≥ 阈值 且 转码成功 且 超过滞后期 =====
         // 场景：ImportJob 的自动发布条件满足但 PublishAsync 当时失败（文件短暂不可用、瞬态错误），
         // 降级为 pending_review；后续无人触发再次发布。这里周期重试，直到发布成功或耗尽重试机会。
-        // 注意：用户上传 (IsUserUpload=true) 不走此自动发布路径（需要人工审核）。
+        // 仅外部音源走自动发布兜底；本地管理员上传等待显式操作，用户上传等待人工审核。
         // 下面的 SqlSugar 查询是 AutoPublishPolicy.ShouldAutoPublish 的 SQL 投影：
         // 表达式树无法直接调用领域方法，调整阈值/开关语义时必须两处同步。
         var srcThreshold = sourceDownloadOptions.Value.AutoPublishThreshold;
-        var libThreshold = libraryImportOptions.Value.AutoPublishThreshold;
         var reviewRequiredCode = ImportPublicationRetryPolicy.ReviewRequiredCode;
         var exhaustedCode = ImportPublicationRetryPolicy.ExhaustedCode;
         var autoPublishCandidates = new List<LibraryImportItem>();
@@ -861,18 +865,9 @@ public sealed class LibraryImportRetrySweepJob(
                 && item.IsUserUpload == false
                 && (item.ErrorCode == null || (item.ErrorCode != reviewRequiredCode && item.ErrorCode != exhaustedCode))
                 && item.UpdatedAtUtc < autoPublishStuckThreshold
-                && (item.SourceProvider != null || item.AutoScore != null)
-                && (
-                    // 音源抓歌条目：评分开关开启且分数达到音源阈值
-                    (item.SourceProvider != null
-                        && sourceDownloadOptions.Value.AutoPublishEnabled
-                        && item.AutoScore >= srcThreshold)
-                    ||
-                    // 管理员手动导入条目：评分开关开启且分数达到手动导入阈值
-                    (item.SourceProvider == null
-                        && libraryImportOptions.Value.AutoPublishEnabled
-                        && item.AutoScore >= libThreshold)
-                ))
+                && item.SourceProvider != null
+                && sourceDownloadOptions.Value.AutoPublishEnabled
+                && item.AutoScore >= srcThreshold)
             .OrderBy(item => item.UpdatedAtUtc)
             .OrderBy(item => item.Id)
             .Skip(offset)

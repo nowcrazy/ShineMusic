@@ -10,8 +10,7 @@ namespace ShineMusic.Tests.Architecture;
 public sealed class AudioHttpClientIsolationTests
 {
     [Theory]
-    [InlineData(HttpAudioUrlResolver.HttpClientName, false)]
-    [InlineData(HttpAudioUrlResolver.DownloadHttpClientName, true)]
+    [InlineData(PublicAudioHttpTransport.DownloadHttpClientName, true)]
     [InlineData(NeteasePlaylistParser.ShareHttpClientName, false)]
     [InlineData(PlaylistShareLink.HttpClientName, false)]
     public void Audio_clients_use_the_public_transport_without_platform_credentials(string name, bool allowRedirect)

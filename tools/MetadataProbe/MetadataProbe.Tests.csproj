@@ -10,12 +10,17 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Using Include="Microsoft.Extensions.Logging" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/ArtworkFetcher.cs" Link="ArtworkFetcher.cs" />
+    <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/MetadataLookupOptions.cs" Link="MetadataLookupOptions.cs" />
+    <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/MetadataRequestGate.cs" Link="MetadataRequestGate.cs" />
+    <Compile Include="../../ShineMusicApi/ShineMusic.Service/Media/IArtworkRenditionEncoder.cs" Link="IArtworkRenditionEncoder.cs" />
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Metadata/IdentityMetadataText.cs" Link="IdentityMetadataText.cs" />
     <Compile Include="../../ShineMusicApi/ShineMusic.Service/Media/SourceDownload/TrackIdentityMatcher.cs" Link="TrackIdentityMatcher.cs" />
     <Compile Include="../../ShineMusicApi/ShineMusic.Tests/Metadata/ArtworkFetcherMatchingTests.cs" Link="ArtworkFetcherMatchingTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
   </ItemGroup>
 </Project>

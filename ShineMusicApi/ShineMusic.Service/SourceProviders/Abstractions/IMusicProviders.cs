@@ -15,6 +15,12 @@ public interface IMusicProvider
     /// <summary>平台标识（netease / migu ...），与配置节、任务行的 Provider 字段一致。</summary>
     string ProviderName { get; }
 
+    /// <summary>共享的平台配置策略名称；独立角色可覆盖名称并兼容既有平台开关。</summary>
+    string PolicyName => ProviderName;
+
+    /// <summary>曲目编号所属命名空间；不同职责实现只有共享该值才可直接复用曲目编号。</summary>
+    string TrackIdNamespace => ProviderName;
+
     /// <summary>平台自述的能力矩阵（静态声明，Phase 5 之前不做运行期动态改写）。</summary>
     IReadOnlyList<ProviderCapabilityDescriptor> DeclaredCapabilities { get; }
 

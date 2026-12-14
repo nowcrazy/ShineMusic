@@ -9,7 +9,7 @@
     },
     {
       "path": "pages/charts/detail",
-      "style": { "navigationBarTitleText": "" }
+      "style": { "navigationBarTitleText": "", "enablePullDownRefresh": true }
     },
     {
       "path": "pages/catalog/collection",

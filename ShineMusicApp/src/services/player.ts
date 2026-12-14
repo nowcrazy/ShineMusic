@@ -539,6 +539,14 @@ function createWebAudioEngine(cb: AudioEngineCallbacks): AudioEngine {
   let source: MediaElementAudioSourceNode | null = null
   let filters: BiquadFilterNode[] = []
   let bands: EqBand[] = []
+  // A new track, replay or manual seek supersedes any deferred resume.
+  let pendingPosition: number | null = null
+  const applyPosition = () => {
+    if (!audioEl || pendingPosition === null || audioEl.readyState < audioEl.HAVE_METADATA) return
+    const position = pendingPosition
+    pendingPosition = null
+    if (audioEl.currentTime !== position) audioEl.currentTime = position
+  }
 
   const getCtx = (): AudioContext => {
     if (!audioCtx) {
@@ -586,30 +594,19 @@ function createWebAudioEngine(cb: AudioEngineCallbacks): AudioEngine {
         audioEl = new Audio()
         audioEl.crossOrigin = 'anonymous'
         audioEl.preload = 'auto'
+        audioEl.addEventListener('loadedmetadata', applyPosition)
         audioEl.addEventListener('timeupdate', () => {
+          if (pendingPosition !== null) return
           cb.onTimeUpdate(audioEl!.currentTime || 0, audioEl!.duration || 0)
         })
         audioEl.addEventListener('ended', () => cb.onEnded())
         audioEl.addEventListener('error', () => cb.onError(audioEl?.error?.code === 3 || audioEl?.error?.code === 4))
         source = ac.createMediaElementSource(audioEl)
       }
-      if (audioEl.src !== url) {
-        audioEl.src = url
-        // 续播：媒体元数据就绪后才能设置 currentTime
-        if (startAt && startAt > 0) {
-          audioEl.addEventListener(
-            'loadedmetadata',
-            () => {
-              try {
-                audioEl!.currentTime = startAt
-              } catch {
-                /* 元数据未就绪时忽略 */
-              }
-            },
-            { once: true },
-          )
-        }
-      }
+      // Re-selecting the same URL restarts it. Resume callers supply an explicit position.
+      pendingPosition = startAt && startAt > 0 ? startAt : 0
+      if (audioEl.src !== url) audioEl.src = url
+      else applyPosition()
       rebuild()
     },
     play: () => {
@@ -621,20 +618,19 @@ function createWebAudioEngine(cb: AudioEngineCallbacks): AudioEngine {
     },
     pause: () => audioEl?.pause(),
     seek: (seconds) => {
-      if (audioEl) audioEl.currentTime = seconds
+      pendingPosition = seconds
+      applyPosition()
     },
     stop: () => {
       if (audioEl) {
         audioEl.pause()
-        try {
-          audioEl.currentTime = 0
-        } catch {
-          /* ignore */
-        }
+        pendingPosition = 0
+        applyPosition()
       }
     },
     reset: () => {
       if (!audioEl) return
+      pendingPosition = null
       audioEl.pause()
       audioEl.removeAttribute('src')
       try {

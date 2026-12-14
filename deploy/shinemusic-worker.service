@@ -1,0 +1,23 @@
+[Unit]
+Description=ShineMusic Media Worker
+Wants=network-online.target
+After=network-online.target shinemusic-api.service
+
+[Service]
+Type=exec
+User=shinemusic
+Group=shinemusic
+UMask=0077
+WorkingDirectory=/opt/shinemusic/current/ShineMusicApi/ShineMusic.Api
+EnvironmentFile=/etc/shinemusic/runtime.env
+ExecStartPre=/usr/bin/mountpoint --quiet /var/lib/shinemusic
+ExecStartPre=/usr/bin/mountpoint --quiet /var/cache/shinemusic
+ExecStartPre=/usr/bin/node /opt/shinemusic/current/deploy/check-host.mjs
+ExecStart=/usr/bin/dotnet /opt/shinemusic/current/publish/worker/ShineMusic.Worker.dll
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

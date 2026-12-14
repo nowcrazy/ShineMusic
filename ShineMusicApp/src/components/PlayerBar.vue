@@ -35,6 +35,7 @@ import { EQ_PRESETS } from '@/services/eq-presets'
 import { addPlaylistTrack, favoriteIds, getPlaylists, toggleFavorite } from '@/services/library'
 import { setFeedback } from '@/services/feedback'
 import { isAuthenticated, requireLogin } from '@/services/session'
+import { currentTheme } from '@/services/theme'
 import { formatTime } from '@/utils/format'
 import { buildBilingualLyricLines, parseLyricLines, type LyricLine } from '@/utils/lyrics'
 import CoverArt from './CoverArt.vue'
@@ -175,7 +176,8 @@ watch(
 
 /** 全屏页动态背景：叠加封面取色的径向渐变，无取色时用主题背景。 */
 const overlayStyle = computed(() => {
-  if (!palette.value) return {}
+  // 自定义图片主题由 --sm-page-bg 提供整页壁纸与遮罩；不要用唱片封面渐变覆盖它。
+  if (currentTheme.value === 'custom' || !palette.value) return {}
   return {
     backgroundColor: '#262e2b',
     backgroundImage: `radial-gradient(120% 70% at 50% 0%, ${hexToRgba(palette.value.c1, 0.16)} 0%, transparent 62%)`,
@@ -770,7 +772,7 @@ function onSeekEnd() {
 
     <!-- 全屏播放器弹层：动态背景 + 黑胶封面 / 沉浸歌词 + 频谱 + 控制区。
          immersive 类供竖屏沉浸歌词模式切换；横屏（isLandscape）下由 CSS grid 拆成左栏（全部内容）+ 右栏（歌词），中间拖拽条调比例 -->
-    <view v-if="expanded" ref="overlayElRef" class="player-overlay" :class="{ immersive: lyricMode }" :style="overlayStyleWithRatio">
+    <view v-if="expanded" ref="overlayElRef" class="player-overlay" :class="{ immersive: lyricMode, 'wallpaper-theme': currentTheme === 'custom', 'cover-tinted': !!palette && currentTheme !== 'custom' }" :style="overlayStyleWithRatio">
       <!-- 顶栏：收起 / 歌词模式切换 / 关闭 -->
       <view class="player-topbar">
         <button class="player-icon-button" :aria-label="t('homePage.playerClose')" @tap="expanded = false"><ChevronDown :size="23" /></button>
@@ -1003,7 +1005,7 @@ function onSeekEnd() {
 .player-like.liked, .control-secondary.liked { color: var(--sm-danger); }
 
 /* 歌词 */
-.lyric-view { flex: 1 1 auto; min-height: 0; margin-top: 20rpx; padding: 0 6rpx; overflow: hidden; overflow-anchor: none; }
+.lyric-view { flex: 1 1 auto; min-height: 0; margin-top: 20rpx; padding: 0 6rpx; overflow: hidden; overflow-anchor: none; border: 1px solid var(--sm-border); border-radius: 18rpx; background: var(--sm-surface-2); -webkit-backdrop-filter: blur(var(--sm-blur)); backdrop-filter: blur(var(--sm-blur)); }
 .lyric-view :deep(.uni-scroll-view) { scroll-behavior: smooth; }
 .player-stage.immersive .lyric-view { margin-top: 0; }
 .lyric-spacer { width: 100%; }
@@ -1341,10 +1343,12 @@ button:focus-visible, [role='slider']:focus-visible { outline: 2px solid var(--s
 .now-artist { margin-top: 3px; font-size: 10px; }
 .now-play, .now-next { display: grid; place-items: center; width: 36px; height: 36px; flex: none; background: transparent; color: var(--sm-text); }
 .now-progress { top: auto; bottom: 0; left: 10px; right: 10px; height: 2px; }
-.player-overlay { --sm-bg: #262e2b; --sm-bg-soft: #303a35; --sm-text: #f0efe7; --sm-text-2: #b2bcb1; --sm-text-3: #a0ad9f; --sm-accent: #e5b7a2; --sm-accent-ink: #262e2b; --sm-surface: #354039; --sm-surface-3: #465148; --sm-border: #536056; --sm-danger: #ef977f; --sm-art-shadow: #0005; background: #262e2b; color: var(--sm-text); overflow-y: auto; animation: rise-in 260ms cubic-bezier(.2,.85,.25,1.05); }
+.player-overlay { background: var(--sm-page-bg); color: var(--sm-text); overflow-y: auto; animation: rise-in 260ms cubic-bezier(.2,.85,.25,1.05); }
+.player-overlay.wallpaper-theme .lyric-view { background: rgba(9,11,15,.56); border-color: rgba(255,255,255,.2); }
+.player-overlay.cover-tinted { --sm-bg: #262e2b; --sm-bg-soft: #303a35; --sm-text: #f0efe7; --sm-text-2: #b2bcb1; --sm-text-3: #a0ad9f; --sm-accent: #e5b7a2; --sm-accent-ink: #262e2b; --sm-surface: #354039; --sm-surface-2: rgba(255,255,255,.08); --sm-surface-3: #465148; --sm-border: #536056; --sm-danger: #ef977f; --sm-art-shadow: #0005; }
 .player-disc { border-radius: 8px; animation: none; box-shadow: 0 20px 48px #0004; }
 .player-song-title { white-space: normal; overflow-wrap: anywhere; font-size: 24px; }
-.control-play { background: #eeeede; color: #27322a; width: 64px; height: 64px; }
+.control-play { background: var(--sm-accent); color: var(--sm-accent-ink); width: 64px; height: 64px; }
 .player-controls { gap: 12px; }
 .art-hint { font-size: 10px; opacity: .7; }
 @media(min-width:800px) { .now-playing { left: max(24px, calc((100vw - 892px) / 2)); right: max(24px, calc((100vw - 892px) / 2)); } }
@@ -1353,9 +1357,10 @@ button:focus-visible, [role='slider']:focus-visible { outline: 2px solid var(--s
        (orientation: portrait) and (max-aspect-ratio: 0.665) {
   .player-overlay { box-sizing: border-box; padding: calc(env(safe-area-inset-top) + 20px) 24px calc(env(safe-area-inset-bottom) + 20px); overflow: hidden; }
   .player-stage { flex: 1 1 0; min-height: 0; overflow: hidden; }
-  .player-art-block { margin-top: 16px; }
-  .player-art-wrap { width: min(60vw, 24vh, 240px); }
-  .player-info { margin-top: 16rpx; }
+  .player-art-block { margin-top: 10px; }
+  .player-art-wrap { width: min(56vw, 21vh, 210px); }
+  .art-hint { display: none; }
+  .player-info { margin-top: 8rpx; }
   .lyric-view, .player-stage.immersive .lyric-view { box-sizing: border-box; flex: 1 1 0; height: 0; min-height: 0; width: 100%; margin-top: 12px; padding: 0 6px; }
   .player-stage.immersive .lyric-view { margin-top: 8px; }
   .lyric-line { padding: 6px 0; font-size: 13px; line-height: 1.65; }
@@ -1366,12 +1371,12 @@ button:focus-visible, [role='slider']:focus-visible { outline: 2px solid var(--s
   .player-info, .seek-area, .player-controls { width: min(100%, 380px); margin-left: auto; margin-right: auto; box-sizing: border-box; }
 }
 @media (max-height: 740px) and (orientation: portrait) {
-  .player-art-wrap { width: min(54vw, 25vh, 200px); }
-  .player-art-block { margin-top: 10px; }
-  .art-hint { display: none; }
+  .player-art-wrap { width: min(50vw, 20vh, 150px); }
+  .player-art-block { margin-top: 7px; }
   .player-controls { margin-top: 14rpx; }
   .control-play { width: 56px; height: 56px; }
   .player-extra { margin-top: 14rpx; }
 }
+@media(min-width:960px) and (orientation:landscape) and (max-height:480px) { .player-art-wrap { width: min(25vh, 22vw, 220px); } }
 @media(prefers-reduced-motion:reduce) { .player-overlay, .player-disc, .mini-eq view { animation: none; transition: none; } .lyric-view :deep(.uni-scroll-view) { scroll-behavior: auto; } }
 </style>

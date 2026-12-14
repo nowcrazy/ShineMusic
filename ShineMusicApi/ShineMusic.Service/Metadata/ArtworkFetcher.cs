@@ -14,6 +14,8 @@ using System.Net;
 using System.Text.Json;
 using System.Text;
 using ShineMusic.Service.SourceDownload;
+using ShineMusic.Service.Media;
+using Microsoft.Extensions.Options;
 
 namespace ShineMusic.Service;
 
@@ -38,7 +40,9 @@ public sealed record ItunesMetadataResult(
     string? Country = null,
     string? Explicitness = null,
     string? ReleaseDate = null,
-    string? TrackTitle = null);
+    string? TrackTitle = null,
+    bool ArtworkAvailable = false,
+    IReadOnlyList<string>? Candidates = null);
 
 /// <summary>
 /// 基于 iTunes Search API 的元数据 + 封面自动获取服务。
@@ -47,258 +51,337 @@ public sealed record ItunesMetadataResult(
 /// </summary>
 public sealed class ArtworkFetcher(
     IHttpClientFactory httpClientFactory,
-    ILogger<ArtworkFetcher> logger)
+    ILogger<ArtworkFetcher> logger,
+    IOptions<MetadataLookupOptions>? options = null,
+    IArtworkRenditionEncoder? artworkEncoder = null) : IDisposable
 {
-    private const string ItunesSearchUrl = "https://itunes.apple.com/search";
-    private const int MaxImageSizeBytes = 10 * 1024 * 1024; // 10MB
+    public const string HttpClientName = "itunes-metadata";
+    private const int MaxImageSizeBytes = 10 * 1024 * 1024;
+    private readonly MetadataLookupOptions _settings = options?.Value ?? new();
+    private readonly MetadataRequestGate<ItunesResult[]> _queries = new(options?.Value.ItunesIntervalMilliseconds ?? 3000);
+    private readonly MetadataRequestGate<ImageData> _images = new(options?.Value.ProviderIntervalMilliseconds ?? 250, 4);
+    private sealed record ImageData(byte[] Bytes, string Type);
 
-    /// <summary>
-    /// 根据歌手+专辑+歌曲名从 iTunes 获取封面图并保存，
-    /// 同时返回搜索结果中的 流派/专辑名/发行年 供调用方回填缺失字段。
-    /// </summary>
-    /// <param name="artist">歌手名（必填）</param>
-    /// <param name="album">专辑名（可选，已知时必须精确匹配）。</param>
-    /// <param name="song">歌曲名（可选，有歌名时优先搜索歌曲实体）。</param>
-    /// <param name="storageKeyPrefix">存储键前缀，如 "artwork"</param>
-    /// <param name="outputDirectory">封面图保存的物理目录</param>
-    /// <param name="cancellationToken">取消令牌</param>
-    /// <returns>
-    /// 成功时返回：封面存储键 + iTunes 流派/专辑/发行年；
-    /// iTunes 搜索命中但封面下载失败时，Genre/AlbumTitle/ReleaseYear 仍有值（Error 字段说明原因）。
-    /// </returns>
-    public async Task<ItunesMetadataResult> FetchAsync(
-        string artist,
-        string? album,
-        string? song,
-        string storageKeyPrefix,
-        string outputDirectory,
-        CancellationToken cancellationToken = default)
+    public void Dispose()
     {
-        if (!string.IsNullOrWhiteSpace(song))
-            return await FetchMatchedAsync(song, [artist], album, null, storageKeyPrefix, outputDirectory, cancellationToken);
-        if (string.IsNullOrWhiteSpace(artist))
-            return new ItunesMetadataResult(false, Error: "Artist name is required.");
-
-        try
-        {
-            var itunesResult = await SearchBestMatchAsync(artist, album, song, cancellationToken);
-            if (itunesResult is null)
-                return new ItunesMetadataResult(false, Error: "No matching track found on iTunes.");
-
-            return await BuildResultAsync(itunesResult, storageKeyPrefix, outputDirectory, cancellationToken);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            logger.LogWarning(exception, "Failed to fetch iTunes metadata for {Artist} - {Album}", artist, album);
-            return new ItunesMetadataResult(false, Error: exception.Message);
-        }
+        _queries.Dispose();
+        _images.Dispose();
     }
 
-    /// <summary>缺少艺人时不自动猜测歌曲身份，也不发起网络请求。</summary>
-    public Task<ItunesMetadataResult> FetchByTitleAsync(
-        string title,
-        string storageKeyPrefix,
-        string outputDirectory,
-        CancellationToken cancellationToken = default)
+    public async Task<ItunesMetadataResult> FetchAsync(string artist, string? album, string? song,
+        string storageKeyPrefix, string outputDirectory, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        logger.LogDebug("Title-only metadata lookup skipped: identity insufficient.");
-        return Task.FromResult(new ItunesMetadataResult(false, Error: "identity_insufficient"));
-    }
-
-    /// <summary>只有标题、艺人、已知时长与专辑均确认后，才返回元数据并下载封面。</summary>
-    public async Task<ItunesMetadataResult> FetchMatchedAsync(
-        string title,
-        IReadOnlyList<string> artists,
-        string? album,
-        long? durationMs,
-        string storageKeyPrefix,
-        string outputDirectory,
-        CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(title) || artists is null || !artists.Any(a => !string.IsNullOrWhiteSpace(a)))
-            return new ItunesMetadataResult(false, Error: "identity_insufficient");
-
+        if (!string.IsNullOrWhiteSpace(song))
+            return await FetchMatchedAsync(song, [artist], album, null, storageKeyPrefix, outputDirectory, cancellationToken);
+        if (!_settings.ItunesEnabled || string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(album))
+            return new(false, Error: "identity_insufficient");
         try
         {
-            var expected = new TrackIdentity(title, artists, durationMs, album);
-            var candidates = await SearchCandidatesAsync($"{string.Join(" ", artists)} {title}", "song", cancellationToken);
-            var matches = candidates.Where(candidate =>
-                TrackIdentityMatcher.Evaluate(expected, new TrackIdentity(candidate.TrackName ?? "",
-                    [candidate.ArtistName ?? ""], candidate.TrackTimeMs, candidate.CollectionName)).Verdict == IdentityVerdict.Matched
-                && (string.IsNullOrWhiteSpace(album) || NormalizeAlbum(album) == NormalizeAlbum(candidate.CollectionName)))
-                .ToList();
-            if (matches.Count == 0)
-                return new ItunesMetadataResult(false, Error: "metadata_not_found");
-            if (string.IsNullOrWhiteSpace(album)
-                && matches.Select(candidate => NormalizeAlbum(candidate.CollectionName)).Distinct().Skip(1).Any())
-                return new ItunesMetadataResult(false, Error: "metadata_ambiguous");
-
-            return await BuildResultAsync(matches[0], storageKeyPrefix, outputDirectory, cancellationToken);
+            var candidates = await SearchAsync($"{artist} {album}", "album", PrimaryMarket, cancellationToken);
+            var result = candidates.Where(c => Normalize(c.CollectionName) == Normalize(album)
+                && Normalize(c.ArtistName) == Normalize(artist)).ToArray();
+            if (result.Length != 1)
+                return new(false, Error: result.Length == 0 ? "metadata_not_found" : "metadata_ambiguous");
+            return await BuildResultAsync(result[0], storageKeyPrefix, outputDirectory, true, cancellationToken);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error)
         {
-            return new ItunesMetadataResult(false, Error: "metadata_source_unavailable");
-        }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception exception)
-        {
-            logger.LogWarning(exception, "Failed to fetch matched iTunes metadata for {Title}", title);
-            return new ItunesMetadataResult(false, Error: "metadata_source_unavailable");
+            logger.LogDebug(error, "Album lookup unavailable");
+            return new(false, Error: "metadata_source_unavailable");
         }
     }
 
-    // Preserve version decorations and punctuation: Deluxe/Live albums must not collapse into the original.
-    private static string NormalizeAlbum(string? album)
-        => string.Concat((album ?? "").Normalize(NormalizationForm.FormKC).Where(c => !char.IsWhiteSpace(c))).ToUpperInvariant();
+    public Task<ItunesMetadataResult> FetchByTitleAsync(string title, string storageKeyPrefix, string outputDirectory,
+        CancellationToken cancellationToken = default) =>
+        FetchMatchedAsync(title, [], null, null, storageKeyPrefix, outputDirectory, cancellationToken);
 
-    private static string? IsoDate(string? value)
-        => value is { Length: >= 10 } && DateOnly.TryParseExact(value[..10], "yyyy-MM-dd",
-            CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-            ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null;
+    public Task<ItunesMetadataResult> FetchMatchedAsync(string title, IReadOnlyList<string> artists,
+        string? album, long? durationMs, string storageKeyPrefix, string outputDirectory,
+        CancellationToken cancellationToken = default) =>
+        FetchMatchedAsync(title, artists, album, durationMs, storageKeyPrefix, outputDirectory, true, null, cancellationToken);
 
-    /// <summary>
-    /// 把一次 iTunes 搜索命中项落地为「封面下载 + 完整元数据」结果：
-    /// 解析发行年 → 无封面直接返回元数据 → 下载高分辨率封面（失败仍返回元数据）。
-    /// </summary>
-    private async Task<ItunesMetadataResult> BuildResultAsync(
-        ItunesResult itunesResult,
-        string storageKeyPrefix,
-        string outputDirectory,
-        CancellationToken cancellationToken)
+    public Task<ItunesMetadataResult> FetchMatchedAsync(string title, IReadOnlyList<string> artists,
+        string? album, long? durationMs, string storageKeyPrefix, string outputDirectory,
+        bool downloadArtwork, CancellationToken cancellationToken = default) =>
+        FetchMatchedAsync(title, artists, album, durationMs, storageKeyPrefix, outputDirectory, downloadArtwork, null, cancellationToken);
+
+    public async Task<ItunesMetadataResult> FetchMatchedAsync(string title, IReadOnlyList<string> artists,
+        string? album, long? durationMs, string storageKeyPrefix, string outputDirectory,
+        bool downloadArtwork, long? trustedTrackId, CancellationToken cancellationToken = default)
     {
-        // 解析发行年
-        int? releaseYear = null;
-        if (!string.IsNullOrWhiteSpace(itunesResult.ReleaseDate)
-            && DateTime.TryParse(itunesResult.ReleaseDate, CultureInfo.InvariantCulture, out var dt))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(title) || artists is null || artists.All(string.IsNullOrWhiteSpace)
+            || trustedTrackId is <= 0) return new(false, Error: "identity_insufficient");
+        if (!_settings.ItunesEnabled) return new(false, Error: "metadata_source_disabled");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_settings.TimeoutSeconds, 1, 120)));
+        var expected = new TrackIdentity(title, artists, durationMs, album);
+        try
         {
-            releaseYear = dt.Year;
+            using var search = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            search.CancelAfter(TimeSpan.FromSeconds(15));
+            foreach (var market in Markets())
+            {
+                ItunesResult[] rows;
+                if (trustedTrackId is { } id)
+                {
+                    var details = await LookupAsync([id], market, search.Token);
+                    rows = details.Where(c => c.ItunesTrackId == id).ToArray();
+                }
+                else
+                    rows = await SearchAsync($"{string.Join(" ", artists)} {title}", "song", market, search.Token);
+                var matches = rows.Where(c => Matches(expected, c)).Distinct().ToArray();
+                if (matches.Length > 1 || trustedTrackId.HasValue && rows.Length > 0
+                    && (matches.Length == 0 || matches.Length != rows.Distinct().Count()))
+                    return new(false, Error: "metadata_ambiguous", Candidates: rows.Select(c =>
+                        $"{c.ItunesTrackId} {c.TrackName} / {c.CollectionName}").ToArray());
+                if (matches.Length == 0) continue;
+                return await BuildResultAsync(matches[0], storageKeyPrefix, outputDirectory, downloadArtwork, deadline.Token);
+            }
+            return new(false, Error: "metadata_not_found");
         }
-
-        // 即使没有封面也返回元数据（让调用方回填流派/专辑/年份等）
-        if (string.IsNullOrWhiteSpace(itunesResult.ArtworkUrl100))
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error)
         {
-            return MetadataOnly(itunesResult, releaseYear);
+            logger.LogDebug(error, "Matched iTunes lookup unavailable");
+            return new(false, Error: "metadata_source_unavailable");
         }
-
-        // 下载高分辨率封面
-        var highResUrl = itunesResult.ArtworkUrl100
-            .Replace("100x100", "600x600")
-            .Replace("100x100bb", "600x600bb");
-
-        var (bytes, contentType) = await DownloadImageAsync(highResUrl, cancellationToken);
-        if (bytes is null || bytes.Length == 0)
-        {
-            // 封面下载失败，但元数据仍然可用
-            return MetadataOnly(itunesResult, releaseYear, "Artwork download failed.");
-        }
-
-        var extension = contentType?.ToLowerInvariant() switch
-        {
-            "image/jpeg" or "image/jpg" => "jpg",
-            "image/png" => "png",
-            "image/webp" => "webp",
-            _ => "jpg"
-        };
-
-        var fileName = $"{Guid.NewGuid():N}.{extension}";
-        Directory.CreateDirectory(outputDirectory);
-        var filePath = Path.Combine(outputDirectory, fileName);
-        await File.WriteAllBytesAsync(filePath, bytes, cancellationToken);
-
-        var storageKey = $"{storageKeyPrefix.TrimEnd('/')}/{fileName}";
-
-        return new ItunesMetadataResult(
-            Success: true,
-            StorageKey: storageKey,
-            ContentType: contentType ?? "image/jpeg",
-            Genre: itunesResult.PrimaryGenreName,
-            AlbumTitle: itunesResult.CollectionName,
-            ReleaseYear: releaseYear,
-            ArtistName: itunesResult.ArtistName,
-            TrackTimeMs: itunesResult.TrackTimeMs,
-            TrackNumber: itunesResult.TrackNumber,
-            DiscNumber: itunesResult.DiscNumber,
-            ItunesTrackId: itunesResult.ItunesTrackId,
-            Country: itunesResult.Country,
-            Explicitness: itunesResult.Explicitness,
-            ReleaseDate: IsoDate(itunesResult.ReleaseDate),
-            TrackTitle: itunesResult.TrackName);
     }
 
-    /// <summary>构造「无封面（或封面下载失败）但元数据可用」的结果。</summary>
-    private static ItunesMetadataResult MetadataOnly(ItunesResult itunesResult, int? releaseYear, string? error = null)
-        => new(
-            Success: true,
-            Error: error,
-            Genre: itunesResult.PrimaryGenreName,
-            AlbumTitle: itunesResult.CollectionName,
-            ReleaseYear: releaseYear,
-            ArtistName: itunesResult.ArtistName,
-            TrackTimeMs: itunesResult.TrackTimeMs,
-            TrackNumber: itunesResult.TrackNumber,
-            DiscNumber: itunesResult.DiscNumber,
-            ItunesTrackId: itunesResult.ItunesTrackId,
-            Country: itunesResult.Country,
-            Explicitness: itunesResult.Explicitness,
-            ReleaseDate: IsoDate(itunesResult.ReleaseDate),
-            TrackTitle: itunesResult.TrackName);
-
-    /// <summary>仅在没有歌曲名时保留原有专辑查询路径。</summary>
-    private async Task<ItunesResult?> SearchBestMatchAsync(
-        string artist,
-        string? album,
-        string? song,
-        CancellationToken ct)
+    /// <summary>Returns the identity associated with a known iTunes ID without downloading artwork.</summary>
+    public async Task<TrackIdentity?> GetIdentityByTrackIdAsync(long trackId, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(album))
-            return await SearchByTermAsync($"{artist} {album}", "album", ct);
-
+        if (trackId <= 0 || !_settings.ItunesEnabled) return null;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_settings.TimeoutSeconds, 1, 120)));
+        try
+        {
+            foreach (var market in Markets())
+            {
+                var details = await LookupAsync([trackId], market, budget.Token).ConfigureAwait(false);
+                var row = details.SingleOrDefault(candidate => candidate.ItunesTrackId == trackId);
+                if (row is not null)
+                    return new TrackIdentity(row.TrackName ?? string.Empty, [row.ArtistName ?? string.Empty],
+                        row.TrackTimeMs, row.CollectionName);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException or InvalidOperationException)
+        {
+            logger.LogDebug(error, "Known iTunes identity lookup unavailable");
+        }
         return null;
     }
 
-    /// <summary>按指定 term 和 entity 类型搜索 iTunes，返回第一个含有可用元数据的结果。</summary>
-    private async Task<ItunesResult?> SearchByTermAsync(string term, string entity, CancellationToken ct)
-        => (await SearchCandidatesAsync(term, entity, ct)).FirstOrDefault(result =>
-            !string.IsNullOrWhiteSpace(result.ArtworkUrl100)
-            || !string.IsNullOrWhiteSpace(result.PrimaryGenreName)
-            || result.TrackNumber is > 0
-            || result.DiscNumber is > 0
-            || !string.IsNullOrWhiteSpace(result.ReleaseDate));
-
-    private async Task<IReadOnlyList<ItunesResult>> SearchCandidatesAsync(string term, string entity, CancellationToken ct)
+    private static bool Matches(TrackIdentity expected, ItunesResult row)
     {
-        var url = $"{ItunesSearchUrl}?term={WebUtility.UrlEncode(term)}&media=music&entity={entity}&limit=20";
+        var actual = new TrackIdentity(row.TrackName ?? "", [row.ArtistName ?? ""], row.TrackTimeMs, row.CollectionName);
+        var decision = expected.DurationMs is > 0 ? TrackIdentityMatcher.EvaluateRecording(expected, actual)
+            : TrackIdentityMatcher.Evaluate(expected, actual);
+        return decision.Verdict == IdentityVerdict.Matched && !string.IsNullOrWhiteSpace(row.CollectionName)
+            && (string.IsNullOrWhiteSpace(expected.AlbumTitle) || Normalize(expected.AlbumTitle) == Normalize(row.CollectionName));
+    }
 
-        var client = httpClientFactory.CreateClient();
-        client.Timeout = TimeSpan.FromSeconds(15);
+    private static string Normalize(string? value) => string.Concat((value ?? "").Normalize(NormalizationForm.FormKC)
+        .Where(c => !char.IsWhiteSpace(c))).ToUpperInvariant();
 
+    private string PrimaryMarket => Market(_settings.ItunesPrimaryMarket) ?? "TW";
+    private static string? Market(string? value) => value?.Trim().ToUpperInvariant() is { Length: 2 } code
+        && code.All(char.IsAsciiLetter) ? code : null;
+
+    private IEnumerable<string> Markets()
+    {
+        yield return PrimaryMarket;
+        if (Market(_settings.ItunesFallbackMarket) is { } fallback && fallback != PrimaryMarket)
+            yield return fallback;
+    }
+
+    private Task<ItunesResult[]> SearchAsync(string term, string entity, string market, CancellationToken token) =>
+        QueryAsync($"search?term={WebUtility.UrlEncode(term)}&media=music&entity={entity}&limit=20&country={market}", 20, token);
+
+    private Task<ItunesResult[]> LookupAsync(long[] ids, string market, CancellationToken token) =>
+        QueryAsync($"lookup?id={string.Join(",", ids.Select(id => id.ToString(CultureInfo.InvariantCulture)))}&country={market}", 100, token);
+
+    private Task<ItunesResult[]> QueryAsync(string route, int limit, CancellationToken token) =>
+        _queries.GetAsync(route, async ct =>
+        {
+            using var client = httpClientFactory.CreateClient(HttpClientName);
+            client.Timeout = TimeSpan.FromSeconds(15);
+            client.MaxResponseContentBufferSize = 2 * 1024 * 1024;
+            using var response = await client.GetAsync($"https://itunes.apple.com/{route}", ct);
+            _queries.CheckResponse(response);
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+            if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+                throw new JsonException("iTunes response has no result array.");
+            return results.EnumerateArray().Take(limit).Select(DeserializeResult).ToArray();
+        }, rows => rows.Length == 0 ? 30 : 300, token);
+
+    /// <summary>Reconcile a batch of trusted IDs in input order. Never assume response order or retry conflicting rows.</summary>
+    public async Task<IReadOnlyList<ItunesMetadataResult>> LookupBatchAsync(
+        IReadOnlyList<(long Id, TrackIdentity Identity)> requests, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        token.ThrowIfCancellationRequested();
+        var output = new ItunesMetadataResult?[requests.Count];
+        if (!_settings.ItunesEnabled) return requests.Select(_ => new ItunesMetadataResult(false, Error: "metadata_source_disabled")).ToArray();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_settings.TimeoutSeconds, 1, 120)));
+        var requested = requests.Select((x, index) => (x.Id, x.Identity, index)).ToLookup(x => x.Id);
+        foreach (var chunk in requested.Select(group => group.Key).Where(id => id > 0).Chunk(100))
+        {
+            var remaining = chunk.ToHashSet();
+            try
+            {
+                foreach (var market in Markets())
+                {
+                    var attempts = 0;
+                    do
+                    {
+                        var response = await LookupAsync(remaining.Order().ToArray(), market, deadline.Token);
+                        foreach (var group in response.Where(c => c.ItunesTrackId is > 0).GroupBy(c => c.ItunesTrackId!.Value))
+                        {
+                            if (!remaining.Remove(group.Key)) continue;
+                            var distinct = group.Distinct().ToArray();
+                            foreach (var entry in requested[group.Key])
+                                output[entry.index] = distinct.Length == 1 && Matches(entry.Identity, distinct[0])
+                                    ? MetadataOnly(distinct[0]) : new(false, Error: "metadata_ambiguous");
+                        }
+                        attempts++;
+                    } while (remaining.Count > 0 && remaining.Count < chunk.Length && attempts < 2);
+                    if (remaining.Count == 0) break;
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+            catch (Exception error)
+            {
+                logger.LogDebug(error, "iTunes batch unavailable");
+                foreach (var id in remaining)
+                    foreach (var entry in requested[id])
+                        output[entry.index] = new(false, Error: "metadata_source_unavailable");
+            }
+        }
+        return output.Select(result => result ?? new ItunesMetadataResult(false, Error: "metadata_not_found")).ToArray();
+    }
+
+    private static ItunesMetadataResult MetadataOnly(ItunesResult row)
+    {
+        var date = row.ReleaseDate is { Length: >= 10 } && DateOnly.TryParseExact(row.ReleaseDate[..10], "yyyy-MM-dd",
+            CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ? (DateOnly?)value : null;
+        return new(true, Genre: row.PrimaryGenreName, AlbumTitle: row.CollectionName, ReleaseYear: date?.Year,
+            ArtistName: row.ArtistName, TrackTimeMs: row.TrackTimeMs, TrackNumber: row.TrackNumber, DiscNumber: row.DiscNumber,
+            ItunesTrackId: row.ItunesTrackId, Country: row.Country, Explicitness: row.Explicitness,
+            ReleaseDate: date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), TrackTitle: row.TrackName,
+            ArtworkAvailable: AllowedImage(row.ArtworkUrl100));
+    }
+
+    private static bool AllowedImage(string? url) => Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0
+        && uri.IdnHost.EndsWith(".mzstatic.com", StringComparison.OrdinalIgnoreCase);
+
+    private async Task<ItunesMetadataResult> BuildResultAsync(ItunesResult row, string prefix, string directory,
+        bool download, CancellationToken token)
+    {
+        var metadata = MetadataOnly(row);
+        if (!download || !_settings.ArtworkEnabled || string.IsNullOrWhiteSpace(row.ArtworkUrl100)) return metadata;
+        if (!metadata.ArtworkAvailable || artworkEncoder is null) return metadata with { Error = "artwork_unavailable" };
+        string? path = null;
         try
         {
-            using var response = await client.GetAsync(url, ct);
-            response.EnsureSuccessStatusCode();
-
-            var json = await response.Content.ReadAsStringAsync(ct);
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("results", out var results)
-                || results.ValueKind != JsonValueKind.Array)
-                return [];
-
-            return results.EnumerateArray().Take(20).Select(DeserializeResult).ToArray();
+            var url = row.ArtworkUrl100.Replace("100x100", "600x600", StringComparison.Ordinal);
+            var image = await _images.GetAsync(url, ct => DownloadImageAsync(url, ct), _ => 300, token);
+            var extension = image.Type switch { "image/png" => "png", "image/webp" => "webp", _ => "jpg" };
+            var filename = $"{Guid.NewGuid():N}.{extension}";
+            Directory.CreateDirectory(directory);
+            path = Path.Combine(directory, filename);
+            await File.WriteAllBytesAsync(path, image.Bytes, token);
+            if (!await VerifyImageAsync(path, artworkEncoder, token))
+                return metadata with { Error = "artwork_decode_failed" };
+            path = null;
+            return metadata with { StorageKey = $"{prefix.TrimEnd('/')}/{filename}", ContentType = image.Type };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
         {
-            throw;
+            logger.LogDebug(error, "Artwork unavailable for iTunes track {Id}", row.ItunesTrackId);
+            return metadata with { Error = "artwork_unavailable" };
         }
-        catch (Exception exception)
+        finally { if (path is not null) RemoveTemporary(path); }
+    }
+
+    private async Task<ImageData> DownloadImageAsync(string url, CancellationToken token)
+    {
+        using var client = httpClientFactory.CreateClient(HttpClientName);
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token);
+        _images.CheckResponse(response);
+        var type = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
+        if (response.StatusCode != HttpStatusCode.OK || type is not ("image/jpeg" or "image/png" or "image/webp")
+            || response.Content.Headers.ContentLength is > MaxImageSizeBytes)
+            throw new InvalidDataException("Invalid artwork response.");
+        await using var input = await response.Content.ReadAsStreamAsync(token);
+        using var buffer = new MemoryStream();
+        var block = new byte[8192];
+        int count;
+        while ((count = await input.ReadAsync(block, token)) > 0)
         {
-            logger.LogDebug(exception, "iTunes search failed for term={Term} entity={Entity}", term, entity);
-            throw;
+            if (buffer.Length + count > MaxImageSizeBytes) throw new InvalidDataException("Oversized artwork.");
+            buffer.Write(block, 0, count);
         }
+        var bytes = buffer.ToArray();
+        if (bytes.Length < 24 || Type(bytes.AsSpan(0, 12), bytes.AsSpan(bytes.Length - 12), bytes.Length) != type)
+            throw new InvalidDataException("Artwork type mismatch.");
+        return new(bytes, type);
+    }
+
+    private static string? Type(ReadOnlySpan<byte> header, ReadOnlySpan<byte> tail, long length)
+    {
+        if (header[0] == 0xff && header[1] == 0xd8 && header[2] == 0xff && tail[^2] == 0xff && tail[^1] == 0xd9)
+            return "image/jpeg";
+        if (header[0] == 137 && header[1..8].SequenceEqual("PNG\r\n\x1a\n"u8)
+            && tail[4..8].SequenceEqual("IEND"u8)) return "image/png";
+        if (header[..4].SequenceEqual("RIFF"u8) && header[8..].SequenceEqual("WEBP"u8)
+            && System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header[4..8]) == length - 8)
+            return "image/webp";
+        return null;
+    }
+
+    public static bool IsReadableImage(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            using var file = File.OpenRead(path);
+            if (file.Length is < 24 or > MaxImageSizeBytes) return false;
+            Span<byte> header = stackalloc byte[12];
+            Span<byte> tail = stackalloc byte[12];
+            file.ReadExactly(header);
+            file.Seek(-tail.Length, SeekOrigin.End);
+            file.ReadExactly(tail);
+            return Type(header, tail, file.Length) is not null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    public static async Task<bool> VerifyImageAsync(string path, IArtworkRenditionEncoder encoder, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(encoder);
+        if (!IsReadableImage(path)) return false;
+        var destination = Path.Combine(Path.GetTempPath(), $"shine-artwork-check-{Guid.NewGuid():N}.jpg");
+        try
+        {
+            await encoder.EncodeAsync(path, destination, 64, cancellationToken);
+            return IsReadableImage(destination);
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or System.ComponentModel.Win32Exception
+            or UnauthorizedAccessException) { return false; }
+        finally { RemoveTemporary(destination); }
+    }
+
+    internal static void RemoveTemporary(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private static ItunesResult DeserializeResult(JsonElement item)
@@ -328,35 +411,6 @@ public sealed class ArtworkFetcher(
             ItunesTrackId: GetLong("trackId"),
             Country: GetString("country"),
             Explicitness: GetString("trackExplicitness"));
-    }
-
-    /// <summary>下载图片，限制大小不超过 10MB。</summary>
-    private async Task<(byte[]? Bytes, string? ContentType)> DownloadImageAsync(string url, CancellationToken cancellationToken)
-    {
-        var client = httpClientFactory.CreateClient();
-        client.Timeout = TimeSpan.FromSeconds(30);
-
-        var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        if (!response.IsSuccessStatusCode) return (null, null);
-
-        var contentType = response.Content.Headers.ContentType?.MediaType;
-        var contentLength = response.Content.Headers.ContentLength;
-        if (contentLength.HasValue && contentLength.Value > MaxImageSizeBytes)
-            return (null, null);
-
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var ms = new MemoryStream();
-        var buffer = new byte[8192];
-        long totalRead = 0;
-        int read;
-        while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
-        {
-            totalRead += read;
-            if (totalRead > MaxImageSizeBytes) return (null, null);
-            await ms.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-        }
-
-        return (ms.ToArray(), contentType);
     }
 
     /// <summary>iTunes 搜索结果项（完整字段）。</summary>

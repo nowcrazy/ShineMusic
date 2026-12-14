@@ -23,6 +23,10 @@ public static class PlaybackMediaPolicy
 
     public static bool NeedsCompatibilityCopy(LibraryImportItem item) => !CanReuseOriginal(item);
 
+    /// <summary>Persist a compatibility rendition only when it must be the primary playable asset.</summary>
+    public static bool ShouldKeepCompatibilityCopy(LibraryImportItem item, bool originalFileAvailable) =>
+        originalFileAvailable && NeedsCompatibilityCopy(item) && !ShouldPreferOriginal(item, originalFileAvailable);
+
     /// <summary>
     /// 播放端点可直接流式输出的容器 → Content-Type。
     /// 与 CatalogController 的音频流端点共用此表，避免「发布时判可播、播放时判 415」的口径漂移。

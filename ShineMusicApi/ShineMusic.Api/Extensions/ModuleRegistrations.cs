@@ -36,7 +36,11 @@ public static class ModuleRegistrations
         services.AddSingleton<IArtworkRenditionEncoder, FfmpegArtworkRenditionEncoder>();
         services.AddSingleton<ArtworkRenditionService>();
         services.AddSingleton<AudioMetadataParser>();
+        services.AddOptions<MetadataLookupOptions>().BindConfiguration(MetadataLookupOptions.SectionName);
+        services.AddHttpClient(ArtworkFetcher.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddSingleton<ArtworkFetcher>();
+        services.AddScoped<CatalogMetadataMaintenanceService>();
         services.AddSingleton<ImportMetadataEnricher>();
         services.AddSingleton<ProviderMetadataEnricher>();
         // 领域端口 → 基础设施实现：用例层只依赖 Model.Ports 中的接口。
@@ -51,6 +55,7 @@ public static class ModuleRegistrations
         services.AddScoped<ArtworkReadUseCase>();
         services.AddScoped<RecommendationStrategyUseCase>();
         services.AddScoped<AdminPlaylistManagementService>();
+        services.AddScoped<AdminCatalogMappingService>();
         services.AddScoped<UserCollectionService>();
         services.AddScoped<PlaylistShareService>();
         services.AddScoped<ImportStagingService>();
@@ -131,18 +136,11 @@ public static class ModuleRegistrations
     {
         services.AddScoped<StorageGovernanceService>();
         // 音频传输客户端不携带平台凭据；平台 API 使用独立客户端。
-        services.AddHttpClient(HttpAudioUrlResolver.HttpClientName, client =>
-        {
-            client.Timeout = TimeSpan.FromSeconds(60);
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("ShineMusic/1.0");
-        }).ConfigurePrimaryHttpMessageHandler(() => PublicAudioHttpTransport.CreateHandler());
-        services.AddHttpClient(HttpAudioUrlResolver.DownloadHttpClientName, client =>
+        services.AddHttpClient(PublicAudioHttpTransport.DownloadHttpClientName, client =>
         {
             client.Timeout = TimeSpan.FromSeconds(120);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("ShineMusic/1.0");
         }).ConfigurePrimaryHttpMessageHandler(() => PublicAudioHttpTransport.CreateHandler(allowAutoRedirect: true));
-        services.AddSingleton<AudioResolverEndpointHealth>();
-        services.AddSingleton<IAudioUrlResolver, HttpAudioUrlResolver>();
         services.AddScoped<SourceDownloadService>();
         services.AddScoped<SourceDownloadFallbackService>();
         services.AddScoped<SourceDownloadRecoveryService>();
@@ -166,9 +164,23 @@ public static class ModuleRegistrations
         services.AddSingleton<INeteaseCredentialStore, NeteaseEnhancedCredentialStore>();
         services.AddSingleton<NeteaseEnhancedApiClient>();
         services.AddSingleton<NeteaseEnhancedAccountService>();
+        services.AddHttpClient(PlaybackFallbackService.HttpClientName, client =>
+        {
+            client.Timeout = Timeout.InfiniteTimeSpan;
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false, UseCookies = false, UseProxy = false,
+        });
+        services.AddSingleton(provider => new VerifiedPlaybackCache(
+            provider.GetRequiredService<IHttpClientFactory>(), provider.GetRequiredService<IMediaTranscoder>(),
+            provider.GetRequiredService<Microsoft.Extensions.Options.IOptions<SourceDownloadOptions>>(),
+            provider.GetRequiredService<IHostEnvironment>(), provider.GetRequiredService<FfmpegMediaService>()));
+        services.AddSingleton<PlaybackFallbackService>();
         services.AddSingleton<NeteaseEnhancedSourceProvider>();
         services.AddSingleton<IMusicSourceProvider>(provider => provider.GetRequiredService<NeteaseEnhancedSourceProvider>());
         services.AddMusicProvider<NeteaseEnhancedProviderAdapter>();
+        services.AddMusicProvider<NeteaseSearchProvider>();
+        services.AddMusicProvider<NeteaseMetadataProvider>();
         return services;
     }
 

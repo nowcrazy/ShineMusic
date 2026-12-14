@@ -1,0 +1,6 @@
+bin/
+obj/
+data/
+publish/
+*.log
+server.pid

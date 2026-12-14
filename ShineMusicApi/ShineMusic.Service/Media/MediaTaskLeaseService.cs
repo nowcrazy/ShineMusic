@@ -99,6 +99,28 @@ public sealed class MediaTaskLeaseService(
         return (affected == 1, attemptId);
     }
 
+    /// <summary>Claims an explicit administrator rematch without manufacturing review evidence.</summary>
+    public async Task<(bool Acquired, Guid AttemptId)> TryClaimImportRematchAsync(
+        Guid itemId, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        var attemptId = Guid.NewGuid();
+        var workerId = WorkerId;
+        var leaseUntil = now.AddSeconds(Math.Clamp(_options.LeaseSeconds, 30, 3600));
+        var affected = await db.Updateable<LibraryImportItem>()
+            .SetColumns(item => item.WorkerId == workerId)
+            .SetColumns(item => item.AttemptId == attemptId)
+            .SetColumns(item => item.LeaseUntilUtc == leaseUntil)
+            .SetColumns(item => item.LastHeartbeatAtUtc == now)
+            .SetColumns(item => item.UpdatedAtUtc == now)
+            .Where(item => item.Id == itemId && !item.IsDeleted && !item.IsUserUpload
+                && item.Status == LibraryImportItemStatuses.PendingReview && item.PublishedTrackId == null
+                && item.TranscodeStatus == "succeeded" && item.TranscodedStorageKey != null
+                && (item.LeaseUntilUtc == null || item.LeaseUntilUtc <= now))
+            .ExecuteCommandAsync(cancellationToken);
+        return (affected == 1, attemptId);
+    }
+
     public async Task UpdateOwnedAsync(ExternalDownloadTask task, Guid attemptId, CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
@@ -112,15 +134,21 @@ public sealed class MediaTaskLeaseService(
             throw new MediaLeaseLostException("download", task.Id);
     }
 
-    public async Task UpdateOwnedAsync(LibraryImportItem item, Guid attemptId, CancellationToken cancellationToken)
+    /// <summary>Write an import while fencing explicit rematch state transitions.</summary>
+    public async Task UpdateOwnedAsync(LibraryImportItem item, Guid attemptId, CancellationToken cancellationToken,
+        bool rematch = false)
     {
         var now = DateTime.UtcNow;
         var workerId = WorkerId;
-        var affected = await db.Updateable(item)
+        var update = db.Updateable(item)
             .IgnoreColumns(row => new { row.WorkerId, row.AttemptId, row.LeaseUntilUtc, row.LastHeartbeatAtUtc, row.IsDeleted })
             .Where(row => row.Id == item.Id && !row.IsDeleted && row.WorkerId == workerId && row.AttemptId == attemptId
-                && row.LeaseUntilUtc != null && row.LeaseUntilUtc > now)
-            .ExecuteCommandAsync(cancellationToken);
+                && row.LeaseUntilUtc != null && row.LeaseUntilUtc > now);
+        if (rematch)
+            update = update.Where(row => row.Status == LibraryImportItemStatuses.PendingReview
+                && row.PublishedTrackId == null && !row.IsUserUpload
+                && row.TranscodeStatus == "succeeded" && row.TranscodedStorageKey != null);
+        var affected = await update.ExecuteCommandAsync(cancellationToken);
         if (affected != 1)
             throw new MediaLeaseLostException("import", item.Id);
     }

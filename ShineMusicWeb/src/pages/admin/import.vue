@@ -20,14 +20,17 @@ import {
 import { Delete, InfoFilled, Refresh, Search, Upload, UploadFilled, View } from '@element-plus/icons-vue'
 import {
   dismissImportItem,
+  discardPendingImportUpload,
+  getPendingImportUpload,
   enrichImportItem,
   getPreviewUrl,
   listImportItems,
   publishImportItem,
   rejectImportItem,
   updateImportItem,
-  uploadImportFilesBatch,
+  uploadImportFilesBatches,
   bulkPublishCandidates,
+  rematchPublishImportItems,
   bulkReviewImportItems,
   rescoreImportItems,
   verifyImportScore,
@@ -39,7 +42,8 @@ import { describeError } from '@/services/errors'
 import { ApiError } from '@/services/http'
 import { loadCurrentUser } from '@/services/session'
 import { formatTime } from '@/utils/format'
-import type { ApiImportRescoreResult, ApiLibraryImportItem } from '@/types/api.generated'
+import ImportDiagnosis from '@/components/ImportDiagnosis.vue'
+import type { ApiBulkPublishResult, ApiImportDiagnosis, ApiImportRescoreResult, ApiLibraryImportItem } from '@/types/api.generated'
 
 const statusTabs = [
   { name: '', label: '全部' },
@@ -104,6 +108,10 @@ const saving = ref(false)
 const enriching = ref(false)
 const publishing = ref(false)
 const bulkPublishing = ref(false)
+const rematching = ref(false)
+const rematchResultOpen = ref(false)
+const rematchResult = ref<ApiBulkPublishResult | null>(null)
+const currentDiagnosis = ref<ApiImportDiagnosis | null>(null)
 const bulkReviewing = ref(false)
 const rescoreOpen = ref(false)
 const rescoreLoading = ref(false)
@@ -145,8 +153,22 @@ watch(() => form.lyrics, () => { translationConfirmed.value = false })
 
 const uploadOpen = ref(false)
 const uploading = ref(false)
+const uploadProgress = ref('')
 const uploadFiles = ref<UploadUserFile[]>([])
 const uploadRequestId = ref('')
+const retryUpload = ref(false)
+
+function discardUploadRetry() {
+  discardPendingImportUpload()
+  retryUpload.value = false
+}
+watch(uploadOpen, open => {
+  if (!open) {
+    discardUploadRetry()
+    uploadFiles.value = []
+    uploadRequestId.value = ''
+  }
+})
 
 const previewUrl = computed(() => (current.value ? getPreviewUrl(current.value.id) : ''))
 const previewFailed = ref(false)
@@ -363,6 +385,7 @@ function search() {
 }
 
 function openReview(item: ApiLibraryImportItem) {
+  currentDiagnosis.value = null
   verifiedFields.value = []
   verificationReason.value = ''
   translationConfirmed.value = false
@@ -453,13 +476,21 @@ async function saveMetadata() {
 
 async function enrich() {
   const item = current.value
-  if (!item || enriching.value) return
+  if (!item || enriching.value || rematching.value || saving.value || publishing.value || verifyingScore.value) return
+  if (reviewHasUnsavedChanges.value) {
+    ElMessage.warning('请先保存手动编辑的资料，再执行一键补全')
+    return
+  }
+  currentDiagnosis.value = null
   enriching.value = true
   try {
     const result = await enrichImportItem(item.id)
+    replaceRow(result.item)
+    if (current.value?.id !== item.id) return
+    currentDiagnosis.value = result.diagnosis ?? null
+    if (reviewHasUnsavedChanges.value) return
     current.value = { ...result.item }
-    replaceRow(current.value)
-    ElMessage.success(result.filled.length ? `已补全：${result.filled.join('、')}` : '没有可补全的字段')
+    ElMessage.info(result.filled.length ? `已补全 ${result.filled.length} 项，未执行发布` : '本次未新增资料')
     fillForm(current.value)
   } catch (error) {
     ElMessage.error(describeError(error, '一键补全失败'))
@@ -484,6 +515,30 @@ async function publish() {
     ElMessage.error(describeError(error, '发布失败'))
   } finally {
     publishing.value = false
+  }
+}
+
+async function handleRematchPublish() {
+  if (rematching.value || enriching.value || publishing.value || saving.value || bulkPublishing.value || bulkReviewing.value || rescoreApplying.value) return
+  try {
+    await ElMessageBox.confirm(
+      '将重新匹配并校验所有状态为“未审核”的管理员曲目，符合条件的会发布入库，其余保留并显示原因。范围包含所有分页，不受当前筛选或勾选限制；已审核、用户上传、已有关联、已拒绝及正在处理的曲目不在本次范围内。',
+      '重新匹配入库',
+      { confirmButtonText: '开始校验入库', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  if (rematching.value) return
+  rematching.value = true
+  try {
+    rematchResult.value = await rematchPublishImportItems()
+    rematchResultOpen.value = true
+    await loadItems()
+  } catch (error) {
+    ElMessage.error(describeError(error, '重新匹配入库失败，请刷新列表确认当前状态后重试'))
+  } finally {
+    rematching.value = false
   }
 }
 
@@ -700,16 +755,23 @@ function replaceRow(item: ApiLibraryImportItem) {
 }
 
 function openUpload() {
-  uploadFiles.value = []
-  uploadRequestId.value = ''
+  if (uploading.value) return
+  const retry = getPendingImportUpload()
+  retryUpload.value = Boolean(retry)
+  uploadFiles.value = retry?.files.map(file => ({
+    name: file.name, size: file.size, raw: file as UploadRawFile,
+  })) ?? []
+  uploadRequestId.value = retry?.songRequestId ?? ''
   uploadOpen.value = true
 }
 
 function onUploadChange(_file: UploadFile, files: UploadUserFile[]) {
+  discardUploadRetry()
   uploadFiles.value = files
 }
 
 async function submitUpload() {
+  if (uploading.value) return
   const rawFiles = uploadFiles.value
     .map((file) => file.raw)
     .filter((file): file is UploadRawFile => Boolean(file))
@@ -719,16 +781,27 @@ async function submitUpload() {
   }
   uploading.value = true
   try {
-    await uploadImportFilesBatch(rawFiles, uploadRequestId.value.trim() || undefined)
-    ElMessage.success('上传成功，已进入处理队列')
-    uploadOpen.value = false
-    activeStatus.value = 'pending_review'
-    page.value = 1
-    await loadItems()
+    const result = await uploadImportFilesBatches(rawFiles, uploadRequestId.value.trim() || undefined,
+      (completed, total) => { uploadProgress.value = `正在上传第 ${Math.min(completed + 1, total)} / ${total} 批，已完成 ${completed} 批` })
+    const remaining = new Set(result.remaining)
+    uploadFiles.value = uploadFiles.value.filter(file => file.raw && remaining.has(file.raw))
+    if (result.remaining.length) {
+      retryUpload.value = true
+      ElMessage.error(`已成功 ${result.completed.length} 批；剩余文件保留，可重试。${describeError(result.error, '上传未完成')}`)
+    } else {
+      ElMessage.success(`已成功上传 ${result.completed.length} 批，进入处理队列`)
+      uploadOpen.value = false
+    }
+    if (result.completed.length) {
+      activeStatus.value = 'pending_review'
+      page.value = 1
+      await loadItems()
+    }
   } catch (error) {
     ElMessage.error(describeError(error, '上传失败'))
   } finally {
     uploading.value = false
+    uploadProgress.value = ''
   }
 }
 
@@ -753,6 +826,7 @@ async function loadUnmatchedSummary() {
 }
 
 onMounted(() => {
+  if (getPendingImportUpload()) openUpload()
   void loadItems()
   void loadUnmatchedSummary()
 })
@@ -763,12 +837,15 @@ onMounted(() => {
     <AdminPageHeader title="导入审核" description="音频自动解析与校验，按需生成兼容副本；符合发布条件的自动入库，其余在此审核">
       <template #actions>
         <div class="heading-actions">
+          <el-button type="primary" :icon="Refresh" :loading="rematching" :disabled="bulkPublishing || bulkReviewing || rescoreApplying" @click="handleRematchPublish">重新匹配入库</el-button>
           <el-button :icon="Refresh" @click="openRescore">重新评分</el-button>
           <el-button :icon="Refresh" :loading="loading" @click="loadItems">刷新</el-button>
           <el-button type="primary" :icon="Upload" @click="openUpload">上传音频</el-button>
         </div>
       </template>
     </AdminPageHeader>
+
+    <el-alert v-if="rematching" title="正在逐首重新匹配、校验并入库，可能需要数分钟，请保持页面打开。" type="info" :closable="false" show-icon />
 
     <el-alert
       v-if="unmatchedSummary.total > 0"
@@ -965,6 +1042,20 @@ onMounted(() => {
       />
     </div>
 
+    <el-dialog v-model="rematchResultOpen" title="重新匹配入库结果" width="min(900px, 96vw)">
+      <p v-if="rematchResult">本次校验 {{ rematchResult.total }} 首，成功入库 {{ rematchResult.success }} 首，未入库 {{ rematchResult.total - rematchResult.success }} 首。已审核、用户上传、已发布、已拒绝及正在处理的曲目已跳过。</p>
+      <el-table :data="rematchResult?.items ?? []" row-key="itemId" max-height="460" empty-text="没有待入库曲目">
+        <el-table-column label="曲目" prop="displayName" min-width="200" />
+        <el-table-column label="结果" width="110"><template #default="{ row }">{{ row.published ? '入库成功' : '未入库' }}</template></el-table-column>
+        <el-table-column label="本次诊断" min-width="340">
+          <template #default="{ row }">
+            <ImportDiagnosis v-if="row.diagnosis || row.error" :diagnosis="row.diagnosis" :error="row.error" />
+            <span v-else>{{ row.published ? '校验通过' : '请检查条目详情' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
     <el-dialog v-model="rescoreOpen" title="重新评分" width="min(980px, 96vw)" :close-on-click-modal="!rescoreApplying" :close-on-press-escape="!rescoreApplying" :show-close="!rescoreApplying">
       <p class="score-explanation">先预览本页的旧分、新分和扣分原因，再应用评分。重算不会发布或下架歌曲，已发布记录保留原发布评分。</p>
       <div class="rescore-toolbar">
@@ -1094,7 +1185,8 @@ onMounted(() => {
           </div>
         </div>
 
-        <el-form label-position="top" class="edit-form">
+        <el-form label-position="top" class="edit-form" :disabled="enriching || rematching">
+          <ImportDiagnosis v-if="currentDiagnosis" :diagnosis="currentDiagnosis" />
           <el-divider content-position="left">核心信息</el-divider>
           <el-form-item label="歌曲名">
             <el-input v-model="form.title" placeholder="留空则使用源文件解析结果" />
@@ -1171,7 +1263,7 @@ onMounted(() => {
           </el-form-item>
 
           <div class="drawer-actions">
-            <el-button :icon="Refresh" :loading="enriching" @click="enrich">一键补全</el-button>
+            <el-button :icon="Refresh" :loading="enriching" :disabled="saving || publishing || verifyingScore" @click="enrich">一键补全</el-button>
             <el-button :loading="saving" @click="saveMetadata">保存元数据</el-button>
             <el-button type="danger" plain @click="reject(current)">拒绝</el-button>
             <el-button type="primary" :loading="publishing" @click="publish">发布入库</el-button>
@@ -1180,11 +1272,14 @@ onMounted(() => {
       </template>
     </el-drawer>
 
-    <el-dialog v-model="uploadOpen" title="上传音频" width="620px">
+    <el-dialog v-model="uploadOpen" title="上传音频" width="620px" :close-on-click-modal="!uploading" :close-on-press-escape="!uploading" :show-close="!uploading">
+      <el-alert v-if="retryUpload" type="warning" :closable="false" show-icon
+        title="仍有批次未确认。直接重试可沿用原批次。改动文件或点歌需求、关闭窗口或刷新页面会放弃本次重试记录。" />
       <el-upload
         drag
         multiple
         :auto-upload="false"
+        :disabled="uploading"
         :on-change="onUploadChange"
         :on-remove="onUploadChange"
         accept=".mp3,.flac,.m4a,.aac,.wav,.ogg,.opus,.lrc,.txt"
@@ -1194,17 +1289,19 @@ onMounted(() => {
         <div class="el-upload__text">拖拽文件到此处，或<em>点击选择</em></div>
         <template #tip>
           <div class="upload-tip">
-            支持音频与同名歌词文件（.lrc / .txt）一同上传，后端会按文件名主干自动配对。
+            可批量选择“歌手 - 歌曲名”音频及同名歌词（.lrc / .txt），系统自动配对，将歌词嵌入音频源文件；已有歌名、歌手标签会保留。
+            大批量文件自动按每批最多 10 首、约 1 GiB 拆分，单首不超过 250 MiB；歌曲和歌词始终同批。
           </div>
         </template>
       </el-upload>
+      <div v-if="uploadProgress" class="upload-tip" role="status">{{ uploadProgress }}</div>
       <el-form label-position="top" style="margin-top: 16px">
         <el-form-item label="关联点歌需求 ID（可选）">
-          <el-input v-model="uploadRequestId" placeholder="填写后发布时会自动满足该需求" clearable />
+          <el-input v-model="uploadRequestId" placeholder="填写后发布时会自动满足该需求" :disabled="uploading" clearable @input="discardUploadRetry" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <AdminDialogActions confirm-text="开始上传" :loading="uploading" @cancel="uploadOpen = false" @confirm="submitUpload" />
+        <AdminDialogActions :confirm-text="retryUpload ? '重试未确认批次' : '开始上传'" :loading="uploading" @cancel="!uploading && (uploadOpen = false)" @confirm="submitUpload" />
       </template>
     </el-dialog>
 

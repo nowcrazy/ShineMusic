@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
 import AdminFilterBar from '@/components/common/AdminFilterBar.vue'
 import AdminDialogActions from '@/components/common/AdminDialogActions.vue'
 import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
@@ -16,6 +17,9 @@ import {
   deleteLyric,
   getAdminTracks,
   getTrackLyrics,
+  applyCatalogMetadata,
+  previewCatalogMetadata,
+  rollbackCatalogMetadata,
   updateAdminTrack,
   updateLyric,
 } from '@/services/admin-catalog'
@@ -25,9 +29,11 @@ import { describeError } from '@/services/errors'
 import { downloadAdminOriginalAudio } from '@/services/original-audio'
 import { formatTime } from '@/utils/format'
 import type { ApiLyric, ApiTrack } from '@/types/music'
+import type { ApiCatalogMetadataRow } from '@/types/api.generated'
 import { mapTrack } from '@/services/catalog'
 import { usePlayer } from '@/services/player'
 
+const { t } = useI18n()
 const player = usePlayer()
 function playRow(track: ApiTrack) {
   if (player.state.currentTrack?.id === track.id) player.togglePlayback()
@@ -74,6 +80,17 @@ async function downloadOriginal(track: ApiTrack) {
 
 const drawerOpen = ref(false)
 const editing = ref<ApiTrack | null>(null)
+const metadataPreview = ref<ApiCatalogMetadataRow | null>(null)
+const metadataWorking = ref(false)
+const metadataRepairStatus = ref(false)
+const previewReady = computed(() => {
+  const row = metadataPreview.value
+  return !!row && !!row.version && ['preview', 'unchanged'].includes(row.status)
+})
+const canApplyMetadata = computed(() => previewReady.value && !!(metadataPreview.value?.changes.length ||
+  (metadataPreview.value?.canRepairStatus && metadataRepairStatus.value)))
+const canRollbackMetadata = computed(() => !!metadataPreview.value?.operationId &&
+  ['preview', 'unchanged', 'applied', 'already_applied'].includes(metadataPreview.value.status))
 const saving = ref(false)
 const coverUploading = ref(false)
 const form = reactive({
@@ -165,6 +182,8 @@ function search() {
 
 function openEditor(track: ApiTrack) {
   editing.value = track
+  metadataPreview.value = null
+  metadataRepairStatus.value = false
   form.title = track.title
   form.artists = track.artists.map((artist) => artist.name).join('、')
   form.trackNumber = track.trackNumber ?? ''
@@ -177,6 +196,81 @@ function openEditor(track: ApiTrack) {
   form.artworkId = ''
   drawerOpen.value = true
   void loadLyrics(track.id)
+}
+
+function maintenanceLabel(category: 'status' | 'issue' | 'field', code: string) {
+  const key = 'catalogAdmin.maintenance.' + category + '.' + code.replace(/^import\./, '')
+  const label = t(key)
+  return label === key ? code : label
+}
+
+async function previewMetadataMaintenance() {
+  const track = editing.value
+  if (!track || metadataWorking.value || saving.value || coverUploading.value) return
+  metadataWorking.value = true
+  metadataPreview.value = null
+  metadataRepairStatus.value = false
+  try {
+    const result = await previewCatalogMetadata({ trackIds: [track.id] })
+    if (editing.value?.id !== track.id) return
+    const row = result.items.find(entry => entry.trackId === track.id)
+    if (!row) throw new Error(t('catalogAdmin.maintenance.empty'))
+    metadataPreview.value = row
+  } catch (error) {
+    const key = 'catalogAdmin.maintenance.previewFailed'
+    ElMessage.error(describeError(error, t(key)))
+  } finally {
+    metadataWorking.value = false
+  }
+}
+
+async function confirmMaintenance(key: string) {
+  try {
+    await ElMessageBox.confirm(t(key + 'Confirm'), t(key), { type: 'warning' })
+    return true
+  } catch { return false }
+}
+
+async function writeMaintenance(action: 'apply' | 'rollback') {
+  const preview = metadataPreview.value
+  if (!preview || metadataWorking.value || saving.value || coverUploading.value ||
+      preview.trackId !== editing.value?.id ||
+      !(action === 'apply' ? canApplyMetadata.value : canRollbackMetadata.value)) return
+  const { trackId, version, operationId } = preview
+  const repairStatus = !!(preview.canRepairStatus && metadataRepairStatus.value)
+  metadataWorking.value = true
+  try {
+    if (!await confirmMaintenance('catalogAdmin.maintenance.' + action)) return
+    if (preview !== metadataPreview.value || editing.value?.id !== trackId) return
+    const result = action === 'apply'
+      ? await applyCatalogMetadata({ items: [{ trackId, version, repairStatus }] })
+      : await rollbackCatalogMetadata({ operationIds: [operationId!] })
+    const returned = result.items.find(entry => entry.trackId === trackId) ?? result.items[0]
+    const row = returned ? { ...returned, trackId, title: returned.title || preview.title } : null
+    if (editing.value?.id !== trackId) return
+    metadataPreview.value = row ?? null
+    metadataRepairStatus.value = false
+    if (!row) throw new Error(t('catalogAdmin.maintenance.empty'))
+    await loadTracks()
+    if (editing.value?.id !== trackId) return
+    const updated = tracks.value.find(track => track.id === trackId)
+    if (updated) {
+      editing.value = updated
+      form.trackNumber = updated.trackNumber ?? ''
+      form.discNumber = updated.discNumber ?? ''
+      form.releaseYear = updated.releaseYear ?? ''
+      form.genres = updated.genres.join('、')
+      form.artworkUrl = updated.artworkUrl ?? ''
+    }
+    if (editing.value?.id === trackId) metadataPreview.value = { ...row, trackId, title: row.title || preview.title }
+    if (['applied', 'already_applied', 'rolled_back'].includes(row.status)) ElMessage.success(t('catalogAdmin.maintenance.status.' + row.status))
+    else ElMessage.warning(maintenanceLabel('status', row.status))
+  } catch (error) {
+    const key = 'catalogAdmin.maintenance.' + action + 'Failed'
+    ElMessage.error(describeError(error, t(key)))
+  } finally {
+    metadataWorking.value = false
+  }
 }
 
 function splitValues(value: string) {
@@ -260,7 +354,7 @@ async function handleCoverUpload(options: UploadRequestOptions) {
 
 async function removeTrack(track: ApiTrack) {
   try {
-    await ElMessageBox.confirm(`确定删除曲目「${track.title}」吗？音频与封面文件会一并删除。`, '删除曲目', {
+    await ElMessageBox.confirm(`确定删除曲目「${track.title}」吗？将删除歌曲、歌词、收藏、歌单关联及未被共享引用的音频和封面。播放历史、导入记录、审核记录、点歌匹配和通知保留，此操作不可恢复。`, '删除曲目', {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
       type: 'warning',
@@ -494,6 +588,27 @@ onMounted(loadTracks)
 
     <el-drawer v-model="drawerOpen" title="编辑曲目" size="560px" destroy-on-close>
       <template v-if="editing">
+        <section class="metadata-maintenance">
+          <h3>{{ t('catalogAdmin.maintenance.title') }}</h3>
+          <p>{{ t('catalogAdmin.maintenance.hint') }}</p>
+          <el-button :loading="metadataWorking" :disabled="saving" @click="previewMetadataMaintenance">{{ t('catalogAdmin.maintenance.preview') }}</el-button>
+          <div v-if="metadataPreview" class="maintenance-result" aria-live="polite">
+            <strong>{{ maintenanceLabel('status', metadataPreview.status) }}</strong>
+            <div>{{ t('catalogAdmin.maintenance.score') }} {{ metadataPreview.originalScore ?? '—' }} → {{ metadataPreview.estimatedScore ?? '—' }}</div>
+            <div v-if="metadataPreview.sharedAlbumTracks">{{ t('catalogAdmin.maintenance.sharedAlbum', { count: metadataPreview.sharedAlbumTracks }) }}</div>
+            <ul v-if="metadataPreview.changes.length">
+              <li v-for="change in metadataPreview.changes" :key="change.field">{{ maintenanceLabel('field', change.field) }} · {{ change.before ?? '—' }} → {{ change.after ?? '—' }} <small>({{ change.source }})</small></li>
+            </ul>
+            <div v-if="metadataPreview.issues.length" class="maintenance-issues">
+              <div v-for="issue in metadataPreview.issues" :key="issue">{{ maintenanceLabel('issue', issue) }}</div>
+            </div>
+            <el-checkbox v-if="previewReady && metadataPreview.canRepairStatus" v-model="metadataRepairStatus" :disabled="metadataWorking">{{ t('catalogAdmin.maintenance.repairStatus') }}</el-checkbox>
+            <div class="maintenance-actions">
+              <el-button type="primary" :loading="metadataWorking" :disabled="!canApplyMetadata" @click="writeMaintenance('apply')">{{ t('catalogAdmin.maintenance.apply') }}</el-button>
+              <el-button v-if="canRollbackMetadata" type="warning" plain :loading="metadataWorking" @click="writeMaintenance('rollback')">{{ t('catalogAdmin.maintenance.rollback') }}</el-button>
+            </div>
+          </div>
+        </section>
         <div class="cover-block">
           <div class="cover cover-lg">
             <img v-if="coverPreview" :src="coverPreview" alt="" />
@@ -761,6 +876,13 @@ onMounted(loadTracks)
   font-size: 12px;
 }
 .filter-mismatch { margin-top: 14px; }
+.metadata-maintenance { margin: 12px 0 22px; padding: 14px; border: 1px solid var(--el-border-color); border-radius: 8px; }
+.metadata-maintenance h3 { margin: 0 0 6px; font-size: 15px; }
+.metadata-maintenance p { color: var(--el-text-color-secondary); font-size: 12px; }
+.maintenance-result { margin-top: 12px; font-size: 13px; line-height: 1.65; }
+.maintenance-result ul { padding-left: 22px; }
+.maintenance-issues { color: var(--el-color-warning-dark-2); }
+.maintenance-actions { display: flex; gap: 8px; margin-top: 10px; }
 
 .title-cell strong {
   overflow: hidden;

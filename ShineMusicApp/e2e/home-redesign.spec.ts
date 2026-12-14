@@ -138,8 +138,8 @@ test.describe('Home redesign', () => {
     await page.goto('/')
     await page.getByRole('button', { name: '曲库', exact: true }).click()
     const recent = panel(page, '曲库').locator('.library-recent')
-    await expect(recent.locator('.state-retry')).toBeVisible()
-    await recent.locator('.state-retry').click()
+    await expect(recent.locator('.state-action')).toBeVisible()
+    await recent.locator('.state-action').click()
     await expect(recent.locator('.tr-row')).toHaveCount(3)
   })
 

@@ -80,6 +80,7 @@ public sealed class MediaLeaseAdminMutationTests
     public async Task Slow_enrichment_cannot_restore_its_snapshot_after_worker_publication()
     {
         using var f = new SourceDownloadAcceptanceFixture();
+        f.Db.CodeFirst.InitTables<Track>();
         var item = SeedImport(f);
         var publishedTrackId = Guid.NewGuid();
         var newAttempt = Guid.NewGuid();

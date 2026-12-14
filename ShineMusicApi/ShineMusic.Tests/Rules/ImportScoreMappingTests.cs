@@ -2,6 +2,7 @@ using System.Text.Json;
 using ShineMusic.Api.Application;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
+using ShineMusic.Service;
 using ShineMusic.Service.SourceDownload;
 using Xunit;
 
@@ -49,6 +50,27 @@ public sealed class ImportScoreMappingTests
         Assert.Equal("unverified", current.ScoreBreakdown?.Title.Status);
         item.Title = "Different title";
         Assert.False(LibraryImportDtoMapper.ToDto(item, null, new SongRequestFulfillmentOptions()).ScoreBreakdown?.IsCurrent);
+    }
+
+    [Fact]
+    public void Machine_match_reasons_remain_distinct_from_explicit_administrator_review()
+    {
+        var item = Item();
+        var identity = new TrackIdentity(item.Title!, ["Ella Mai"], item.DurationMs, item.AlbumTitle);
+        MetadataMerge.RecordExisting(item, "title", item.Title, "embedded");
+        MetadataMerge.RecordExisting(item, "artists", identity.Artists, "embedded");
+        MetadataMerge.RecordExisting(item, "album", item.AlbumTitle, "embedded");
+        MetadataMerge.RecordExisting(item, "durationMs", item.DurationMs, "ffprobe");
+        Assert.True(ImportScoringPolicy.RecordMachineEvidence(item, identity,
+            identity with { DurationMs = item.DurationMs + 250 }, "itunes", "123"));
+        ImportScoringPolicy.Apply(item, ImportScoringPolicy.Evaluate(item, null, null));
+
+        var breakdown = LibraryImportDtoMapper.ToDto(item, null, new SongRequestFulfillmentOptions()).ScoreBreakdown!;
+
+        Assert.Equal("matched", breakdown.VerificationStatus);
+        Assert.Contains("独立元数据证据", breakdown.Title.Reason);
+        Assert.DoesNotContain("管理员", breakdown.Title.Reason);
+        Assert.Contains("实际音频探测", breakdown.Duration.Reason);
     }
 
     [Fact]

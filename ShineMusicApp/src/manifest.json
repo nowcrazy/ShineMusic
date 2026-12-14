@@ -14,6 +14,9 @@
         "usingComponents" : true,
         "nvueStyleCompiler" : "uni-app",
         "compilerVersion" : 3,
+        "error" : {
+            "url" : "hybrid/html/error.html"
+        },
         "screenOrientation" : [ "portrait-primary", "landscape-primary", "landscape-secondary" ],
         "compatible" : {
             "ignoreVersion" : true
@@ -21,7 +24,7 @@
         "distribute" : {
             "android" : {
                 "packagename" : "com.shinemusic.app",
-                "usesCleartextTraffic" : true,
+                "usesCleartextTraffic" : false,
                 "permissions" : [
                     "<uses-permission android:name=\"android.permission.INTERNET\"/>",
                     "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>",

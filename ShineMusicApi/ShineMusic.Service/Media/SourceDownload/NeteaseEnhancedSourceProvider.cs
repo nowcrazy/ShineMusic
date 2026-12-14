@@ -11,7 +11,8 @@ namespace ShineMusic.Service.SourceDownload;
 public sealed class NeteaseEnhancedSourceProvider(
     IHttpClientFactory httpClientFactory,
     IOptions<SourceDownloadOptions> options,
-    INeteaseCredentialStore? credentials = null) : IMusicSourceProvider, ILazySourceDownloadProvider, ISourcePlaybackProvider
+    INeteaseCredentialStore? credentials = null,
+    PlaybackFallbackService? playbackFallback = null) : IMusicSourceProvider, ILazySourceDownloadProvider, ISourcePlaybackProvider
 {
     public const string HttpClientName = "netease-enhanced-api";
     private const string Resolver = "netease-enhanced";
@@ -63,9 +64,30 @@ public sealed class NeteaseEnhancedSourceProvider(
         var id = ValidateId(providerTrackId);
         foreach (var level in new[] { "exhigh", "higher", "standard" })
         {
-            var audio = await ResolveLevelAsync(id, level, cancellationToken, playback: true).ConfigureAwait(false);
-            if (audio is not null)
-                return audio;
+            try
+            {
+                var audio = await ResolveLevelAsync(id, level, cancellationToken, playback: true).ConfigureAwait(false);
+                if (audio is not null)
+                    return audio;
+            }
+            catch (Exception exception) when (playbackFallback is { IsEnabled: true }
+                && exception is AudioUrlResolutionException or SourceUnavailableException)
+            {
+                // 官方暂时故障或权限不足时仍允许匿名替代；取消不属于可回退错误。
+                cancellationToken.ThrowIfCancellationRequested();
+                break;
+            }
+        }
+        if (playbackFallback is { IsEnabled: true })
+        {
+            // 替代来源只接收公开元数据，不读取或转发网易登录态。
+            using var detail = await _client.RequestAsync("song/detail", new() { ["ids"] = id },
+                cancellationToken, includeStoredCookie: false).ConfigureAwait(false);
+            var songs = Property(detail.RootElement, "songs");
+            var track = songs.ValueKind == JsonValueKind.Array
+                ? songs.EnumerateArray().Select(MapTrack).FirstOrDefault(value => value?.ProviderTrackId == id) : null;
+            if (track is not null)
+                return await playbackFallback.ResolveAsync(track, cancellationToken).ConfigureAwait(false);
         }
         throw new SourceUnavailableException("网易未提供该歌曲的完整可播放资源，请连接有相应权限的网易账号。");
     }

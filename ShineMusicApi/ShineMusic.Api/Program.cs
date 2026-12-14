@@ -7,6 +7,7 @@
 
 using System.Diagnostics;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using ShineMusic.Api.Extensions;
@@ -52,12 +53,13 @@ builder.Services.AddShineMusicCrossCutting(builder.Configuration);
 builder.Services.AddShineMusicControllers();
 builder.Services.AddShineMusicOptions(builder.Configuration, builder.Environment);
 builder.Services.AddShineMusicCors(builder.Configuration, builder.Environment);
-// P5：Worker:Mode 决定本进程承载哪一组后台任务。
-//   all（默认）  —— 单体：Web + 全部 7 个后台任务
-//   web          —— Web 进程：只跑 3 个非媒体任务，媒体任务交给独立 Media Worker
-//   media / none —— 诊断或单进程专用
+// Worker:Mode 默认 all。拆分部署时 API 选 web，媒体任务交给独立 Worker。
 var hostedServiceMode = HostedServiceModeParser.Parse(builder.Configuration["Worker:Mode"]);
-builder.Services.AddShineMusicInfrastructure(builder.Configuration, hostedServiceMode);
+var createDatabase = args.Contains("--create-database", StringComparer.OrdinalIgnoreCase);
+var createAdmin = args.Contains("--create-admin", StringComparer.OrdinalIgnoreCase);
+var rescoreImports = args.Contains("--rescore-imports", StringComparer.OrdinalIgnoreCase);
+builder.Services.AddShineMusicInfrastructure(builder.Configuration, builder.Environment.EnvironmentName, hostedServiceMode,
+    maintenanceOnly: createDatabase || createAdmin || rescoreImports);
 builder.Services.AddShineMusicApplicationServices();
 builder.Services.AddShineMusicAuthentication(builder.Configuration);
 
@@ -73,9 +75,10 @@ var app = builder.Build();
 // 启动快照使用独立分类；实际监听地址、就绪和停止状态由宿主生命周期日志输出。
 var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup.Api");
 startupLogger.LogInformation(
-    "ShineMusic API starting | Environment={Environment} | WorkerMode={WorkerMode} | ContentRoot={ContentRoot} | LogsRoot={LogsRoot}",
+    "ShineMusic API starting | Environment={Environment} | WorkerMode={WorkerMode} | Cache={Cache} | ContentRoot={ContentRoot} | LogsRoot={LogsRoot}",
     app.Environment.EnvironmentName,
     hostedServiceMode,
+    app.Services.GetRequiredService<IDistributedCache>().GetType().Name,
     app.Environment.ContentRootPath,
     Path.Combine(app.Environment.ContentRootPath, "logs"));
 
@@ -138,17 +141,17 @@ if (Directory.Exists(webDistPath))
 // ===== 命令行模式：--create-database 确保业务库存在（不存在则创建，已存在则跳过）=====
 // 必须在启动数据准备之前执行：初始化会立即连接业务库，库不存在会直接抛异常退出。
 // 单独使用本参数时建库后即退出；与 --create-admin 组合时继续走建表与管理员创建。
-if (args.Contains("--create-database", StringComparer.OrdinalIgnoreCase))
+if (createDatabase)
 {
     SqlSugarSchemaBootstrap.EnsureDatabase(
         builder.Configuration[$"{DatabaseOptions.SectionName}:ConnectionString"]!,
         app.Logger);
-    if (!args.Contains("--create-admin", StringComparer.OrdinalIgnoreCase))
+    if (!createAdmin)
         return;
 }
 
 // Scores can be previewed before starting the web/worker or any startup data changes.
-if (args.Contains("--rescore-imports", StringComparer.OrdinalIgnoreCase))
+if (rescoreImports)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var command = scope.ServiceProvider.GetRequiredService<ImportRescoreCommand>();
@@ -178,7 +181,7 @@ catch (Exception exception)
 // ===== 命令行模式：--create-admin 创建管理员账号 =====
 // 可重复执行（不做“库中无用户”限制），重复的用户名/邮箱由 UserService 唯一性校验拦下。
 // 流程结束后直接退出，不启动 Web 主机。
-if (args.Contains("--create-admin", StringComparer.OrdinalIgnoreCase))
+if (createAdmin)
 {
     await using var scope = app.Services.CreateAsyncScope();
     var command = scope.ServiceProvider.GetRequiredService<CreateAdminCommand>();

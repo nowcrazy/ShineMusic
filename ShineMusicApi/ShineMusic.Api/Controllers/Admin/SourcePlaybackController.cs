@@ -45,7 +45,7 @@ public sealed class SourcePlaybackController : ControllerBase
             && !RangeConditionHeaderValue.TryParse(ifRangeValue.ToString(), out ifRange))
             return ApiResults.ValidationError(HttpContext, "If-Range", "A valid range validator is required.");
 
-        IMusicSourceProvider source;
+        IMusicDownloadProvider source;
         try { source = access.RequireDownloadProvider(provider); }
         catch (SourceUnavailableException)
         {
@@ -63,10 +63,20 @@ public sealed class SourcePlaybackController : ControllerBase
             if (audio is null)
                 return Failure(StatusCodes.Status404NotFound, "该歌曲暂无可播放的完整音频。");
             var contentType = AudioContentType(audio.Container);
+            if (audio.VerifiedPlaybackFilePath is not null && contentType is not null)
+            {
+                var stream = new FileStream(audio.VerifiedPlaybackFilePath, FileMode.Open, FileAccess.Read,
+                    FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                Response.Headers["X-Audio-Source"] = audio.ResolverId;
+                Response.Headers["X-Audio-Quality"] = audio.Quality;
+                if (audio.BitrateKbps is > 0)
+                    Response.Headers["X-Audio-Bitrate-Kbps"] = audio.BitrateKbps.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return Results.Stream(stream, contentType, enableRangeProcessing: true);
+            }
             if (contentType is null || !PublicAudioHttpTransport.IsAllowedUri(audio.DownloadUrl))
                 return Failure(StatusCodes.Status502BadGateway, "音源未返回可播放的音频，请稍后重试。");
 
-            client = clients.CreateClient(HttpAudioUrlResolver.DownloadHttpClientName);
+            client = clients.CreateClient(PublicAudioHttpTransport.DownloadHttpClientName);
             using var request = new HttpRequestMessage(HttpMethod.Get, audio.DownloadUrl);
             request.Headers.Accept.ParseAdd("audio/*");
             request.Headers.AcceptEncoding.ParseAdd("identity");
@@ -134,7 +144,7 @@ public sealed class SourcePlaybackController : ControllerBase
         ApiResults.Error(HttpContext, status, ErrorCodes.SourceUnavailable, message);
 
     private static async Task<SourceDownloadInfo?> ResolveAudioAsync(
-        IMusicSourceProvider source, string trackId, CancellationToken cancellationToken)
+        IMusicDownloadProvider source, string trackId, CancellationToken cancellationToken)
     {
         if (source is ISourcePlaybackProvider playback)
             return await playback.ResolvePlaybackAsync(trackId, cancellationToken);
@@ -145,7 +155,9 @@ public sealed class SourcePlaybackController : ControllerBase
                 return audio;
             return null;
         }
-        return await source.ResolveDownloadAsync(trackId, cancellationToken);
+        var resolved = await source.DownloadAsync(new DownloadRequest(trackId,
+            AudioQualityLevel.High320K, string.Empty, string.Empty), cancellationToken);
+        return resolved.Candidate;
     }
 
     private static bool MatchesRequestedRange(RangeHeaderValue requested, ContentRangeHeaderValue? actual)

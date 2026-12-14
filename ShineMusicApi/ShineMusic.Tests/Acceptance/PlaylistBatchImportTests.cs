@@ -3,6 +3,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ShineMusic.Model.Entities;
+using ShineMusic.Model.Options;
+using ShineMusic.Repository.Data;
+using ShineMusic.Repository.Storage;
 using ShineMusic.Service.PlaylistImport;
 using ShineMusic.Service.SourceDownload;
 using Xunit;
@@ -33,7 +36,9 @@ public sealed class PlaylistBatchImportTests
         var preview = await service.ParsePreviewAsync(PlaylistBatchTestData.Url, Guid.Empty, default);
         Assert.Equal(new Guid?[] { null, catalog[0].Id, catalog[0].Id, null, catalog[1].Id, null, catalog[1].Id },
             preview.Tracks.Select(track => track.MatchedTrackId));
+        Assert.Empty(f.Db.Queryable<CatalogMapping>().ToList());
         var result = await service.ImportAsync(PlaylistBatchTestData.Url, null, Guid.Empty, downloadMissing, default);
+        Assert.Equal(4, f.Db.Queryable<CatalogMapping>().Where(row => row.IsActive).Count());
         Assert.Equal(7, result.Total);
         Assert.Equal(4, result.Matched);
         Assert.Equal(3, result.Pending);
@@ -49,6 +54,35 @@ public sealed class PlaylistBatchImportTests
         Assert.Equal(7, snapshot.RootElement.GetProperty("Tracks").GetArrayLength());
         Assert.Empty(f.Bus.Messages);
         Assert.Equal(0, f.Db.Queryable<ExternalDownloadTask>().Count());
+    }
+
+    [Fact]
+    public async Task Queue_retries_unavailable_storage_and_only_records_the_reused_id_once_playable()
+    {
+        using var f = PlaylistBatchTestData.Fixture();
+        var parsed = new ParsedPlaylist("local retry", null, null, [PlaylistBatchTestData.Input("Known", "known")]);
+        var service = PlaylistBatchTestData.Service(f, parsed);
+        var queued = await service.EnqueueDownloadsAsync(PlaylistBatchTestData.Url, Guid.Empty, default);
+        Assert.Equal(1, queued.Queued);
+        var track = Assert.Single(PlaylistBatchTestData.SeedCatalog(f, ["Known"]));
+
+        var offline = new PlaylistImportService(f.Db, [], f.Legacy, f.Aggregator(),
+            new SourceDownloadService(f.Db, f.Legacy, f.Bus, f.Access()), new PlaylistParseCache(),
+            Options.Create(f.Options), NullLogger<PlaylistImportService>.Instance);
+        await offline.ProcessDownloadQueueAsync(1, TimeSpan.FromSeconds(10), default);
+        var waiting = Assert.Single(f.Db.Queryable<PlaylistDownloadQueueItem>().ToList());
+        Assert.Equal("storage_unavailable", waiting.Status);
+        Assert.Null(waiting.ReusedTrackId);
+        Assert.Null(waiting.SearchAttemptId);
+
+        await service.ProcessDownloadQueueAsync(1, TimeSpan.FromSeconds(10), default);
+        var reused = Assert.Single(f.Db.Queryable<PlaylistDownloadQueueItem>().ToList());
+        Assert.Equal("reused", reused.Status);
+        Assert.Equal(track.Id, reused.ReusedTrackId);
+        Assert.Null(reused.SearchAttemptId);
+        Assert.Null(reused.DownloadTaskId);
+        Assert.Empty(f.Db.Queryable<ExternalDownloadTask>().ToList());
+        Assert.Empty(f.Bus.Messages);
     }
 
     [Fact]
@@ -187,7 +221,7 @@ internal static class PlaylistBatchTestData
         cache.Set(Guid.Empty, Url, "batch-test", parsed);
         return new PlaylistImportService(fixture.Db, [new Parser(parsed)], fixture.Legacy, fixture.Aggregator(),
             new SourceDownloadService(fixture.Db, fixture.Legacy, fixture.Bus, fixture.Access()), cache,
-            Options.Create(fixture.Options), logger ?? NullLogger<PlaylistImportService>.Instance);
+            Options.Create(fixture.Options), logger ?? NullLogger<PlaylistImportService>.Instance, audioStorage: Storage(fixture));
     }
 
     public static ParsedPlaylistTrack Input(string title, string sourceId) => new(title, [ArtistName], AlbumName, 180_000, sourceId, "https://example.test/track/" + sourceId);
@@ -204,7 +238,26 @@ internal static class PlaylistBatchTestData
             fixture.Db.Insertable(chunk).ExecuteCommand();
             fixture.Db.Insertable(chunk.Select(track => new TrackArtist { TrackId = track.Id, ArtistId = artist.Id }).ToArray()).ExecuteCommand();
         }
+        SeedAudio(fixture, tracks);
         return tracks;
+    }
+
+    public static LocalAudioStorage Storage(SourceDownloadAcceptanceFixture fixture) =>
+        new(new LibraryStoragePaths(Options.Create(new StorageOptions { LibraryRoot = fixture.Root }),
+            new TestEnvironment { ContentRootPath = fixture.Root }), fixture.Storage);
+
+    public static void SeedAudio(SourceDownloadAcceptanceFixture fixture, IEnumerable<Track> tracks)
+    {
+        var assets = tracks.Select(track => new MediaAsset
+        {
+            TrackId = track.Id, StorageKey = track.Id.ToString("N") + ".flac",
+            Codec = "flac", Container = "flac", ContentHash = track.Id.ToString("N"),
+            IsPublished = true, IsPrimary = true, IsOriginal = true, BitrateKbps = 900
+        }).ToArray();
+        foreach (var asset in assets)
+            File.WriteAllBytes(Path.Combine(fixture.Root, asset.StorageKey), "fLaC"u8.ToArray());
+        foreach (var batch in assets.Chunk(50))
+            fixture.Db.Insertable(batch).ExecuteCommand();
     }
 
     private sealed class Parser(ParsedPlaylist playlist) : IPlaylistParser

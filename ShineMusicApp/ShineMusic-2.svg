@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#352642"/>
+      <stop offset="1" stop-color="#16121F"/>
+    </linearGradient>
+    <linearGradient id="soft" x1=".1" y1="0" x2=".85" y2="1">
+      <stop stop-color="#E0CAF5"/>
+      <stop offset=".5" stop-color="#BB98DB"/>
+      <stop offset="1" stop-color="#8E69B1"/>
+    </linearGradient>
+    <linearGradient id="pad" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#745086"/>
+      <stop offset="1" stop-color="#3E2A4C"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" fill="url(#bg)"/>
+  <ellipse cx="128" cy="179" rx="51" ry="5" fill="#08050D" opacity=".16"/>
+  <path d="M75 111V95a53 53 0 0 1 106 0v16" fill="none" stroke="url(#pad)" stroke-width="10"/>
+  <path d="M80 71a53 53 0 0 1 96 0" fill="none" stroke="#B18FC4" stroke-opacity=".4" stroke-width="2" stroke-linecap="round"/>
+  <path d="M79 89 76 49q-1-8 6-4l32 23q14-3 28 0l32-23q7-4 6 4l-3 40q14 17 13 37l5 12-9 2q-4 40-58 43-54-3-58-43l-9-2 5-12q-1-20 13-37Z" fill="url(#soft)"/>
+  <path d="m85 58 3 29 19-13Zm86 0-3 29-19-13Z" fill="#9A719F"/>
+  <path d="m89 65 2 14 9-6Zm78 0-2 14-9-6Z" fill="#C596BC" opacity=".65"/>
+  <path d="m120 72 8 12 8-12" fill="none" stroke="#93709F" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity=".6"/>
+  <rect x="62" y="106" width="24" height="46" rx="12" fill="url(#pad)"/>
+  <rect x="170" y="106" width="24" height="46" rx="12" fill="url(#pad)"/>
+  <path d="M68 117v23m108-23v23" stroke="#BA95CD" stroke-opacity=".4" stroke-width="2" stroke-linecap="round"/>
+  <path d="M96 119q9 10 18 0m28 0q9 10 18 0" fill="none" stroke="#62416D" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M122 137q6-3 12 0l-6 6-6-6Z" fill="#7F527F"/>
+  <path d="M128 143v4q-6 7-12 0m12 0q6 7 12 0" fill="none" stroke="#79517C" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="m92 137 13 2m-14 6 13-1m60-7-13 2m14 6-13-1" fill="none" stroke="#89648F" stroke-width="2" stroke-linecap="round"/>
+  <text x="185" y="74" fill="#B49BC5" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="500">Zzz</text>
+  <text x="128" y="218" text-anchor="middle" fill="#EADDF4" font-family="Segoe UI,Arial,sans-serif" font-size="23" font-weight="600" letter-spacing="-.5">ShineMusic</text>
+</svg>

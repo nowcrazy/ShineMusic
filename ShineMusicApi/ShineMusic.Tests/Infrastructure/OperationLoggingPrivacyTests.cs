@@ -80,6 +80,7 @@ public sealed class OperationLoggingPrivacyTests
     [InlineData("?PAGE=2&PAGESIZE=20&%61ccess_token=private-token", "?page=2&pageSize=20")]
     [InlineData("?pageSize=20&pageSize=30", "")]
     [InlineData("?unrecognized=private-token&private-query-key=value", "")]
+    [InlineData("?ticket=private-token&format=aac", "")]
     [InlineData("", "")]
     public async Task Query_allowlist_also_validates_paging_values(string query, string expectedSuffix)
     {

@@ -1,10 +1,6 @@
-// 职责：yt-dlp 子进程桥接（DI 单例，随主后端启动即具备音源能力，无独立 sidecar）。
-// 统一管理 yt-dlp.exe：路径定位 → 惰性自检（--version，结果缓存）→ 三类调用：
-//   1. 搜索：--flat-playlist --dump-json 逐行解析（ytmusic 用 music.youtube.com/search URL）；
-//   2. 单曲元数据：--dump-json 完整抓取（artist/album/track 等字段在 music.youtube.com 页面可用）；
-//   3. 音频下载：-f bestaudio/best -x --audio-format wav（保留原始码率不二次有损，容器统一 wav 由后端 ffprobe 定级）。
-// 二进制缺失或自检失败时 IsAvailable=false + UnavailableReason，ytmusic provider 优雅降级，
-// 不影响主服务与其他音源。所有子进程调用经信号量限流（默认并发 2），并对 YouTube 风控错误给出 cookies 配置提示。
+// 职责：独立歌单元数据解析的 yt-dlp 子进程桥接（DI 单例）。
+// 管理路径定位、惰性版本自检和 flat-playlist JSON 读取，不获取音频资源。
+// 子进程经信号量限流；二进制缺失或解析失败不会恢复已退役的音乐下载来源。
 
 using System.Diagnostics;
 using System.Text;
@@ -14,7 +10,7 @@ using ShineMusic.Model.Options;
 
 namespace ShineMusic.Service.SourceDownload;
 
-/// <summary>yt-dlp 搜索/元数据条目（解析 --dump-json 输出的单行 JSON，字段跨 flat/完整模式取并集）。</summary>
+/// <summary>yt-dlp 歌单元数据条目。</summary>
 public sealed record YtDlpEntry(
     string Id,
     string? Title,
@@ -35,7 +31,7 @@ public sealed class YtDlpBridge(
     IHostEnvironment environment,
     ILogger<YtDlpBridge> logger) : IDisposable
 {
-    /// <summary>yt-dlp 子进程并发上限（搜索/元数据/下载共享，避免触发平台限流）。</summary>
+    /// <summary>歌单解析子进程并发上限，避免触发平台限流。</summary>
     private readonly SemaphoreSlim _processGate = new(2, 2);
 
     /// <summary>自检修 Gate：--version 只跑一次，结果缓存。</summary>
@@ -111,83 +107,6 @@ public sealed class YtDlpBridge(
     }
 
     /// <summary>
-    /// 搜索音源平台：target 为搜索 URL（music.youtube.com/search?q=…）或 yt-dlp 搜索前缀（scsearch…）。
-    /// 逐行解析 --flat-playlist --dump-json 输出；单条解析失败跳过，整体失败抛 <see cref="SourceUnavailableException"/>。
-    /// </summary>
-    public async Task<IReadOnlyList<YtDlpEntry>> SearchAsync(string target, int limit, CancellationToken cancellationToken)
-    {
-        await EnsureAvailableAsync(cancellationToken);
-        var args = new List<string>
-        {
-            target,
-            "--flat-playlist",
-            "--dump-json",
-            "--no-warnings",
-            "--ignore-errors",
-            "--playlist-end", Math.Clamp(limit, 1, 50).ToString()
-        };
-        AppendCommonArgs(args);
-        var result = await RunProcessAsync(args, TimeSpan.FromSeconds(Math.Clamp(options.Value.YtDlp.SearchTimeoutSeconds, 10, 300)), cancellationToken);
-        var entries = ParseEntryLines(result.StdOut);
-        // --ignore-errors 下部分条目失败仍返回剩余结果；stdout 全空且退出码非 0 才视为整体失败。
-        if (entries.Count == 0 && result.ExitCode != 0)
-            throw new SourceUnavailableException(MapProcessError(result.StdErr));
-        return entries;
-    }
-
-    /// <summary>抓取单曲完整元数据（不下载音频）；未找到/解析失败返回 null，平台级错误抛 <see cref="SourceUnavailableException"/>。</summary>
-    public async Task<YtDlpEntry?> GetTrackMetadataAsync(string pageUrl, CancellationToken cancellationToken)
-    {
-        await EnsureAvailableAsync(cancellationToken);
-        var args = new List<string> { pageUrl, "--dump-json", "--no-download", "--no-warnings", "--no-playlist" };
-        AppendCommonArgs(args);
-        var result = await RunProcessAsync(args, TimeSpan.FromSeconds(Math.Clamp(options.Value.YtDlp.MetadataTimeoutSeconds, 5, 120)), cancellationToken);
-        var firstLine = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
-        if (firstLine is null)
-        {
-            if (result.ExitCode != 0)
-                throw new SourceUnavailableException(MapProcessError(result.StdErr));
-            return null;
-        }
-        return ParseEntry(firstLine);
-    }
-
-    /// <summary>
-    /// 下载曲目音频到指定目录：bestaudio/best 源 → ffmpeg 提取为 wav（不二次有损）。
-    /// 成功返回最终文件绝对路径；失败抛 <see cref="SourceUnavailableException"/>（调用方负责清理半成品）。
-    /// </summary>
-    public async Task<string> DownloadAudioAsync(string pageUrl, string outputDirectory, string fileBaseName, CancellationToken cancellationToken)
-    {
-        await EnsureAvailableAsync(cancellationToken);
-        Directory.CreateDirectory(outputDirectory);
-        var outputTemplate = Path.Combine(outputDirectory, fileBaseName + ".%(ext)s");
-        var args = new List<string>
-        {
-            "-f", "bestaudio/best",
-            "-x", "--audio-format", "wav",
-            "-o", outputTemplate,
-            "--no-playlist",
-            "--no-warnings",
-            "--force-overwrites",
-            pageUrl
-        };
-        AppendCommonArgs(args);
-        // wav 提取 = 下载 + ffmpeg 解码，时长按下载配置上限放宽（下限 180s 保底）。
-        var timeout = TimeSpan.FromSeconds(Math.Max(180, options.Value.Download.TimeoutSeconds));
-        var result = await RunProcessAsync(args, timeout, cancellationToken);
-        var expected = Path.Combine(outputDirectory, fileBaseName + ".wav");
-        if (result.ExitCode == 0 && File.Exists(expected))
-            return expected;
-        // 兜底：个别场景 yt-dlp 输出扩展名可能与预期不一致，按文件名主干扫描实际产物。
-        var produced = Directory.EnumerateFiles(outputDirectory, fileBaseName + ".*")
-            .FirstOrDefault(path => !path.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
-                && !path.EndsWith(".ytdl", StringComparison.OrdinalIgnoreCase));
-        if (result.ExitCode == 0 && produced is not null)
-            return produced;
-        throw new SourceUnavailableException(MapProcessError(result.StdErr));
-    }
-
-    /// <summary>
     /// 抓取歌单（播放列表）元数据：--flat-playlist --dump-single-json 一次性输出整个歌单的 JSON。
     /// 返回歌单标题与条目列表；失败抛 <see cref="SourceUnavailableException"/>。
     /// </summary>
@@ -199,6 +118,7 @@ public sealed class YtDlpBridge(
             playlistUrl,
             "--flat-playlist",
             "--dump-single-json",
+            "--skip-download",
             "--no-warnings",
             "--ignore-errors"
         };
@@ -238,7 +158,7 @@ public sealed class YtDlpBridge(
         }
     }
 
-    /// <summary>按配置向参数列表追加通用参数：cookies 文件（YouTube 风控）与 JS 运行时（YouTube 签名解密必需）。</summary>
+    /// <summary>追加歌单解析的代理、可选 cookies 与 JS 运行时配置。</summary>
     private void AppendCommonArgs(List<string> args)
     {
         // 代理（国内访问 YouTube 可能需要）：配置后所有 yt-dlp 调用统一走代理
@@ -257,23 +177,6 @@ public sealed class YtDlpBridge(
         // YouTube 的 n-challenge/签名解密依赖外部 JS 运行时（exe 已内置 ejs 求解器，运行时需显式启用）。
         if (!string.IsNullOrWhiteSpace(options.Value.YtDlp.JsRuntimes))
             args.AddRange(["--js-runtimes", options.Value.YtDlp.JsRuntimes]);
-        // YouTube CDN 直链 403 需要 PO Token：bgutil 插件 + 本地 node 脚本按需生成（无常驻服务）。
-        // 两个目录任一缺失即整体跳过（未部署时优雅降级）。
-        var yt = options.Value.YtDlp;
-        if (!string.IsNullOrWhiteSpace(yt.PotPluginDir) && !string.IsNullOrWhiteSpace(yt.PotServerHome))
-        {
-            var pluginDir = Path.IsPathRooted(yt.PotPluginDir) ? yt.PotPluginDir : Path.GetFullPath(yt.PotPluginDir, environment.ContentRootPath);
-            var serverHome = Path.IsPathRooted(yt.PotServerHome) ? yt.PotServerHome : Path.GetFullPath(yt.PotServerHome, environment.ContentRootPath);
-            if (Directory.Exists(pluginDir) && Directory.Exists(serverHome))
-            {
-                args.AddRange(["--plugin-dirs", pluginDir]);
-                args.AddRange(["--extractor-args", $"youtubepot-bgutilscript:server_home={serverHome}"]);
-            }
-        }
-        // player_client 必须作为独立的 --extractor-args 传递（同一串里分号拼接会被吞掉）。
-        // mweb 客户端会触发 gvs POT 流程（默认客户端集不触发，CDN 必然 403）。
-        if (!string.IsNullOrWhiteSpace(yt.PlayerClients))
-            args.AddRange(["--extractor-args", $"youtube:player_client={yt.PlayerClients}"]);
     }
 
     /// <summary>运行 yt-dlp 子进程：参数列表传递（无 shell 注入面），stdout/stderr 全量捕获，取消/超时即杀进程。</summary>
@@ -355,20 +258,7 @@ public sealed class YtDlpBridge(
             : $"The source download helper failed: {tail}";
     }
 
-    /// <summary>逐行解析 --dump-json 输出为条目列表；坏行跳过。</summary>
-    private static List<YtDlpEntry> ParseEntryLines(string stdOut)
-    {
-        var entries = new List<YtDlpEntry>();
-        foreach (var line in stdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var entry = ParseEntry(line);
-            if (entry is not null)
-                entries.Add(entry);
-        }
-        return entries;
-    }
-
-    /// <summary>解析单行 JSON 为统一条目；缺 id 或 title 时返回 null。字段兼容 flat 与完整两种模式。</summary>
+    /// <summary>解析单行 JSON 为统一条目；无效条目跳过。</summary>
     private static YtDlpEntry? ParseEntry(string line)
     {
         try

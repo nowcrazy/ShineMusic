@@ -33,7 +33,7 @@ public static class ImportLyrics
         // The resolver receives the retained original as EmbeddedLyrics. A defensive equality
         // check also prevents a stale or alternate match from attaching a translation to it.
         if (!string.IsNullOrWhiteSpace(item.Lyrics) &&
-            string.Equals(Normalize(item.Lyrics), Normalize(match.Content), StringComparison.Ordinal) &&
+            SameOriginal(item.Lyrics, match.Content) &&
             string.IsNullOrWhiteSpace(item.TranslatedLyrics) && !MetadataMerge.Locked(item, "translatedLyrics") &&
             !string.IsNullOrWhiteSpace(match.TranslatedContent))
         {
@@ -75,6 +75,9 @@ public static class ImportLyrics
             });
         return result;
     }
+
+    internal static bool SameOriginal(string left, string right) =>
+        string.Equals(Normalize(left), Normalize(right), StringComparison.Ordinal);
 
     private static string Normalize(string content) => content.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
     private static string Format(string content) => Regex.IsMatch(content, @"\[\d+:[0-5]\d(?:[.:]\d{1,3})?\]")

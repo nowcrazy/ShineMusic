@@ -1,7 +1,8 @@
-/** Web 后台共用的单例播放器。音频通过会话边界下载，不在 URL 中携带令牌。 */
+/** Web 后台单例播放器。会话只用于换取短时曲目票据，浏览器直接按需加载音频。 */
 import { reactive, readonly } from 'vue'
 import type { Track } from '@/types/music'
-import { assertSessionRevisionCurrent, captureSessionRevision, fetchWithSession } from './http'
+import { assertSessionRevisionCurrent, captureSessionRevision, fetchWithSession, readJsonResponse } from './http'
+import { contract } from '@/types/api.validation.generated'
 
 export type PlayMode = 'order' | 'shuffle' | 'one'
 const state = reactive({
@@ -16,15 +17,22 @@ const state = reactive({
   errorMessage: '',
   playMode: 'order' as PlayMode,
 })
+const playbackTicketContract = contract.object<{ ticket: string; expiresInSeconds: number }>({
+  ticket: { contract: contract.string },
+  expiresInSeconds: { contract: contract.number },
+})
 let audio: HTMLAudioElement | null = null
-let objectUrl: string | null = null
 let controller: AbortController | null = null
 let generation = 0
 let wantsPlayback = false
 let playAttempt = 0
+let renewAt = 0
+let compatible = false
+let awaitingMetadata = false
 
 function releaseMedia() {
   controller?.abort()
+  awaitingMetadata = false
   ++playAttempt
   controller = null
   if (audio) {
@@ -36,8 +44,6 @@ function releaseMedia() {
     audio.load()
     audio = null
   }
-  if (objectUrl) URL.revokeObjectURL(objectUrl)
-  objectUrl = null
 }
 function fail(error: unknown) {
   wantsPlayback = false
@@ -56,44 +62,65 @@ async function startAudio(element: HTMLAudioElement, attempt: number) {
     state.isPlaying = true
     state.isLoading = false
   } catch (error) {
-    if (attempt === generation && element === audio && playback === playAttempt && wantsPlayback) fail(error)
+    if (attempt !== generation || element !== audio || playback !== playAttempt || !wantsPlayback) return
+    // A media failure also rejects play(). Only one of these events may switch the source.
+    if (element.error || (error as Error)?.name === 'NotSupportedError') recoverMedia(element.error?.code ?? 4)
+    else fail(error)
   }
 }
-async function loadTrack(track: Track, position = 0) {
+function recoverMedia(code?: number) {
+  const track = state.currentTrack
+  if (track && wantsPlayback) {
+    if (Date.now() >= renewAt) return void loadTrack(track, compatible)
+    if (!compatible && (code === 3 || code === 4)) return void loadTrack(track, true)
+  }
+  fail(new Error('音频无法解码或播放，请重试'))
+}
+async function loadTrack(track: Track, useAac = false, autoplay = true) {
   const attempt = ++generation
   const revision = captureSessionRevision()
   releaseMedia()
+  awaitingMetadata = true
   const request = new AbortController()
   controller = request
   state.audioError = false
   state.errorMessage = ''
   state.isLoading = true
   state.isPlaying = false
-  wantsPlayback = true
+  wantsPlayback = autoplay
+  compatible = useAac
   try {
-    // Request a browser-compatible representation; the server keeps original downloads separate.
-    const url = new URL(track.audioUrl, window.location.origin)
-    url.searchParams.set('format', 'aac')
-    const response = await fetchWithSession(url.toString(), { signal: request.signal, redirect: 'error' }, revision)
-    if (!response.ok) throw new Error(`音频加载失败（HTTP ${response.status}）`)
-    if (!response.headers.get('Content-Type')?.toLowerCase().startsWith('audio/'))
-      throw new Error('服务器未返回可播放的音频')
-    const blob = await response.blob()
+    const streamUrl = new URL(track.audioUrl, window.location.origin)
+    streamUrl.search = ''
+    streamUrl.hash = ''
+    if (streamUrl.pathname !== `/api/v1/tracks/${encodeURIComponent(track.id)}/stream`)
+      throw new Error('音频播放地址无效')
+    const ticketUrl = new URL('playback-ticket', streamUrl)
+    const ticketResponse = await fetchWithSession(ticketUrl.toString(), {
+      method: 'POST', signal: request.signal, redirect: 'error',
+    }, revision)
+    const ticket = await readJsonResponse(ticketResponse, playbackTicketContract, revision)
     assertSessionRevisionCurrent(revision)
     if (attempt !== generation) return
-    if (!blob.size) throw new Error('音频文件为空')
+    if (!ticket.ticket.trim() || ticket.expiresInSeconds <= 0) throw new Error('播放授权已过期，请重试')
+    renewAt = Date.now() + ticket.expiresInSeconds * 1000
     controller = null
-    objectUrl = URL.createObjectURL(blob)
     const element = new Audio()
     audio = element
     const current = () => attempt === generation && audio === element
     element.preload = 'auto'
+    element.crossOrigin = 'anonymous'
     element.onloadedmetadata = () => {
       if (!current()) return
       if (Number.isFinite(element.duration) && element.duration > 0) state.duration = element.duration
-      if (position > 0) element.currentTime = Math.min(position, Math.max(0, state.duration - 0.1))
+      // The user may have moved the slider while the ticket or metadata was loading.
+      if (awaitingMetadata && state.currentTime > 0) {
+        if (state.duration > 0) state.currentTime = Math.min(state.currentTime, Math.max(0, state.duration - 0.1))
+        element.currentTime = state.currentTime
+      }
+      awaitingMetadata = false
     }
-    element.ontimeupdate = () => { if (current()) state.currentTime = element.currentTime || 0 }
+    element.ontimeupdate = () => { if (current() && !awaitingMetadata) state.currentTime = element.currentTime || 0 }
     element.onplaying = () => {
       if (!current()) return
       if (!wantsPlayback) { element.pause(); return }
@@ -101,16 +128,18 @@ async function loadTrack(track: Track, position = 0) {
       state.isLoading = false
     }
     element.onpause = () => {
-      if (!current() || !element.paused) return
+      if (!current() || !element.paused || element.error) return
       wantsPlayback = false
       ++playAttempt
       state.isPlaying = false
       state.isLoading = false
     }
     element.onwaiting = () => { if (current() && wantsPlayback) state.isLoading = true }
-    element.onerror = () => { if (current()) fail(new Error('音频无法解码或播放，请重试')) }
+    element.onerror = () => { if (current()) recoverMedia(element.error?.code) }
     element.onended = () => { if (current()) handleEnded() }
-    element.src = objectUrl
+    if (useAac) streamUrl.searchParams.set('format', 'aac')
+    streamUrl.searchParams.set('ticket', ticket.ticket)
+    element.src = streamUrl.toString()
     if (wantsPlayback) await startAudio(element, attempt)
     else state.isLoading = false
   } catch (error) {
@@ -160,13 +189,12 @@ export function togglePlayback() {
     return
   }
   wantsPlayback = true
-  if (!audio || state.audioError) {
-    void loadTrack(track, state.currentTime)
+  const replay = state.duration > 0 && state.currentTime >= state.duration - 0.1
+  if (replay) state.currentTime = 0
+  if (!audio || state.audioError || Date.now() >= renewAt) {
+    void loadTrack(track, compatible)
   } else {
-    if (state.duration > 0 && state.currentTime >= state.duration - 0.1) {
-      audio.currentTime = 0
-      state.currentTime = 0
-    }
+    if (replay && !awaitingMetadata) audio.currentTime = 0
     void startAudio(audio, generation)
   }
 }
@@ -179,7 +207,9 @@ function handleEnded() {
   state.isLoading = false
   wantsPlayback = false
   if (state.playMode === 'one') {
-    if (audio) { audio.currentTime = 0; state.currentTime = 0; wantsPlayback = true; void startAudio(audio, generation) }
+    state.currentTime = 0
+    if (state.currentTrack && Date.now() >= renewAt) void loadTrack(state.currentTrack, compatible)
+    else if (audio) { audio.currentTime = 0; wantsPlayback = true; void startAudio(audio, generation) }
   } else if (state.playMode === 'shuffle' && state.queue.length > 1) {
     playFromQueue(randomOtherIndex())
   } else if (state.queueIndex < state.queue.length - 1) {
@@ -204,8 +234,18 @@ export function setPlayMode(mode: PlayMode): void {
   state.playMode = mode
 }
 export function seek(seconds: number) {
-  if (!audio || !Number.isFinite(seconds) || state.duration <= 0) return
+  if (!state.currentTrack || !Number.isFinite(seconds) || state.duration <= 0) return
   const value = Math.max(0, Math.min(seconds, state.duration))
+  if (awaitingMetadata) {
+    state.currentTime = value
+    return
+  }
+  if (!audio) return
+  if (Date.now() >= renewAt) {
+    state.currentTime = value
+    void loadTrack(state.currentTrack, compatible, wantsPlayback)
+    return
+  }
   try { audio.currentTime = value; state.currentTime = value } catch { /* 元数据未就绪时保持当前进度。 */ }
 }
 export function stopPlayback() {

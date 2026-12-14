@@ -41,7 +41,7 @@ async function load() {
   loading.value = true
   loadError.value = false
   try {
-    const result = await getDailyRecommendations()
+    const result = await getDailyRecommendations(undefined, true)
     tracks.value = result.tracks
     personalized.value = result.personalized
     dateLabel.value = formatDate(result.date)

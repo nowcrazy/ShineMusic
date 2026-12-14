@@ -182,6 +182,13 @@ public sealed class ApiBusinessScenarioTests : IClassFixture<ApiTestHost>
         _host.Db.Insertable(artist).ExecuteCommand();
         _host.Db.Insertable(track).ExecuteCommand();
         _host.Db.Insertable(new TrackArtist { TrackId = track.Id, ArtistId = artist.Id }).ExecuteCommand();
+        var audioKey = $"{track.Id:N}.flac";
+        await File.WriteAllBytesAsync(Path.Combine(_host.TemporaryRoot, "library", audioKey), "fLaC"u8.ToArray());
+        _host.Db.Insertable(new MediaAsset
+        {
+            TrackId = track.Id, StorageKey = audioKey, ContentHash = track.Id.ToString("N"),
+            Codec = "flac", Container = "flac", IsPublished = true, IsPrimary = true, IsOriginal = true
+        }).ExecuteCommand();
         _host.PlaylistParser.Result = new ParsedPlaylist("Deterministic API playlist", null, null,
             [new ParsedPlaylistTrack(track.Title, [artist.Name], null, 180_000, "known-track", "https://playlist.test/track/known")]);
         const string url = "https://playlist.test/fixture";

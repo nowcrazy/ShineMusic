@@ -32,6 +32,11 @@ function h5Source(source) {
   }).join('\n')
 }
 
+const batchModule = { exports: {} }
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/utils/import-upload-batches.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+}).outputText, { module: batchModule, exports: batchModule.exports })
+
 const originalItem = (id = 'item-1') => ({
   id, status: 'pending_review', metadata: {
     title: 'Song', artists: ['Artist'], albumTitle: null, trackNumber: null,
@@ -51,20 +56,42 @@ function formHarness(web = false) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText
   const requests = []
+  const uploadedBatches = []
   const notices = []
+  const enrichCalls = []
+  let enrichResult = null
   let uploaded = null
   let uploadResult
+  let failBatch = 0
+  let batchCalls = 0
+  let contextRevision = 0
+  let switchAfterBatch = 0
   const services = {
     ImportItemStatus: {
       Published: 'published', Rejected: 'rejected', IdentityRejected: 'identity_rejected',
       ProcessingFailed: 'processing_failed', PendingPublication: 'pending_publication', ReadyToPublish: 'ready_to_publish',
     },
     getPreviewUrl: () => '',
+    getImportBatches: async () => ({ items: [] }),
+    uploadImportFiles: async files => {
+      batchCalls++
+      if (batchCalls === failBatch) throw new Error('connection interrupted')
+      uploadedBatches.push(files.map(file => ({ ...file })))
+      if (batchCalls === switchAfterBatch) contextRevision++
+      return { items: files.filter(file => !/\.(lrc|txt)$/i.test(file.name)).map(() => originalItem()) }
+    },
     uploadLyricsFile: async () => uploadResult,
     updateImportItem: async (id, update) => {
       requests.push({ id, update: JSON.parse(JSON.stringify(update)) })
       return { ...originalItem(id), metadata: { ...originalItem(id).metadata, ...update } }
     },
+    enrichImportItem: async id => {
+      enrichCalls.push(id)
+      return enrichResult ?? { item: originalItem(id), filled: [], diagnosis: null }
+    },
+    rematchPublishImportItems: async () => ({ total: 1, success: 0, items: [{
+      itemId: 'item-1', displayName: 'Song.flac', published: false, error: 'score_below_threshold', diagnosis: null,
+    }] }),
   }
   const deps = {
     vue: { ...vue, onMounted() {}, onUnmounted() {} },
@@ -73,15 +100,18 @@ function formHarness(web = false) {
     'lucide-vue-next': {}, '@element-plus/icons-vue': {},
     'element-plus': {
       ElMessage: Object.fromEntries(['success', 'warning', 'error'].map(kind => [kind, value => notices.push(value)])),
-      ElMessageBox: {},
+      ElMessageBox: { confirm: async () => true },
     },
     '@/services/admin-import': services,
     '@/constants/region-category': regionCategoryModule.exports,
     '@/services/admin-source-download': {}, '@/components/UnmatchedTracksDialog.vue': { default: {} },
     '@/services/session': { isAdmin: vue.ref(true) },
-    '@/services/http': { ApiError: class extends Error {} },
+    '@/services/http': {
+      ApiError: class extends Error {}, captureApiContext: () => ({ revision: contextRevision }),
+      assertApiContextCurrent(context) { if (context.revision !== contextRevision) throw new Error('context changed') },
+    },
     '@/services/errors': { ErrorCodes: {}, describeError: (_error, fallback) => fallback },
-    '@/utils/app-file-picker': {}, '@/utils/format': {},
+    '@/utils/import-upload-batches': batchModule.exports, '@/utils/app-file-picker': {}, '@/utils/format': {},
   }
   const module = { exports: {} }
   vm.runInNewContext(code, {
@@ -100,8 +130,10 @@ function formHarness(web = false) {
     },
     uni: {
       showToast: ({ title }) => notices.push(title),
+      showModal: options => options.success({ confirm: true }),
       chooseFile: options => { uploaded = options.success({ tempFiles: [{ path: '/picked/new.lrc' }] }) },
     },
+    File: class File {},
     setTimeout, clearTimeout, setInterval, clearInterval,
   }, { filename })
   const api = module.exports.default.setup({}, { expose() {} })
@@ -109,10 +141,135 @@ function formHarness(web = false) {
   if (web) api.openReview(item)
   else { api.batches.value = [{ items: [item] }]; api.selectItem(item) }
   return {
-    api, requests, notices,
+    api, requests, notices, uploadedBatches,
+    root: module.exports,
+    enrichCalls,
+    setEnrichResult(result) { enrichResult = result },
+    failBatch(number) { failBatch = number },
+    switchAfterBatch(number) { switchAfterBatch = number },
     async uploadOriginal(result) { uploadResult = result; api.handleUploadLyrics(); await uploaded },
   }
 }
+
+for (const web of [false, true]) {
+  test(`${web ? 'Web' : 'App'} enrichment surfaces per-item diagnosis without auto-publishing`, async () => {
+    const h = formHarness(web)
+    const item = originalItem()
+    const diagnosis = {
+      localReason: 'ambiguous', audioStatus: 'playable', filled: ['album'], missing: ['artwork'],
+      skipped: ['lyrics_manual_lock'], sources: ['iTunes'], candidates: ['track-a'],
+      beforeScore: 42, afterScore: 59, action: 'pending_review',
+    }
+    h.setEnrichResult({ item, filled: ['album'], diagnosis })
+    if (web) h.api.openReview(item)
+    else { h.api.batches.value = [{ items: [item] }]; h.api.selectItem(item) }
+
+    if (web) await h.api.enrich()
+    else await h.api.handleEnrich()
+
+    const result = h.api.currentDiagnosis.value ?? (web ? h.api.current?.diagnosis : h.api.selectedItem?.diagnosis)
+    assert.deepEqual(h.enrichCalls, ['item-1'])
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), diagnosis)
+    assert.equal(h.requests.length, 0)
+    const stored = web ? h.api.current.value : h.api.selectedItem.value
+    assert.equal(stored.id, 'item-1')
+  })
+
+  test(`${web ? 'Web' : 'App'} rematch report keeps diagnosis visible`, async () => {
+    const h = formHarness(web)
+    if (web) await h.api.handleRematchPublish()
+    else {
+      await h.api.handleRematchPublish()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+    const result = h.api.rematchResult.value
+    assert.equal(result.total, 1)
+    assert.equal(result.items[0].diagnosis, null)
+    assert.equal(result.items[0].error, 'score_below_threshold')
+    assert.equal(h.requests.length, 0)
+  })
+}
+
+test('native admin upload keeps audio and same-name lyrics together in one batch', async () => {
+  const h = formHarness()
+  const files = [
+    { name: '刘诗诗 - 等你的季节.flac', path: '/cache/audio-1', size: 70000000 },
+    { name: '刘诗诗 - 等你的季节.lrc', path: '/cache/lyrics-1', size: 2000 },
+    { name: '郁可唯 - 茶汤.flac', path: '/cache/audio-2', size: 70000000 },
+    { name: '郁可唯 - 茶汤.txt', path: '/cache/lyrics-2', size: 2000 },
+  ]
+  await h.api.doUpload(files)
+  assert.deepEqual(JSON.parse(JSON.stringify(h.uploadedBatches)), [files])
+  assert.equal(h.api.uploading.value, false)
+})
+
+test('20 large songs split into ten-song requests and retry excludes successful batches', async () => {
+  const h = formHarness()
+  const files = Array.from({ length: 20 }, (_, index) => [
+    { name: `Artist - Song ${index}.flac`, path: `/cache/${index}.flac`, size: 70 * 1024 ** 2 },
+    { name: `Artist - Song ${index}.lrc`, path: `/cache/${index}.lrc`, size: 2000 },
+  ]).flat()
+  h.failBatch(2)
+  await h.api.doUpload(files)
+  assert.equal(h.uploadedBatches.length, 1)
+  assert.equal(h.uploadedBatches[0].length, 20)
+  assert.equal(h.api.retryUploadFiles.value.length, 20)
+  await h.api.doUpload(h.api.retryUploadFiles.value)
+  assert.equal(h.uploadedBatches.length, 2)
+  assert.equal(h.uploadedBatches[1][0].name, 'Artist - Song 10.flac')
+  assert.equal(h.api.retryUploadFiles.value.length, 0)
+})
+
+test('planner enforces bytes and rejects ambiguous, oversized and orphan sidecars', () => {
+  const { planImportUploadBatches: plan, IMPORT_BATCH_MAX_BYTES: max } = batchModule.exports
+  const files = Array.from({ length: 6 }, (_, index) => ({ name: `song${index}.flac`, size: 200 * 1024 ** 2 }))
+  assert.equal(plan(files).length, 2)
+  assert.throws(() => plan([{ name: 'a.flac', size: 1 }, { name: 'A.mp3', size: 1 }]), /uploadBatchAmbiguous/)
+  assert.throws(() => plan([{ name: 'a.flac', size: 1 }, { name: 'a.lrc', size: 1 }, { name: 'a.txt', size: 1 }]), /uploadBatchAmbiguous/)
+  assert.throws(() => plan([{ name: 'a.flac', size: max }, { name: 'a.lrc', size: 1 }]), /uploadBatchTooLarge/)
+  assert.throws(() => plan([{ name: 'a.lrc', size: 1 }]), /uploadBatchUnmatchedLyrics/)
+  assert.throws(() => plan([{ name: 'a.flac', size: 250 * 1024 ** 2 + 1 }]), /uploadBatchTooLarge/)
+  assert.throws(() => plan([{ name: 'a.flac', size: 1 }, { name: 'a.lrc', size: 512 * 1024 + 1 }]), /uploadBatchTooLarge/)
+  assert.throws(() => plan([{ name: 'a.flac', size: 0 }]), /uploadBatchInvalidSize/)
+  assert.equal(plan([{ name: ' a.flac', size: 1 }, { name: 'A.lrc', size: 1 }])[0].length, 2)
+})
+
+test('account change stops remaining requests and clears old-account retry files', async () => {
+  const h = formHarness()
+  h.switchAfterBatch(1)
+  await h.api.doUpload(Array.from({ length: 20 }, (_, index) => ({ name: `song${index}.flac`, path: `/cache/${index}`, size: 1 })))
+  assert.equal(h.uploadedBatches.length, 1)
+  assert.equal(h.api.retryUploadFiles.value.length, 0)
+  assert.equal(h.api.uploadProgress.value, '')
+})
+
+test('Android cache isolation preserves matching multipart filenames', () => {
+  const filename = fileURLToPath(new URL('../src/utils/app-file-picker.ts', import.meta.url))
+  const code = ts.transpileModule(fs.readFileSync(filename, 'utf8')
+    + '\nexport const testCopyUriToCache = copyUriToCache\n', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  class JavaFile { constructor(path) { this.path = path } }
+  class JavaOutput { constructor(path) { this.path = path } }
+  const module = { exports: {} }
+  const android = {
+    runtimeMainActivity: () => ({}),
+    importClass: name => name === 'java.io.File' ? JavaFile : name === 'java.io.FileOutputStream' ? JavaOutput : {},
+    invoke: (_target, method) => {
+      if (method === 'getExternalCacheDir') return {}
+      if (method === 'getAbsolutePath') return '/cache'
+      if (method === 'mkdirs') return true
+      if (method === 'openInputStream') return {}
+    },
+  }
+  vm.runInNewContext(code, { module, exports: module.exports, plus: { android }, setTimeout }, { filename })
+  const copy = module.exports.testCopyUriToCache
+  const audio = copy({}, {}, '刘诗诗 - 等你的季节.flac')
+  const lyrics = copy({}, {}, '刘诗诗 - 等你的季节.lrc')
+  assert.equal(audio.split('/').at(-1), '刘诗诗 - 等你的季节.flac')
+  assert.equal(lyrics.split('/').at(-1), '刘诗诗 - 等你的季节.lrc')
+  assert.notEqual(audio.slice(0, audio.lastIndexOf('/')), lyrics.slice(0, lyrics.lastIndexOf('/')))
+})
 
 test('uploading a changed original clears stale translation and preserves other draft metadata', async () => {
   const h = formHarness()

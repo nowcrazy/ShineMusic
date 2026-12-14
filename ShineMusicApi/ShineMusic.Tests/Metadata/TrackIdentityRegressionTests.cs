@@ -46,6 +46,22 @@ public sealed class TrackIdentityRegressionTests
     }
 
     [Fact]
+    public void Recording_match_requires_complete_artists_version_and_measured_duration_independently_of_release()
+    {
+        var original = new TrackIdentity("Song", ["A", "B"], 200000, "Original");
+        Assert.Equal(IdentityVerdict.Matched, TrackIdentityMatcher.EvaluateRecording(original,
+            original with { AlbumTitle = "Compilation", Artists = ["B", "A"] }).Verdict);
+        foreach (var other in new[]
+        {
+            original with { Artists = ["A"] }, original with { Artists = ["A", "C"] },
+            original with { DurationMs = null }, original with { Title = "Song (Inst.)" },
+            original with { Title = "Song - Live" }, original with { Title = "Song (Remastered)" },
+            original with { Title = "Song (Cover)" }
+        })
+            Assert.NotEqual(IdentityVerdict.Matched, TrackIdentityMatcher.EvaluateRecording(original, other).Verdict);
+    }
+
+    [Fact]
     public void ExpectedAlbumMustMatchWhenAvailable()
     {
         var expected = new TrackIdentity("晴天", ["周杰伦"], 269000, "叶惠美");

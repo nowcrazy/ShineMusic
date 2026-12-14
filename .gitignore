@@ -23,6 +23,7 @@
 **/.idea/
 **/.vscode/*
 !**/.vscode/extensions.json
+!/.vscode/settings.json
 **/.hbuilderx/
 *.user
 *.suo
@@ -35,6 +36,7 @@
 **/.env.local
 **/.env.*.local
 **/.env.app
+/deploy/*.env
 
 # ---------- 日志 ----------
 *.log
@@ -94,3 +96,8 @@ ShineMusicApp/package-lock.json
 
 # ---------- PI-Desktop 本地工作记录，不提交 ----------
 /.pi/
+
+# 本地音源研究归档、离线依赖和个人开发钩子
+/services/source-candidates/
+/.codex/hooks.json
+/scripts/codex-hooks/

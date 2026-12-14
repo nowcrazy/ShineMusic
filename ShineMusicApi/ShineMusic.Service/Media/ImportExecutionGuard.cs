@@ -7,7 +7,7 @@ namespace ShineMusic.Service;
 internal static class ImportExecutionGuard
 {
     internal static async Task LockAsync(ISqlSugarClient db, LibraryImportItem item, Guid? attemptId,
-        CancellationToken ct)
+        CancellationToken ct, bool isRematch = false)
     {
         var now = DateTime.UtcNow;
         var query = db.Updateable<LibraryImportItem>()
@@ -19,6 +19,10 @@ internal static class ImportExecutionGuard
             if (string.IsNullOrEmpty(workerId)) throw new Media.MediaLeaseLostException("import", item.Id);
             query = query.Where(row => row.WorkerId == workerId && row.AttemptId == ownedAttempt
                 && row.LeaseUntilUtc != null && row.LeaseUntilUtc > now);
+            if (isRematch)
+                query = query.Where(row => row.Status == LibraryImportItemStatuses.PendingReview
+                    && row.PublishedTrackId == null && !row.IsUserUpload
+                    && row.TranscodeStatus == "succeeded" && row.TranscodedStorageKey != null);
         }
         else
         {
@@ -33,7 +37,7 @@ internal static class ImportExecutionGuard
     }
 
     internal static async Task SaveAsync(ISqlSugarClient db, LibraryImportItem item, Guid? attemptId,
-        CancellationToken ct)
+        CancellationToken ct, bool isRematch = false)
     {
         var now = DateTime.UtcNow;
         var query = db.Updateable(item)
@@ -45,6 +49,10 @@ internal static class ImportExecutionGuard
             if (string.IsNullOrEmpty(workerId)) throw new Media.MediaLeaseLostException("import", item.Id);
             query = query.Where(row => row.WorkerId == workerId && row.AttemptId == ownedAttempt
                 && row.LeaseUntilUtc != null && row.LeaseUntilUtc > now);
+            if (isRematch)
+                query = query.Where(row => row.Status == LibraryImportItemStatuses.PendingReview
+                    && row.PublishedTrackId == null && !row.IsUserUpload
+                    && row.TranscodeStatus == "succeeded" && row.TranscodedStorageKey != null);
         }
         else
         {

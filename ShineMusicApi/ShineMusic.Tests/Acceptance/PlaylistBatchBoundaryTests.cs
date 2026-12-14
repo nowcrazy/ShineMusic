@@ -27,7 +27,7 @@ public sealed class PlaylistBatchBoundaryTests
         Assert.Equal(catalog.Select(track => (Guid?)track.Id), preview.Tracks.Select(track => track.MatchedTrackId));
         // 401 distinct titles and candidate IDs require two queries each;
         // the shared album requires one. No legacy per-row comparison runs.
-        Assert.Equal(5, selects);
+        Assert.Equal(5 + 2 + 2, selects); // two mapping batches, two published-asset batches.
 
         var importPlaylist = new ParsedPlaylist("write boundary", null, null,
             catalog.Take(51).Select((track, index) => PlaylistBatchTestData.Input(track.Title, "known-" + index))

@@ -32,6 +32,7 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
     public LadderProvider Primary { get; } = new("qq");
     public List<IMusicSourceProvider> Legacy { get; } = [];
     public List<FakeV2Provider> SearchProviders { get; } = [];
+    public List<IMusicProvider> IndependentProviders { get; } = [];
     private readonly ServiceProvider _leaseServices;
     private readonly PostgresTestDatabase _database;
 
@@ -44,6 +45,7 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
         Db.CodeFirst.InitTables<ExternalDownloadTask, LibraryImportBatch, LibraryImportItem, MediaAsset, MessageOutboxEntry>();
         Db.CodeFirst.InitTables<MessageDeadLetter>();
         Db.CodeFirst.InitTables<LibraryWorkflowReview>();
+        Db.CodeFirst.InitTables<CatalogMapping>();
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<MediaWorkerIdentity>();
@@ -60,7 +62,8 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
 
     public ISearchAggregator Aggregator()
     {
-        var (registry, _, orchestrator) = FrameworkFixtures.Build(Options, SearchProviders.ToArray());
+        var (registry, _, orchestrator) = FrameworkFixtures.Build(Options,
+            SearchProviders.Cast<IMusicProvider>().Concat(IndependentProviders).ToArray());
         return new SearchAggregator(orchestrator, registry, Legacy);
     }
 
@@ -68,7 +71,8 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
     {
         var wrapped = Microsoft.Extensions.Options.Options.Create(Options);
         var health = new ProviderHealthTracker();
-        var adapters = Legacy.Select(provider => new AcceptanceAdapter(provider, wrapped)).ToArray();
+        var adapters = Legacy.Select(provider => AcceptanceAdapter.Create(provider, wrapped))
+            .Concat(IndependentProviders).ToArray();
         var registry = new ProviderRegistry(adapters, wrapped, health);
         var orchestrator = new ProviderOrchestrator(registry, health, wrapped, NullLogger<ProviderOrchestrator>.Instance);
         return new ProviderAccessService(registry, orchestrator, health, Legacy, NullLogger<ProviderAccessService>.Instance);
@@ -124,13 +128,47 @@ internal sealed class SourceDownloadAcceptanceFixture : IDisposable
     }
 }
 
-internal sealed class AcceptanceAdapter(IMusicSourceProvider legacy, IOptions<SourceDownloadOptions> options)
-    : ShineMusic.Service.SourceProviders.Adapters.LegacySourceProviderAdapter(legacy, options)
+internal class AcceptanceAdapter(IMusicSourceProvider legacy, IOptions<SourceDownloadOptions> options)
+    : ShineMusic.Service.SourceProviders.Adapters.LegacySourceProviderAdapter(legacy, options), IQualityLadderProvider
 {
+    public static IMusicProvider Create(IMusicSourceProvider source, IOptions<SourceDownloadOptions> options) => source switch
+    {
+        ILazySourceDownloadProvider => new LazyAcceptanceAdapter(source, options),
+        ISourceFileDownloader => new FileAcceptanceAdapter(source, options),
+        _ => new AcceptanceAdapter(source, options),
+    };
+
     public override bool UsesVerifiedCapabilities => false;
     public override IReadOnlyList<ProviderCapabilityDescriptor> DeclaredCapabilities => FrameworkFixtures.AllCapabilities();
     public override Task<DownloadResult> DownloadAsync(DownloadRequest request, CancellationToken cancellationToken = default) =>
         throw new InvalidOperationException("下载任务应继续使用生产文件流水线。");
+
+    public async Task<IReadOnlyList<SourceDownloadInfo>> ResolveDownloadCandidatesAsync(string id, CancellationToken token) =>
+        Legacy is IQualityLadderProvider ladder
+            ? await ladder.ResolveDownloadCandidatesAsync(id, token)
+            : [await Legacy.ResolveDownloadAsync(id, token)];
+}
+
+internal sealed class LazyAcceptanceAdapter(IMusicSourceProvider legacy, IOptions<SourceDownloadOptions> options)
+    : AcceptanceAdapter(legacy, options), ILazySourceDownloadProvider
+{
+    public IAsyncEnumerable<SourceDownloadInfo> ResolveDownloadCandidatesLazilyAsync(
+        string id, IReadOnlyList<AudioQualityLevel> qualities, CancellationToken token) =>
+        ((ILazySourceDownloadProvider)Legacy).ResolveDownloadCandidatesLazilyAsync(id, qualities, token);
+
+    public IAsyncEnumerable<SourceDownloadInfo> ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(
+        string id, IReadOnlyList<AudioQualityLevel> qualities, Action<AudioUrlResolveDiagnostic> diagnostic, CancellationToken token) =>
+        ((ILazySourceDownloadProvider)Legacy).ResolveDownloadCandidatesLazilyWithDiagnosticsAsync(id, qualities, diagnostic, token);
+
+    public Task<SourceDownloadInfo?> RefreshDownloadAsync(string id, SourceDownloadInfo previous, CancellationToken token) =>
+        ((ILazySourceDownloadProvider)Legacy).RefreshDownloadAsync(id, previous, token);
+}
+
+internal sealed class FileAcceptanceAdapter(IMusicSourceProvider legacy, IOptions<SourceDownloadOptions> options)
+    : AcceptanceAdapter(legacy, options), ISourceFileDownloader
+{
+    public Task<SourceFileDownload> DownloadToFileAsync(string id, string directory, string name, CancellationToken token) =>
+        ((ISourceFileDownloader)Legacy).DownloadToFileAsync(id, directory, name, token);
 }
 
 internal sealed class RecordingBus : IRabbitMessageBus

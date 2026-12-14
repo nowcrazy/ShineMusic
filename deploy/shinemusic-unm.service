@@ -1,0 +1,20 @@
+[Unit]
+Description=ShineMusic UNM playback resolver
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=shinemusic
+Group=shinemusic
+UMask=0077
+WorkingDirectory=/opt/shinemusic/current/services/unm-playback
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server.mjs
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target

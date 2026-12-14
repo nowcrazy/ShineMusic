@@ -113,7 +113,7 @@ public sealed class ProviderRegistry
 
     private ProviderDescriptor BuildDescriptor(IMusicProvider provider)
     {
-        var policy = PolicyFor(provider.ProviderName);
+        var policy = PolicyFor(provider);
         var configEnabled = _options.ProviderFramework.Enabled
                             && provider.IsConfigEnabled
                             && policy.Enabled;
@@ -130,15 +130,29 @@ public sealed class ProviderRegistry
             configEnabled,
             policy.SearchEnabled,
             policy.DownloadEnabled,
-            provider.DeclaredCapabilities,
+            provider.DeclaredCapabilities.Where(capability => Implements(provider, capability.Capability)).ToArray(),
             reason,
-            policy.MetadataEnabled);
+            policy.MetadataEnabled,
+            string.IsNullOrWhiteSpace(provider.TrackIdNamespace) ? provider.ProviderName : provider.TrackIdNamespace.Trim());
     }
 
-    private SourceProviderPolicyOptions PolicyFor(string providerName) =>
-        _options.ProviderFramework.Providers.TryGetValue(providerName, out var policy) && policy is not null
+    private static bool Implements(IMusicProvider provider, ProviderCapability capability) => capability switch
+    {
+        ProviderCapability.Search => provider is IMusicSearchProvider,
+        ProviderCapability.Metadata => provider is IMusicMetadataProvider,
+        ProviderCapability.Resolve or ProviderCapability.Preview
+            or ProviderCapability.Download320 or ProviderCapability.DownloadLossless => provider is IMusicDownloadProvider,
+        _ => true,
+    };
+
+    private SourceProviderPolicyOptions PolicyFor(IMusicProvider provider) =>
+        _options.ProviderFramework.Providers.TryGetValue(provider.ProviderName, out var policy) && policy is not null
             ? policy
-            : new SourceProviderPolicyOptions();
+            : !string.IsNullOrWhiteSpace(provider.PolicyName)
+              && _options.ProviderFramework.Providers.TryGetValue(provider.PolicyName.Trim(), out var sharedPolicy)
+              && sharedPolicy is not null
+                ? sharedPolicy
+                : new SourceProviderPolicyOptions();
 
     private static bool CapabilitySwitch(ProviderDescriptor descriptor, ProviderCapability capability) =>
         capability switch

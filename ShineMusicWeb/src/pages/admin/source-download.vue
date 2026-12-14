@@ -4,6 +4,7 @@ import AdminPageHeader from '@/components/common/AdminPageHeader.vue'
 import AdminPagination from '@/components/common/AdminPagination.vue'
 import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 import SourceAttemptDiagnostics from '@/components/SourceAttemptDiagnostics.vue'
+import SourcePlaybackCachePanel from '@/components/SourcePlaybackCachePanel.vue'
 
 /**
  * 音源抓歌：按后端音源目录搜索并播放曲目，批量创建下载任务并查看历史结果。
@@ -731,6 +732,8 @@ onMounted(() => {
         <p :class="{ 'netease-login-error': neteaseLoginStatus === 'error' || neteaseLoginStatus === 'expired' }">{{ neteaseLoginMessage }}</p>
       </div>
     </section>
+
+    <SourcePlaybackCachePanel v-if="isAdmin" />
 
     <div class="panel">
       <div class="panel-title">搜索音源</div>

@@ -9,7 +9,8 @@ import { computed, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { useI18n } from 'vue-i18n'
 import { AlertCircle, Check, FileUp, ImageUp, Music, Plus, Search, ShieldCheck, Trash2 } from 'lucide-vue-next'
-import { createTrackLyric, deleteLyric, getAdminTracks, getTrackLyrics, updateAdminTrack, updateLyric } from '@/services/admin-catalog'
+import { applyCatalogMetadata, createTrackLyric, deleteLyric, getAdminTracks, getTrackLyrics, previewCatalogMetadata, rollbackCatalogMetadata, updateAdminTrack, updateLyric } from '@/services/admin-catalog'
+import type { ApiCatalogMetadataRow } from '@/types/api.generated'
 import { resolveUrl } from '@/services/http'
 import { describeError } from '@/services/errors'
 import { uploadArtwork } from '@/services/admin-artwork'
@@ -24,6 +25,17 @@ const query = ref('')
 const missingMetadata = ref(false) // 是否只看缺少元数据的曲目
 const loading = ref(false)
 const saving = ref(false)
+const metadataPreview = ref<ApiCatalogMetadataRow | null>(null)
+const metadataWorking = ref(false)
+const metadataRepairStatus = ref(false)
+const previewReady = computed(() => {
+  const row = metadataPreview.value
+  return !!row && !!row.version && ['preview', 'unchanged'].includes(row.status)
+})
+const canApplyMetadata = computed(() => previewReady.value && !!(metadataPreview.value?.changes.length ||
+  (metadataPreview.value?.canRepairStatus && metadataRepairStatus.value)))
+const canRollbackMetadata = computed(() => !!metadataPreview.value?.operationId &&
+  ['preview', 'unchanged', 'applied', 'already_applied'].includes(metadataPreview.value.status))
 const loadError = ref('')
 // —— 编辑表单字段（数字类以字符串承载，保存时再解析） ——
 const title = ref('')
@@ -296,6 +308,8 @@ async function loadLyrics(trackId: string) {
 /** 选中曲目时同时加载歌词 */
 function selectTrack(track: ApiTrack | null) {
   selectedId.value = track?.id ?? ''
+  metadataPreview.value = null
+  metadataRepairStatus.value = false
   title.value = track?.title ?? ''
   artists.value = track?.artists.map((artist) => artist.name).join(t('catalogAdmin.valueSeparator')) ?? ''
   regionCategory.value = track?.regionCategory ?? ''
@@ -306,6 +320,73 @@ function selectTrack(track: ApiTrack | null) {
   extensionMetadataText.value = JSON.stringify(track?.extensionMetadata ?? {}, null, 2)
   resetLyricForm()
   void loadLyrics(track?.id ?? '')
+}
+
+function maintenanceLabel(category: 'status' | 'issue' | 'field', code: string) {
+  const key = 'catalogAdmin.maintenance.' + category + '.' + code.replace(/^import\./, '')
+  const label = t(key)
+  return label === key ? code : label
+}
+
+async function previewMetadataMaintenance() {
+  const track = selectedTrack.value
+  if (!track || metadataWorking.value || saving.value || coverUploading.value) return
+  metadataWorking.value = true
+  metadataPreview.value = null
+  metadataRepairStatus.value = false
+  try {
+    const result = await previewCatalogMetadata({ trackIds: [track.id] })
+    if (selectedTrack.value?.id !== track.id) return
+    const row = result.items.find(entry => entry.trackId === track.id)
+    if (!row) throw new Error(t('catalogAdmin.maintenance.empty'))
+    metadataPreview.value = row
+  } catch (error) {
+    const key = 'catalogAdmin.maintenance.previewFailed'
+    uni.showToast({ title: describeError(error, t(key)), icon: 'none' })
+  } finally {
+    metadataWorking.value = false
+  }
+}
+
+async function confirmMaintenance(key: string) {
+  return new Promise<boolean>(resolve => uni.showModal({
+    title: t(key), content: t(key + 'Confirm'),
+    success: result => resolve(!!result.confirm), fail: () => resolve(false),
+  }))
+}
+
+async function writeMaintenance(action: 'apply' | 'rollback') {
+  const preview = metadataPreview.value
+  if (!preview || metadataWorking.value || saving.value || coverUploading.value ||
+      preview.trackId !== selectedTrack.value?.id ||
+      !(action === 'apply' ? canApplyMetadata.value : canRollbackMetadata.value)) return
+  const { trackId, version, operationId } = preview
+  const repairStatus = !!(preview.canRepairStatus && metadataRepairStatus.value)
+  metadataWorking.value = true
+  try {
+    if (!await confirmMaintenance('catalogAdmin.maintenance.' + action)) return
+    if (preview !== metadataPreview.value || selectedTrack.value?.id !== trackId) return
+    const result = action === 'apply'
+      ? await applyCatalogMetadata({ items: [{ trackId, version, repairStatus }] })
+      : await rollbackCatalogMetadata({ operationIds: [operationId!] })
+    const returned = result.items.find(entry => entry.trackId === trackId) ?? result.items.find(entry => entry.operationId === operationId)
+    const row = returned ? { ...returned, trackId, title: returned.title || preview.title } : null
+    if (selectedTrack.value?.id !== trackId) return
+    metadataPreview.value = row ?? null
+    metadataRepairStatus.value = false
+    if (!row) throw new Error(t('catalogAdmin.maintenance.empty'))
+    await loadTracks()
+    if (selectedId.value === trackId && selectedTrack.value) selectTrack(selectedTrack.value)
+    if (selectedTrack.value?.id === trackId) metadataPreview.value = row
+    uni.showToast({ title: ['applied', 'already_applied', 'rolled_back'].includes(row.status)
+      ? t('catalogAdmin.maintenance.status.' + row.status)
+      : maintenanceLabel('status', row.status), icon: ['applied', 'already_applied', 'rolled_back'].includes(row.status) ? 'success' : 'none' })
+  } catch (error) {
+    const key = 'catalogAdmin.maintenance.' + action + 'Failed'
+    uni.showToast({ title: describeError(error, t(key)), icon: 'none' })
+  } finally {
+    metadataWorking.value = false
+  }
 }
 
 /** 重置歌词表单为新增模式 */
@@ -451,6 +532,30 @@ async function removeLyric(lyric: ApiLyric) {
         <view class="editor-heading">
           <text class="editor-title">{{ $t('catalogAdmin.editTrackInfo') }}</text>
           <text class="editor-id">{{ selectedTrack.id }}</text>
+        </view>
+
+        <view class="metadata-maintenance">
+          <text class="lyric-title">{{ $t('catalogAdmin.maintenance.title') }}</text>
+          <text class="maintenance-hint">{{ $t('catalogAdmin.maintenance.hint') }}</text>
+          <view class="maintenance-button" :class="{ disabled: metadataWorking }" @tap="previewMetadataMaintenance">{{ metadataWorking ? $t('catalogAdmin.maintenance.loading') : $t('catalogAdmin.maintenance.preview') }}</view>
+          <view v-if="metadataPreview" class="maintenance-result" aria-live="polite">
+            <text class="maintenance-status">{{ maintenanceLabel('status', metadataPreview.status) }}</text>
+            <text>{{ $t('catalogAdmin.maintenance.score') }} {{ metadataPreview.originalScore ?? '—' }} → {{ metadataPreview.estimatedScore ?? '—' }}</text>
+            <text v-if="metadataPreview.sharedAlbumTracks">{{ $t('catalogAdmin.maintenance.sharedAlbum', { count: metadataPreview.sharedAlbumTracks }) }}</text>
+            <view v-for="change in metadataPreview.changes" :key="change.field" class="maintenance-change">
+              <text>{{ maintenanceLabel('field', change.field) }} · {{ change.before ?? '—' }} → {{ change.after ?? '—' }}</text>
+              <text class="maintenance-source">{{ change.source }}</text>
+            </view>
+            <text v-for="issue in metadataPreview.issues" :key="issue" class="maintenance-issue">{{ maintenanceLabel('issue', issue) }}</text>
+            <label v-if="previewReady && metadataPreview.canRepairStatus" class="maintenance-check" @tap="!metadataWorking && (metadataRepairStatus = !metadataRepairStatus)">
+              <view class="filter-check" :class="{ checked: metadataRepairStatus }"><Check v-if="metadataRepairStatus" :size="13" /></view>
+              <text>{{ $t('catalogAdmin.maintenance.repairStatus') }}</text>
+            </label>
+            <view class="maintenance-actions">
+              <view class="maintenance-button primary" :class="{ disabled: metadataWorking || (!canApplyMetadata) }" @tap="writeMaintenance('apply')">{{ $t('catalogAdmin.maintenance.apply') }}</view>
+              <view v-if="canRollbackMetadata" class="maintenance-button secondary" :class="{ disabled: metadataWorking }" @tap="writeMaintenance('rollback')">{{ $t('catalogAdmin.maintenance.rollback') }}</view>
+            </view>
+          </view>
         </view>
 
         <!-- 封面：展示当前封面并提供更换入口 -->
@@ -609,6 +714,19 @@ async function removeLyric(lyric: ApiLyric) {
 .track-meta { overflow: hidden; color: var(--sm-text-2); font-size: 15rpx; text-overflow: ellipsis; white-space: nowrap; }
 .track-length { flex: none; color: var(--sm-text-3); font-size: 14rpx; }
 .editor { padding: 22rpx; border: 1rpx solid var(--sm-border); border-radius: 14rpx; background: var(--sm-surface); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
+.metadata-maintenance { display: flex; flex-direction: column; gap: 10rpx; margin-bottom: 20rpx; padding: 18rpx; border: 1rpx solid var(--sm-border); border-radius: 12rpx; background: var(--sm-surface-2); }
+.maintenance-hint, .maintenance-source { color: var(--sm-text-3); font-size: 14rpx; line-height: 1.5; }
+.maintenance-button { display: flex; align-items: center; justify-content: center; min-height: 64rpx; padding: 0 18rpx; border-radius: 10rpx; background: var(--sm-surface-3); color: var(--sm-text); font-size: 24rpx; font-weight: 700; }
+.maintenance-button.primary { background: var(--sm-accent); color: var(--sm-accent-ink); }
+.maintenance-button.secondary { border: 1rpx solid var(--sm-border); background: transparent; }
+.maintenance-button.disabled { opacity: .5; }
+.maintenance-result { display: flex; flex-direction: column; gap: 8rpx; color: var(--sm-text-2); font-size: 24rpx; line-height: 1.55; overflow-wrap: anywhere; }
+.maintenance-status { color: var(--sm-accent); font-weight: 800; }
+.maintenance-change { display: flex; flex-direction: column; padding: 8rpx 0; border-bottom: 1rpx solid var(--sm-divider); }
+.maintenance-issue { color: var(--sm-warn); }
+.maintenance-check, .maintenance-actions { display: flex; align-items: center; gap: 10rpx; }
+.maintenance-actions { align-items: stretch; }
+.maintenance-actions .maintenance-button { flex: 1; }
 .editor-heading { display: flex; flex-direction: column; gap: 6rpx; padding-bottom: 14rpx; }
 .editor-title { color: var(--sm-text); font-size: 20rpx; font-weight: 800; }
 .editor-id { overflow: hidden; color: var(--sm-text-3); font-family: monospace; font-size: 12rpx; text-overflow: ellipsis; white-space: nowrap; }

@@ -1,10 +1,10 @@
 /** Explicit contracts for the App's import review response models. */
 import {
-  ApiImportPublicationRetryContract, ApiImportScoreBreakdownContract,
+  ApiImportDiagnosisContract, ApiImportPublicationRetryContract, ApiImportScoreBreakdownContract,
   contract, stringEnumContract,
 } from './api-contracts'
 import type {
-  BulkReviewItemResult, BulkReviewResult, ImportMetadata, ImportSourceFile,
+  BulkReviewItemResult, BulkReviewResult, EnrichResult, ImportMetadata, ImportSourceFile,
   ImportTranscode, LibraryImportBatch, LibraryImportItem, SongRequestMatch,
 } from './admin-import'
 
@@ -75,9 +75,10 @@ export const PublishImportItemContract = contract.object<{ trackId: string; stat
   trackId: { contract: contract.string },
   status: { contract: contract.string },
 })
-export const EnrichImportItemContract = contract.object<{ item: LibraryImportItem; filled: string[] }>({
+export const EnrichImportItemContract = contract.object<EnrichResult>({
   item: { contract: LibraryImportItemContract },
   filled: { contract: contract.array(contract.string) },
+  diagnosis: { contract: contract.nullable(ApiImportDiagnosisContract), optional: true },
 })
 const BulkReviewItemContract = contract.object<BulkReviewItemResult>({
   itemId: { contract: contract.string },

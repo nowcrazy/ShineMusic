@@ -73,7 +73,24 @@ public sealed class UserLibraryWorkflowService(
                 var asset = await OriginalAsync(existing.Id, ct);
                 var sameRecording = candidates.Count == 1 && await IsSameRecordingAsync(item, existing, ct);
                 var comparison = LibraryWorkflowPolicy.Compare(item, asset);
-                if (sameRecording && comparison is OriginalQualityComparison.Equal or OriginalQualityComparison.Worse)
+                if (sameRecording && comparison == OriginalQualityComparison.Equal
+                    && existing.OwnerUserId == ownerUserId && existing.PublishedAt is null
+                    && item.LyricsSource == LyricsSources.Sidecar && !string.IsNullOrWhiteSpace(item.Lyrics))
+                {
+                    await ReplaceOriginalAsync(existing, item, ct);
+                    await db.Deleteable<Lyric>().Where(lyric => lyric.TrackId == existing.Id).ExecuteCommandAsync(ct);
+                    foreach (var lyric in ImportLyrics.CreateRecords(item, existing.Id))
+                        await db.Insertable(lyric).ExecuteCommandAsync(ct);
+                    item.PublishedTrackId = existing.Id;
+                }
+                else if (sameRecording && comparison == OriginalQualityComparison.Worse && item.LyricsSource == LyricsSources.Sidecar)
+                {
+                    // Keep the submitted embedded version reviewable without downgrading
+                    // the listener's existing higher-quality original.
+                    await CreateReviewAsync(item, ownerUserId, "private", null, existing.Id, "quality_uncertain", ct);
+                    item.PublishedTrackId = null;
+                }
+                else if (sameRecording && comparison is OriginalQualityComparison.Equal or OriginalQualityComparison.Worse)
                     item.PublishedTrackId = existing.Id;
                 else if (sameRecording && comparison == OriginalQualityComparison.Better)
                 {
