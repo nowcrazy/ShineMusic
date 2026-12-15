@@ -41,6 +41,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --test scripts/ci/plan.test.mjs
+      - run: node --test scripts/local.test.mjs
       - run: node --test deploy/check-host.test.mjs
       - id: plan
         env:
@@ -76,17 +77,35 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - &checkout-revision
+        uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.sha }}
-      - uses: actions/setup-dotnet@v4
+      - &setup-dotnet
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: 安装媒体工具
-        run: sudo apt-get update && sudo apt-get install --yes ffmpeg
-      - run: dotnet build ShineMusicApi/ShineMusic.slnx -c Release
+      - &media-tools
+        name: 安装并验证媒体工具路径
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install --yes ffmpeg ;;
+            Windows) choco install ffmpeg --yes --no-progress ;;
+            macOS) brew install ffmpeg ;;
+          esac
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -version
+          ffprobe -version
+      - &build-solution
+        name: 使用 .NET 10 构建主解决方案
+        run: |
+          test -f global.json || dotnet new globaljson --sdk-version 10.0.100 --roll-forward latestFeature
+          dotnet --info
+          dotnet build ShineMusicApi/ShineMusic.slnx -c Release
       - name: 使用本次任务的独立测试库
         env:
+          SHINEMUSIC_TEST_USER_AUDIO_DIR: ''
           SHINEMUSIC_TEST_POSTGRES_CONNECTION: Host=127.0.0.1;Port=5432;Database=shinemusic_test_ci;Username=shinemusic;Password=shinemusic-dev;Pooling=false
           TEST_FILTER: ${{ needs.plan.outputs.profile == 'scale' && 'Category=Scale' || 'Category!=Scale' }}
         run: |
@@ -100,10 +119,85 @@ jobs:
             --logger "trx;LogFileName=tools.trx" --results-directory "$RUNNER_TEMP/results"
           dotnet test tools/MetadataProbe/MetadataProbe.Tests.csproj -c Release \
             --logger "trx;LogFileName=metadata.trx" --results-directory "$RUNNER_TEMP/results"
+      - &offline-tests
+        name: 核对离线媒体、存储、播放缓存及 Worker 回归
+        if: fromJSON(needs.plan.outputs.jobs).compatibility
+        shell: pwsh
+        env:
+          SHINEMUSIC_TEST_USER_AUDIO_DIR: ''
+        run: |
+          $suites = 'MediaToolLocatorTests', 'WorkerContentRoot', 'FfmpegInputIntegrityTests',
+            'EmbeddedLyricsWriterTests', 'ArtworkRenditionTests', 'StoragePathSecurityTests',
+            'NeteaseEnhancedCredentialStoreTests', 'TemporaryPlaybackServiceTests', 'VerifiedPlaybackCacheTests'
+          # Ubuntu 复用上面的非规模测试报告，其他平台只运行离线白名单。
+          if ($env:GITHUB_JOB -ne 'api') {
+            $filter = ($suites | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
+            dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj -c Release --no-build `
+              --filter $filter --logger 'trx;LogFileName=api.trx' --results-directory "$env:RUNNER_TEMP/results"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          [xml]$trx = Get-Content -Raw "$env:RUNNER_TEMP/results/api.trx"
+          $passed = $trx.TestRun.Results.UnitTestResult | Where-Object outcome -eq Passed
+          foreach ($suite in $suites) {
+            if (-not ($passed.testName -like "*$suite*")) { throw "No passing tests for $suite" }
+          }
+      - &build-probes
+        name: 构建解决方案外探针
+        if: fromJSON(needs.plan.outputs.jobs).compatibility
+        run: |
+          dotnet build ShineMusicApi/tools/NeteaseProbe/NeteaseProbe.csproj -c Release
+          dotnet build ShineMusicApi/tools/PlaybackProbe/PlaybackProbe.csproj -c Release
+          dotnet run --project ShineMusicApi/tools/NeteaseProbe/NeteaseProbe.csproj -c Release --no-build -- --check-tools
+          dotnet run --project ShineMusicApi/tools/PlaybackProbe/PlaybackProbe.csproj -c Release --no-build -- --check-tools
+      - &publish-services
+        name: 按本机 RID 冷还原并发布独立服务
+        if: fromJSON(needs.plan.outputs.jobs).compatibility
+        run: |
+          rid=$(DOTNET_CLI_UI_LANGUAGE=en-US dotnet --info | awk '$1 == "RID:" {print $2}' | tr -d '\r')
+          test -n "$rid"
+          for project in services/archive-lossless/ArchiveLossless.csproj services/jamendo-lossless/JamendoLossless.csproj; do
+            name=$(basename "$project" .csproj)
+            out="$RUNNER_TEMP/publish/$name"
+            export NUGET_PACKAGES="$RUNNER_TEMP/packages/$name"
+            dotnet restore "$project" -r "$rid" -p:SelfContained=false --no-http-cache
+            dotnet publish "$project" -c Release -r "$rid" --self-contained false --no-restore -o "$out"
+            test -s "$out/$name.dll"
+            if [[ "$RUNNER_OS" == Windows ]]; then test -s "$out/$name.exe"; else test -x "$out/$name"; fi
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: backend-ci-results
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+
+  compatibility:
+    name: .NET 10 离线兼容性 (${{ matrix.os }})
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).compatibility
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - *checkout-revision
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test scripts/local.test.mjs
+      - *setup-dotnet
+      - *media-tools
+      - *build-solution
+      - run: node scripts/local.mjs doctor
+      - *offline-tests
+      - *build-probes
+      - *publish-services
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compatibility-results-${{ matrix.os }}
           path: ${{ runner.temp }}/results
           if-no-files-found: error
 
@@ -228,7 +322,7 @@ jobs:
 
   result:
     name: CI ${{ needs.plan.outputs.profile || 'unknown' }} result
-    needs: [plan, api, contracts, app, app-e2e, web, unm]
+    needs: [plan, api, compatibility, contracts, app, app-e2e, web, unm]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

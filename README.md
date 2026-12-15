@@ -19,7 +19,7 @@
   Web 曲库管理支持单曲播放和播放本页，全局播放栏支持切歌、进度拖动与播放模式切换，切换后台页面持续播放。歌词入口可查看纯文本及同步高亮的 LRC 歌词，并切换语言/译文版本；曲库列表与播放栏均可下载已确认的音频原件到本机。退出登录或切换账号会停止并清空播放。鉴权播放通过会话请求加载临时 AAC 音频，完整加载后起播；首次加载可能需要等待转码和传输。
 - `ShineMusicApi/tools/ContractGenerator`：C# 契约生成器，一次生成同时写入 App/Web 两份 `src/types/api.generated.ts`；`--check` 用于防漂移，替代原 Python 生成脚本
 - `ShineMusicApi/tools/ApiProbe`：C# 真实 API 冒烟与私有上传到播放检查；运行命令、环境变量和验证边界见 [工具说明](#contracts)
-- `ShineMusicApi/tools/yt-dlp.exe`：仅保留给独立歌单元数据解析器，工具路径见 `SourceDownload:YtDlp`；不再提供 YouTube Music / B 站音乐下载来源
+- `yt-dlp` 仅用于独立歌单元数据解析。默认查找 `PATH`，Windows 可以回退到 `ShineMusicApi/tools/yt-dlp.exe`。项目不提供 YouTube Music / B 站音乐下载来源。
 - `services/netease-enhanced/`：固定版本的 api-enhanced 发布源码及运行配置，作为网易音源的本地 API 服务；源码位于 `upstream/`，宿主默认 `127.0.0.1:3001`
 - `config/hosts.json`：前后端共用的唯一地址配置（不入库，模板 `config/hosts.example.json` 已入库）
 - `.github/workflows/ci.yml`：按改动选择检查，推送 main 时跑完整功能矩阵。命令见[提交前 CI 预检](#提交前-ci-预检)。
@@ -27,6 +27,35 @@
 ## 本地运行
 
 前置：.NET 10 SDK、Node 22 + yarn、Docker Desktop、本机可执行 `ffmpeg` / `ffprobe`。
+
+### macOS、Windows 和 Linux 本机入口
+
+在仓库根目录先运行 [本机预检](scripts/local.mjs)。可从 zsh、Bash 或 PowerShell 调用，无需先安装 JS 依赖。
+
+```sh
+node scripts/local.mjs
+node scripts/local.mjs --help
+```
+
+不传参数等同于 `doctor`。它显示 Node 的平台和架构，检查当前 .NET SDK、.NET 与 ASP.NET Core 10 运行时、FFmpeg 和 ffprobe。缺少必需工具时退出 1，缺少可选的 yt-dlp 只提示。预检只运行版本命令，不加载 `.env`、不建库、不启动服务，也不验证数据库或上游连接。未知命令或多余参数退出 2。
+
+Mac 上先用 `uname -m` 和 `dotnet --info` 核对架构。Apple Silicon 原生环境对应 `osx-arm64`，Intel Mac 对应 `osx-x64`。使用本机 SDK 和媒体工具，在目标机器重新还原依赖，避免复制 Windows 的 `bin`、`obj` 或 `node_modules`。若使用 Homebrew，可运行 `brew install ffmpeg`，需要歌单解析时另装 `yt-dlp`。
+
+API、Worker 和两个离线探针都能识别 `Ffmpeg__ExecutablePath`、`Ffmpeg__ProbeExecutablePath`。API 与 Worker 的歌单解析另读 `SourceDownload__YtDlp__ExecutablePath`。带目录的相对路径基于应用内容根，显式路径失效时应修正配置。裸命令优先查找 `PATH`，默认命令找不到时再查 `ShineMusicApi/tools/ffmpeg/bin` 或 `ShineMusicApi/tools` 下的本机文件，仅 Windows 自动追加 `.exe`。独立服务另用 `Archive__*` 和 `Jamendo__*` 配置。
+
+完成下节配置后，按需选择一行执行。每条启动命令占用一个终端，按 `Ctrl+C` 停止。API 和 Worker 启动时会访问配置的数据库并初始化表，请先核对开发环境。
+
+| 命令 | 运行内容 |
+|---|---|
+| `node scripts/local.mjs api` | 常用单进程开发，`127.0.0.1:5180`，运行全部后台任务。未提供 `Auth__SigningKey` 时使用开发启动配置 |
+| `node scripts/local.mjs api-web` | 拆分开发的第一步，同一回环地址，只运行 HTTP 和非媒体任务 |
+| `node scripts/local.mjs worker` | 拆分开发的第二步，等 `api-web` 完成初始化后再启动媒体任务 |
+| `node scripts/local.mjs archive` 或 `node scripts/local.mjs jamendo` | 分别启动 [Archive](#archive-现场-flac-独立服务) 或 [Jamendo](#jamendo-独立艺人-flac-服务)，回环端口分别为 5192、5193 |
+| `node scripts/local.mjs unm` | 运行本机 3010 端口的 UNM。首次使用先执行 `npm --prefix services/unm-playback ci` |
+
+拆分前先停止单进程 API。在两个终端通过受控环境提供同一个 `Auth__SigningKey`，至少 32 个 UTF-8 字节。入口将这两个进程设为 `Development` 并禁用启动配置，保留传入的签名键。不要把签名键写在命令参数里。局域网真机联调请使用下节的原生 API 启动命令并核实监听地址。
+
+### 基础设施与首次启动
 
 本地 Compose 基础设施只发布到宿主机 `127.0.0.1`，包括 API 管理任务所用的 RabbitMQ 管理端口；API / Worker 按仓库现有方式直接在宿主机运行，并使用下面的 `.env` 凭据连接本机服务。生产环境使用[单机部署模板](#single-host)，API 和独立 Worker 读取同一份显式配置。
 
@@ -39,6 +68,8 @@ PostgreSQL 连接字符串会自动处理密码中的分号和引号。Redis 当
 已有 PostgreSQL 用户需运行 `docker exec -it shinemusic-postgres psql -U shinemusic -d shinemusic`，在 `psql` 中输入 `\password shinemusic`，按提示输入新密码，完成后输入 `\q`，再将同一个值写入根 `.env` 的 `POSTGRES_PASSWORD`。Redis 则将新密码写入 `.env` 的 `REDIS_PASSWORD`，在仓库根目录执行 `docker compose up -d --no-deps --force-recreate redis`，让 Redis 重建容器后采用新值并继续使用原数据卷。已有 RabbitMQ 用户需先在本机管理台修改密码，再将同一个值写入 `.env`；仅修改 `.env` 不会更改 PostgreSQL 或 RabbitMQ 已有用户的密码。
 
 Compose 自动读取仓库根目录 `.env`。启动前可用 `docker compose config --quiet` 验证配置；不要用普通的 `docker compose config`，它会显示解析后的值。API 和 Worker 在 `Development` 环境且能定位本仓库时，也会从根 `.env` 读取本地基础设施默认配置；`appsettings.Development.json`、User Secrets、环境变量和命令行的显式配置仍优先。API 的开发启动配置已指定 `Development`；其他环境须通过实际配置来源显式提供连接信息。旧环境加载脚本已移除。不要把口令放入命令参数、命令历史、日志或提交的配置文件。
+
+macOS / Linux 首次运行时，准备好上述 `.env`，复制 `config/hosts.example.json` 到尚不存在的 `config/hosts.json`，编辑 `server.origin`，纯本机可用 `http://127.0.0.1:5180`。运行 `docker compose config --quiet && docker compose up -d`。仅在需要建库和交互创建管理员时运行 `dotnet run --project ShineMusicApi/ShineMusic.Api/ShineMusic.Api.csproj -- --create-database --create-admin`。随后使用上表的 `api` 命令。
 
 下面按 PowerShell 编写，从仓库根目录执行；已存在的 `.env` 和 `config/hosts.json` 应保留，不覆盖为示例。
 
@@ -173,11 +204,15 @@ dotnet run --project .\ShineMusicApi\ShineMusic.Api -- --create-database --creat
 
 [GitHub 工作流](.github/workflows/ci.yml) 直接执行各工程现有命令。PR 到 main 使用 `quick`，比较基线与检出提交。后端改动运行后端测试，前端改动同时检查 App 和 Web，App 变更还运行 H5。UNM 改动会选中后端和 UNM。公共配置、未知路径或无法判定差异时执行全部功能检查。推送 main 使用 `full`，手动 `preflight` 与其等价。手动 `scale` 只运行后端规模专项及公共检查，其他模式均检查契约并排除规模用例。
 
+`ShineMusicApi/` 变更和全功能检查会在 Windows、macOS 运行本机入口测试、`doctor` 预检、.NET 10 构建与离线专项。Ubuntu 继续运行后端集成测试。三个系统均检查媒体工具和测试报告，编译两个探针并执行 `--check-tools`，随后用独立包目录按运行器本机 RID 还原和发布 Archive、Jamendo。两种 Mac 架构的交叉发布可按下方命令分别验证。
+
 从根目录运行以下命令。计划只比较已提交的版本，工作树中的新增和修改需另跑对应专项。可以在 `quick` 后加 40 位基线提交 SHA。检查计划、链接、部署预检测试和结果汇总独立于业务测试。
 
 ```powershell
 node scripts/ci/plan.mjs quick
-node --test scripts/ci/plan.test.mjs deploy/check-host.test.mjs
+node --test scripts/ci/plan.test.mjs
+node --test scripts/local.test.mjs
+node --test deploy/check-host.test.mjs
 node scripts/check-readme-links.mjs
 npm --prefix services/unm-playback ci
 npm --prefix services/unm-playback test
@@ -194,6 +229,15 @@ dotnet build ShineMusicApi/ShineMusic.slnx
 dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj
 dotnet test ShineMusicApi/tools/ToolTests/ToolTests.csproj --configuration Release
 dotnet run --project ShineMusicApi/tools/ContractGenerator -- --check
+dotnet run --project ShineMusicApi/tools/NeteaseProbe/NeteaseProbe.csproj -c Release -- --check-tools
+dotnet run --project ShineMusicApi/tools/PlaybackProbe/PlaybackProbe.csproj -c Release -- --check-tools
+```
+
+两个独立服务在主解决方案之外。[Archive 包源](services/archive-lossless/NuGet.Config) 和 [Jamendo 包源](services/jamendo-lossless/NuGet.Config) 已配置 nuget.org，以便 SDK 获取目标架构包。以下框架依赖发布示例使用 Apple Silicon。Intel Mac 将两处 `osx-arm64` 换成 `osx-x64`。对 Jamendo 使用 `services/jamendo-lossless/JamendoLossless.csproj`。目标机需要 .NET 与 ASP.NET Core 10。
+
+```sh
+dotnet restore services/archive-lossless/ArchiveLossless.csproj -r osx-arm64 -p:SelfContained=false
+dotnet publish services/archive-lossless/ArchiveLossless.csproj -c Release -r osx-arm64 --self-contained false --no-restore
 ```
 
 复验本轮上传、播放与元数据并发修复时，先按“后端验收与测试隔离”节准备一次性测试库和媒体依赖。在根目录运行 `dotnet build ShineMusicApi/ShineMusic.slnx -c Release` 后执行以下命令。
@@ -219,7 +263,9 @@ dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj -c Release --
 
 ### 目录与配置
 
-使用非特权用户和组 `shinemusic`。每版放在独立目录，`/opt/shinemusic/current` 指向当前版根目录。发行目录必须保留完整仓库运行布局，至少含 `deploy/check-host.mjs`、`ShineMusicApi/ShineMusic.slnx`、API 项目中的 appsettings、`config/hosts.json`、Web 产物和下方 publish 输出。仅复制两个 `dotnet publish` 文件夹不满足当前 Worker 的仓库根目录查找及启动预检。两个 .NET 进程均从 API 项目目录启动。服务用户只需读取发行目录，并能写入 API 项目下的 `logs/` 和下表中的运行目录。
+使用非特权用户和组 `shinemusic`。每版放在独立目录，`/opt/shinemusic/current` 指向当前版根目录。
+
+使用现有 systemd 模板时，发行目录保留 `deploy/check-host.mjs`、`ShineMusicApi/ShineMusic.slnx`、API 项目中的 appsettings、`config/hosts.json`、Web 产物和下方 publish 输出。模板的启动预检依赖此布局。两个 .NET 进程均从 API 项目目录启动。服务用户只需读取发行目录，并能写入 API 项目下的 `logs/` 和下表中的运行目录。独立分发 Worker 时的配置方式见[后端与媒体 Worker](#backend)。
 
 | 配置来源 | 部署值及用途 |
 |---|---|
@@ -493,9 +539,9 @@ dotnet run --project ShineMusicApi/ShineMusic.Worker
 
 禁用 API 的 launch profile 后，也不会继承其中的监听端口；示例因此显式指定 `--urls`，避免回退到框架默认地址。
 
-Worker 固定运行媒体组，复用 API 内容根目录。媒体组负责 Outbox、下载与导入消费、相关重试、租约恢复及音源健康监控；API `web` 组负责歌词、点歌归档、歌单待补齐、临时播放清理和私有库工作流扫描。`none` 可关闭 API 的这些后台任务；API 模式只接受 `all`、`web`、`media` 和 `none`，忽略大小写及两侧空格。缺省为 `all`，显式空白或未知值在启动时失败。`media` 只限制 API 后台任务，HTTP 仍可用。恢复单进程部署时移除 `Worker__Mode` 或设为 `all`。
+Worker 固定运行媒体组，在仓库布局下默认复用 API 内容根目录。媒体组负责 Outbox、下载与导入消费、相关重试、租约恢复及音源健康监控。API `web` 组负责歌词、点歌归档、歌单待补齐、临时播放清理和私有库工作流扫描。`none` 可关闭 API 的这些后台任务。API 模式只接受 `all`、`web`、`media` 和 `none`，忽略大小写及两侧空格。缺省为 `all`，显式空白或未知值在启动时失败。`media` 只限制 API 后台任务，HTTP 仍可用。恢复单进程部署时移除 `Worker__Mode` 或设为 `all`。
 
-拆分后的进程须连接相同业务数据库和 RabbitMQ，并访问同一批原件、隔离文件和曲库资产。Worker 当前依赖源码仓库布局定位配置，部署布局应遵守 [Worker 入口](ShineMusicApi/ShineMusic.Worker/Program.cs) 的查找方式。分组实际注册见 [ServiceCollectionExtensions](ShineMusicApi/ShineMusic.Api/Extensions/ServiceCollectionExtensions.cs)，不要沿用旧源码注释中的任务数量。
+拆分后的进程须连接相同业务数据库和 RabbitMQ，并访问同一批原件、隔离文件、曲库资产和加密凭据。按 [Worker 内容根规则](ShineMusicApi/ShineMusic.Common/Configuration/WorkerContentRootExtensions.cs)，显式设置的 `SHINEMUSIC_WORKER_CONTENT_ROOT` 优先，必须是含 `appsettings.json` 的绝对目录。未指定时从 Worker 程序集目录向上查找 `ShineMusicApi/ShineMusic.slnx`。找到后复用 API 目录及仓库配置，否则使用 Worker 发布目录。显式目录和独立发布模式均不自动加载仓库 `.env` 和 `config/hosts.json`，请直接提供所需配置。内容根不同的进程应使用指向相同持久目录的绝对路径。分组注册见 [ServiceCollectionExtensions](ShineMusicApi/ShineMusic.Api/Extensions/ServiceCollectionExtensions.cs)。
 
 管理端按 ID 获取元数据时，`GET /api/v1/admin/source-providers/{provider}/tracks/{trackId}` 区分正常无曲目（404）、未启用元数据能力（409）、上游请求失败（502）、来源暂不可调度或熔断（503）和上游超时（504）。故障响应使用固定文案和 `source_unavailable`，保留 traceId，不返回上游地址、凭据或异常详情。内部允许快照回退的元数据读取仍可在失败时返回空值。
 
@@ -884,7 +930,7 @@ QueueProbe 仅加载 API 的 `appsettings.json`，不加载开发配置、User S
 dotnet run --project ShineMusicApi/tools/NeteaseProbe/NeteaseProbe.csproj
 ```
 
-运行前须确保本地 api-enhanced 服务已启动，默认地址 `http://127.0.0.1:3001`，可用 `--base-url` 指定。`--help` 显示参数；`--track-ids` 接受最多20个逗号分隔ID。工具使用 .NET 10，通过仓库内 Windows 可执行文件 `ShineMusicApi/tools/ffmpeg/bin/ffprobe.exe`、`ffmpeg.exe` 验证媒体，当前不自动查找其他媒体工具路径。
+仅检查媒体工具时，在命令后加 `-- --check-tools`。它与 `PlaybackProbe` 的同名参数都会验证 ffmpeg、ffprobe 能否运行并正确响应版本命令，无需音源或账号。定位规则见[本机入口](#macoswindows-和-linux-本机入口)。执行实际音源检查前启动本地 api-enhanced 服务，默认地址 `http://127.0.0.1:3001`，可用 `--base-url` 指定。`--help` 显示参数，`--track-ids` 接受最多 20 个逗号分隔 ID。
 
 ### 验证内容
 
@@ -1129,7 +1175,7 @@ API 将 Cookie 加密保存在 `SourceDownload:NeteaseEnhanced:CredentialDirecto
 
 #### 真实网络验证
 
-`ShineMusicApi/tools/NeteaseProbe` 直接调用生产 Provider，以匿名方式验证搜索、详情、文件下载和完整解码。运行前启动本服务，并准备 `ShineMusicApi/tools/ffmpeg/bin` 中的 ffmpeg / ffprobe。该工具不创建曲库条目，脱敏报告写入 `logs/local`；固定样本和运行方式见[工具说明](#neteaseprobe)。样本结果只能证明这些曲目在本次请求时的可用情况。
+`ShineMusicApi/tools/NeteaseProbe` 直接调用生产 Provider，以匿名方式验证搜索、详情、文件下载和完整解码。运行前启动本服务，按[工具说明](#neteaseprobe)使用 `--check-tools` 确认 ffmpeg 和 ffprobe。该工具不创建曲库条目，脱敏报告写入 `logs/local`。样本结果只能证明这些曲目在本次请求时的可用情况。
 
 <a id="archive-service"></a>
 
@@ -1192,6 +1238,9 @@ API 示例见 `services/jamendo-lossless/JamendoLossless.http`：`GET /search?qu
 音源调研资料仅保存在本机，克隆仓库不包含这些归档、解压副本和离线依赖。固定参考源码、commit、许可证和哈希保存在 `services/source-candidates/public`，.NET运行不依赖归档的yt-dlp/Python。Qobuz/Tidal源码备选在 `services/source-candidates/commercial`；hifi-api的61个wheel（17,350,039字节）已核验哈希并有Windows CPython3.11离线重建记录，不包括Python安装器，也不能推导qobuz-dl依赖已离线重建。商业备选尚无有效账号音频下载验收，不满足匿名下载交付。
 
 ## 维护记录
+
+- 2026-12-15 补齐独立服务的目标架构包源，统一媒体工具定位，支持独立发布 Worker，增加本机预检、按服务启动和三系统 CI 检查。Windows 隔离副本中 20 个 .NET 项目 Release 构建 0 警告、0 错误。离线后端 346 项、工具 32 项、元数据 10 项通过，双端契约和两个媒体探针的离线检查通过。Archive、Jamendo 在 `osx-arm64`、`osx-x64`、`linux-x64` 和 `win-x64` 共 8 份框架依赖发布物均通过架构检查。macOS、Linux 原生运行和远程 CI 仍待验证。
+- 同日验证本机入口 11 项、CI 计划 7 项、部署预检 5 项通过。覆盖目录链接启动、媒体工具执行权限回退和 Windows 环境变量大小写冲突。Git Bash 直接执行工作流中的独立服务发布步骤，在含空格的目录下通过两项 Windows 发布。
 
 - 2026-12-14 修复 App H5 同曲重播、Web 批量上传重试和曲库渐进播放。元数据维护遇到活动租约或并发更改时返回冲突，撤销也会复核租约。Release 构建 0 警告、0 错误，双端契约、类型检查、App H5 与 Web 构建通过。一次性 PostgreSQL 16 专项 299/299 通过，包含 `CatalogMetadataMaintenanceTests` 10 项、`LibraryUploadIdempotencyTests` 6 项和播放票据 4 项，接口清单共 198 项。App 和 Web 的 Node 测试分别通过 204 和 239 项，App 国际化检查通过。H5 桌面与移动 Chromium 串行重播测试 2/2 通过。
 

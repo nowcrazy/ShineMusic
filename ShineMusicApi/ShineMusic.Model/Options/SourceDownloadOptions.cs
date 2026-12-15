@@ -95,11 +95,10 @@ public sealed class ScoreWeightsOptions
 public sealed class YtDlpSourceOptions
 {
     /// <summary>
-    /// yt-dlp 可执行文件路径：相对路径按应用内容根目录解析。
-    /// 缺省 ../tools/yt-dlp.exe —— dev（内容根=ShineMusicApi/ShineMusic.Api）与 publish（内容根=ShineMusicApi/publish）
-    /// 两种布局下都解析到仓库的 ShineMusicApi/tools/yt-dlp.exe。
+    /// 裸命令从 PATH 查找，找不到时尝试仓库中当前系统的工具。
+    /// 带目录的相对路径以应用内容根为准，绝对路径直接使用。
     /// </summary>
-    public string ExecutablePath { get; set; } = "../tools/yt-dlp.exe";
+    public string ExecutablePath { get; set; } = "yt-dlp";
 
     /// <summary>可选 cookies 文件路径（YouTube 触发风控 403/登录校验时使用；留空表示不携带）。</summary>
     public string CookiesFile { get; set; } = string.Empty;

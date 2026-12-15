@@ -8,9 +8,15 @@ using ShineMusic.Service;
 using ShineMusic.Service.SourceDownload;
 
 // Explicit anonymous network probe. Never loads application settings or credentials.
-var root = Directory.GetCurrentDirectory();
-while (!File.Exists(Path.Combine(root, "AGENTS.md")))
-    root = Directory.GetParent(root)?.FullName ?? throw new InvalidOperationException("Run inside the repository.");
+if (args is ["--check-tools"]) return await ProbeMediaTools.CheckAsync();
+if (args.Length != 0)
+{
+    Console.WriteLine("PlaybackProbe [--check-tools] (omit arguments to run the anonymous network probe)");
+    return args is ["--help"] ? 0 : 2;
+}
+var tools = ProbeMediaTools.Locate();
+if (tools is null) return 2;
+var root = tools.Root;
 var output = Path.Combine(root, "logs/local/playback-probe", DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(output);
 var settings = new SourceDownloadOptions();
@@ -21,12 +27,7 @@ settings.PlaybackFallback.CacheDirectory = Path.Combine(output, "audio");
 settings.PlaybackFallback.TimeoutSeconds = 90;
 var options = Options.Create(settings);
 var factory = new Factory();
-var ffmpeg = new FfmpegMediaService(Options.Create(new FfmpegOptions
-{
-    ExecutablePath = Path.Combine(root, "ShineMusicApi/tools/ffmpeg/bin/ffmpeg.exe"),
-    ProbeExecutablePath = Path.Combine(root, "ShineMusicApi/tools/ffmpeg/bin/ffprobe.exe"),
-    TimeoutMinutes = 2,
-}), NullLogger<FfmpegMediaService>.Instance);
+var ffmpeg = new FfmpegMediaService(Options.Create(tools.Options), NullLogger<FfmpegMediaService>.Instance);
 using var cache = new VerifiedPlaybackCache(factory, new MediaTranscoderAdapter(ffmpeg), options, new ProbeEnvironment(root), ffmpeg);
 var fallback = new PlaybackFallbackService(factory, options, cache);
 var source = new NeteaseEnhancedSourceProvider(factory, options, playbackFallback: fallback);

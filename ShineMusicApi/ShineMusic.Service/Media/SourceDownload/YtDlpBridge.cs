@@ -40,30 +40,24 @@ public sealed class YtDlpBridge(
     private bool? _selfCheckPassed;
     private string? _selfCheckFailure;
 
-    /// <summary>解析后的 yt-dlp 可执行文件绝对路径（相对路径按内容根目录展开）。</summary>
-    public string ResolvedExecutablePath
-    {
-        get
-        {
-            var configured = options.Value.YtDlp.ExecutablePath;
-            return Path.IsPathRooted(configured)
-                ? configured
-                : Path.GetFullPath(configured, environment.ContentRootPath);
-        }
-    }
+    private const string MissingTool = "yt-dlp is missing or not executable. Check PATH or SourceDownload__YtDlp__ExecutablePath.";
+    private readonly MediaToolLocator _tools = new(environment.ContentRootPath);
 
-    /// <summary>二进制文件是否存在（同步检查，供 provider 的 IsEnabled 属性使用；不代表自检已通过）。</summary>
-    public bool BinaryPresent => File.Exists(ResolvedExecutablePath);
+    /// <summary>显式路径按内容根解析。裸命令依次检查 PATH 和仓库的本机工具。</summary>
+    public string ResolvedExecutablePath => _tools.Resolve(options.Value.YtDlp.ExecutablePath);
+
+    /// <summary>检查本机文件和执行权限，实际可用性仍由版本自检确认。</summary>
+    public bool BinaryPresent => MediaToolLocator.CanExecute(ResolvedExecutablePath);
 
     /// <summary>自检失败的原因说明（供 provider 的 DisabledReason 使用）；未自检或自检通过时为 null。</summary>
     public string? UnavailableReason =>
-        !BinaryPresent ? $"yt-dlp executable was not found at {ResolvedExecutablePath}." : _selfCheckFailure;
+        !BinaryPresent ? MissingTool : _selfCheckFailure;
 
     /// <summary>确保桥接可用：二进制缺失或 --version 自检失败时抛出 <see cref="SourceUnavailableException"/>。</summary>
     public async Task EnsureAvailableAsync(CancellationToken cancellationToken)
     {
         if (!BinaryPresent)
-            throw new SourceUnavailableException($"yt-dlp executable was not found at {ResolvedExecutablePath}.");
+            throw new SourceUnavailableException(MissingTool);
         if (_selfCheckPassed == true)
             return;
         await _selfCheckGate.WaitAsync(cancellationToken);

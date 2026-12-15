@@ -5,5 +5,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup><ProjectReference Include="../../ShineMusic.Service/ShineMusic.Service.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Compile Include="../ProbeMediaTools.cs" Link="ProbeMediaTools.cs" />
+    <ProjectReference Include="../../ShineMusic.Service/ShineMusic.Service.csproj" />
+  </ItemGroup>
 </Project>

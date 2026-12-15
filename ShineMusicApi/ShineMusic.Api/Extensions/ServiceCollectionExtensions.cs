@@ -331,6 +331,8 @@ public static class ServiceCollectionExtensions
             .Validate(options => options.MaxConcurrentTranscodes is >= 1 and <= 8, "TemporaryPlayback:MaxConcurrentTranscodes must be between 1 and 8.")
             .ValidateOnStart();
         services.Configure<FfmpegOptions>(configuration.GetSection(FfmpegOptions.SectionName));
+        services.PostConfigure<FfmpegOptions>(options =>
+            new MediaToolLocator(environment.ContentRootPath).ConfigureFfmpeg(options));
         services
             .AddOptions<LyricsOptions>()
             .BindConfiguration(LyricsOptions.SectionName)

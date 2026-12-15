@@ -10,10 +10,12 @@ using ShineMusic.Service.SourceProviders.Abstractions;
 // Explicit opt-in probe. Default mode never loads application configuration or credentials.
 if (args.Contains("--help", StringComparer.Ordinal))
 {
+    Console.WriteLine("NeteaseProbe --check-tools (offline FFmpeg and ffprobe check)");
     Console.WriteLine("NeteaseProbe [--auth anonymous|saved] [--track-ids 5275429,66842,186016,347230] [--base-url http://127.0.0.1:3001] [--credential-content-root <API content root>] [--credential-directory data/netease-enhanced]");
     Console.WriteLine("saved requires an explicit content root and a nonempty saved credential. No cookie/URL is printed. Every selected track undergoes lossless-only full download and decode; exit 1 means at least one failed.");
     return 0;
 }
+if (args is ["--check-tools"]) return await ProbeMediaTools.CheckAsync();
 var arguments = new Dictionary<string, string>(StringComparer.Ordinal);
 for (var i = 0; i < args.Length; i++)
 {
@@ -38,7 +40,9 @@ if (auth is not ("anonymous" or "saved") || ids.Length is 0 or > 20 || ids.Any(i
     Console.Error.WriteLine("Invalid mode, track IDs, base URL, or credential options. saved requires --credential-content-root; anonymous forbids credential options.");
     return 2;
 }
-var root = FindRepositoryRoot();
+var tools = ProbeMediaTools.Locate();
+if (tools is null) return 2;
+var root = tools.Root;
 var output = Path.Combine(root, "logs", "local", "netease-probe", DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(output);
 var report = new Dictionary<string, object?>
@@ -119,8 +123,7 @@ try
             await using (var file = File.OpenRead(audioPath))
                 result["download"] = new { bytes, sha256 = Convert.ToHexString(await SHA256.HashDataAsync(file, cancellation)) };
             stage = "ffprobe";
-            var tools = Path.Combine(root, "ShineMusicApi", "tools", "ffmpeg", "bin");
-            var probe = await RunAsync(Path.Combine(tools, "ffprobe.exe"), ["-v", "error", "-show_entries", "format=duration,bit_rate:stream=codec_type,codec_name,sample_rate,channels,bits_per_raw_sample", "-of", "json", audioPath], cancellation);
+            var probe = await RunAsync(tools.Options.ProbeExecutablePath, ["-v", "error", "-show_entries", "format=duration,bit_rate:stream=codec_type,codec_name,sample_rate,channels,bits_per_raw_sample", "-of", "json", audioPath], cancellation);
             if (probe.ExitCode != 0) throw new InvalidOperationException("ffprobe failed.");
             using var media = JsonDocument.Parse(probe.Output);
             var duration = double.Parse(media.RootElement.GetProperty("format").GetProperty("duration").GetString()!, CultureInfo.InvariantCulture);
@@ -130,7 +133,7 @@ try
                 throw new InvalidOperationException("Codec or full duration mismatch.");
             result["media"] = new { durationMatches, data = media.RootElement.Clone() };
             stage = "full_decode";
-            var decode = await RunAsync(Path.Combine(tools, "ffmpeg.exe"), ["-v", "error", "-xerror", "-i", audioPath, "-map", "0:a:0", "-f", "null", "-"], cancellation);
+            var decode = await RunAsync(tools.Options.ExecutablePath, ["-v", "error", "-xerror", "-i", audioPath, "-map", "0:a:0", "-f", "null", "-"], cancellation);
             result["fullDecodeExit"] = decode.ExitCode;
             if (decode.ExitCode != 0) throw new InvalidOperationException("Decode failed.");
             result["passed"] = true;
@@ -162,14 +165,6 @@ await File.WriteAllTextAsync(reportPath, json);
 Console.WriteLine(json);
 Console.WriteLine($"Report: {reportPath}");
 return success ? 0 : 1;
-
-static string FindRepositoryRoot()
-{
-    foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
-        for (var directory = new DirectoryInfo(start); directory is not null; directory = directory.Parent)
-            if (File.Exists(Path.Combine(directory.FullName, "services", "netease-enhanced", "UPSTREAM.json"))) return directory.FullName;
-    throw new InvalidOperationException("Run this probe from the ShineMusic checkout.");
-}
 
 static async Task<(int ExitCode, string Output)> RunAsync(string executable, string[] arguments, CancellationToken cancellation)
 {

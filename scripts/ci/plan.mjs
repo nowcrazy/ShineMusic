@@ -4,19 +4,20 @@ import { appendFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const functional = { api: true, contracts: true, app: true, web: true, 'app-e2e': true, unm: true }
+const functional = { api: true, compatibility: true, contracts: true, app: true, web: true, 'app-e2e': true, unm: true }
 
 export function selectJobs(profile, paths) {
-  if (profile === 'scale') return { api: true, contracts: false, app: false, web: false, 'app-e2e': false, unm: false }
+  if (profile === 'scale') return { api: true, compatibility: false, contracts: false, app: false, web: false, 'app-e2e': false, unm: false }
   if (profile === 'full' || profile === 'preflight') return functional
   if (profile !== 'quick') throw new Error('Expected quick, preflight, full or scale')
   if (!paths?.length) return functional
 
-  const jobs = { api: false, contracts: true, app: false, web: false, 'app-e2e': false, unm: false }
+  const jobs = { api: false, compatibility: false, contracts: true, app: false, web: false, 'app-e2e': false, unm: false }
   for (const path of paths) {
     if (path === 'README.md' || path.startsWith('docs/')) continue
     if (path.startsWith('ShineMusicApi/') || path.startsWith('tools/MetadataProbe/')) {
       jobs.api = true
+      if (path.startsWith('ShineMusicApi/')) jobs.compatibility = true
       // Both clients consume generated contracts and validation code.
       if (/^ShineMusicApi\/(ShineMusic\.Model|tools\/ContractGenerator)\//.test(path)) return functional
     } else if (path.startsWith('ShineMusicApp/') || path.startsWith('ShineMusicWeb/')) {

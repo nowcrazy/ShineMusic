@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../ProbeMediaTools.cs" Link="ProbeMediaTools.cs" />
     <ProjectReference Include="../../ShineMusic.Service/ShineMusic.Service.csproj" />
   </ItemGroup>
 </Project>
