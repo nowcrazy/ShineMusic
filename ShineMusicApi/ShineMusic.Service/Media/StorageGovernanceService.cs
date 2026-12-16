@@ -21,6 +21,7 @@ namespace ShineMusic.Service;
 /// </summary>
 public sealed class StorageGovernanceService
 {
+    private const int RetiredAssetBatchSize = 100;
     // Keep in sync with UserLibraryWorkflowService.MutationLockId. Retention
     // decisions and workflow reference mutations must use the same database lock.
     private const long WorkflowMutationLockId = 586809626057119800L;
@@ -37,37 +38,67 @@ public sealed class StorageGovernanceService
     public async Task CleanupRetiredAsync(ISqlSugarClient db, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
-        var retired = await db.Queryable<MediaAsset>()
-            .Where(a => !a.IsPublished && !a.IsPrimary && a.RetainUntilUtc != null && a.RetainUntilUtc <= now)
-            .OrderBy(a => a.RetainUntilUtc).Take(100).ToListAsync(ct);
-        foreach (var asset in retired)
+        MediaAsset? cursor = null;
+        // StorageKey equality is a database value comparison. Keep it ordinal even
+        // on Windows: two differently-cased rows must both be removed from the
+        // database, although their paths may resolve to the same case-insensitive file.
+        var handledKeys = new HashSet<string>(StringComparer.Ordinal);
+        while (true)
         {
             ct.ThrowIfCancellationRequested();
-            if (!_libraryPaths.TryResolve(asset.StorageKey, out var path)) continue;
-            try
+            var query = db.Queryable<MediaAsset>()
+                .Where(a => !a.IsPublished && !a.IsPrimary && a.RetainUntilUtc != null && a.RetainUntilUtc <= now);
+            if (cursor is not null)
             {
-                await db.Ado.BeginTranAsync();
+                // PostgreSQL UUID ordering is stable across pages and avoids skipping
+                // rows that share the same expiration timestamp.
+                query = query.Where("(retain_until_utc, id) > (@lastRetainUntilUtc, @lastId)", new
+                {
+                    lastRetainUntilUtc = cursor.RetainUntilUtc!.Value,
+                    lastId = cursor.Id
+                });
+            }
+
+            var retired = await query.OrderBy(a => a.RetainUntilUtc).OrderBy(a => a.Id)
+                .Take(RetiredAssetBatchSize).ToListAsync(ct);
+            if (retired.Count == 0) break;
+            cursor = retired[^1];
+
+            // Process a storage key only once per invocation. Every expired row for
+            // the key is conditionally deleted together so same-key retired assets do
+            // not keep one another referenced during retention cleanup.
+            foreach (var group in retired.GroupBy(asset => asset.StorageKey, handledKeys.Comparer))
+            {
+                ct.ThrowIfCancellationRequested();
+                var key = group.Key;
+                if (!handledKeys.Add(key) || !_libraryPaths.TryResolve(key, out var path)) continue;
                 try
                 {
-                    await LockWorkflowReferencesAsync(db);
-                    // Claim the retired row before touching disk. A concurrent activation must
-                    // win this conditional write or wait until this transaction has finished.
-                    var claimed = await db.Deleteable<MediaAsset>()
-                        .Where(a => a.Id == asset.Id && !a.IsPublished && !a.IsPrimary
-                            && a.RetainUntilUtc != null && a.RetainUntilUtc <= now).ExecuteCommandAsync(ct);
-                    var referenced = await IsReferencedAsync(db, asset.StorageKey, ct);
-                    if (claimed != 1 || referenced)
+                    await db.Ado.BeginTranAsync();
+                    try
                     {
-                        await db.Ado.RollbackTranAsync();
-                        continue;
+                        await LockWorkflowReferencesAsync(db);
+                        var claimed = await db.Deleteable<MediaAsset>()
+                            .Where(asset => asset.StorageKey == key && !asset.IsPublished && !asset.IsPrimary
+                                && asset.RetainUntilUtc != null && asset.RetainUntilUtc <= now)
+                            .ExecuteCommandAsync(ct);
+                        var referenced = await IsReferencedAsync(db, key, ct);
+                        if (claimed == 0 || referenced)
+                        {
+                            await db.Ado.RollbackTranAsync();
+                            continue;
+                        }
+
+                        File.Delete(path);
+                        await db.Ado.CommitTranAsync();
                     }
-                    File.Delete(path);
-                    await db.Ado.CommitTranAsync();
+                    catch { await db.Ado.RollbackTranAsync(); throw; }
                 }
-                catch { await db.Ado.RollbackTranAsync(); throw; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Retired asset cleanup will retry {StorageKey}", key);
+                }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            { _logger.LogWarning(ex, "Retired asset cleanup will retry {AssetId}", asset.Id); }
         }
     }
 

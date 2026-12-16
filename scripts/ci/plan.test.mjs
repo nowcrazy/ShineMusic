@@ -34,7 +34,9 @@ test('API and UNM changes run integration checks, shared model changes cover cli
 test('compatibility covers solution, probes and independent services without expanding unrelated checks', () => {
   for (const path of ['ShineMusicApi/ShineMusic.slnx', 'ShineMusicApi/tools/NeteaseProbe/Program.cs', 'ShineMusicApi/tools/PlaybackProbe/Program.cs'])
     assert.deepEqual(selected('quick', [path, 'tools/MetadataProbe/Program.cs']), ['api', 'compatibility', 'contracts'])
-  for (const path of ['services/archive-lossless/NuGet.Config', 'services/jamendo-lossless/Program.cs'])
+  for (const path of ['services/archive-lossless/NuGet.Config', 'services/jamendo-lossless/Program.cs',
+    'services/archive-lossless/tests/ArchiveLossless.RegressionTests.csproj',
+    'services/jamendo-lossless/tests/JamendoLossless.IntegrityTests.csproj'])
     assert.deepEqual(selected('quick', [path]), all)
   assert.deepEqual(selected('quick', ['tools/MetadataProbe/Program.cs']), ['api', 'contracts'])
 })

@@ -157,6 +157,46 @@ public sealed class ApiResponseEnvelopeTests
         Assert.Equal("firstsecond", Encoding.UTF8.GetString(destination.ToArray()));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Large_success_json_does_not_allocate_another_complete_payload_copy(bool alreadyWrapped)
+    {
+        using var services = new ServiceCollection().AddOptions().BuildServiceProvider();
+        var value = new string('x', 4 * 1024 * 1024);
+        var payload = Encoding.UTF8.GetBytes(alreadyWrapped
+            ? "{\"data\":{\"value\":\"" + value + "\"},\"error\":null}"
+            : "{\"value\":\"" + value + "\"}");
+        var middleware = new ApiResponseEnvelopeMiddleware(async current =>
+        {
+            current.Response.ContentType = "application/json";
+            await current.Response.Body.WriteAsync(payload);
+        });
+
+        // Warm serializer metadata and pooled output buffers before measuring the
+        // unavoidable input buffer. Stream.Null keeps this path on one thread.
+        await middleware.InvokeAsync(CreateContext());
+        await middleware.InvokeAsync(CreateContext());
+        var context = CreateContext();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var operation = middleware.InvokeAsync(context);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(operation.IsCompletedSuccessfully);
+        await operation;
+
+        // There is one response-sized MemoryStream allocation. A JsonElement.Clone
+        // adds another response-sized byte array and exceeds this generous budget.
+        Assert.InRange(allocated, 0, payload.LongLength + payload.LongLength / 2);
+
+        DefaultHttpContext CreateContext()
+        {
+            var current = new DefaultHttpContext { RequestServices = services };
+            current.Request.Method = "GET";
+            current.Response.Body = Stream.Null;
+            return current;
+        }
+    }
+
     [Fact]
     public async Task Json_download_and_swagger_document_are_left_in_their_original_format()
     {

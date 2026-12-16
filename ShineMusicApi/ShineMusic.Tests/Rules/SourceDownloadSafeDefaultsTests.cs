@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using ShineMusic.Api.Extensions;
 using ShineMusic.Model.Options;
 using ShineMusic.Service.SourceDownload;
+using ShineMusic.Tests.Infrastructure;
 using Xunit;
 
 namespace ShineMusic.Tests.Rules;
@@ -103,19 +104,8 @@ public sealed class SourceDownloadSafeDefaultsTests
     [Fact]
     public void Appsettings_and_code_defaults_agree_on_quality_policy_and_empty_provider_policies()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "ShineMusic.Api", "appsettings.json")))
-            directory = directory.Parent;
-        if (directory is null)
-        {
-            directory = new DirectoryInfo(Directory.GetCurrentDirectory());
-            while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "ShineMusicApi", "ShineMusic.Api", "appsettings.json")))
-                directory = directory.Parent;
-            if (directory is not null) directory = new DirectoryInfo(Path.Combine(directory.FullName, "ShineMusicApi"));
-        }
-        Assert.NotNull(directory);
         var configuration = new ConfigurationBuilder()
-            .AddJsonFile(Path.Combine(directory!.FullName, "ShineMusic.Api", "appsettings.json"))
+            .AddJsonFile(Path.Combine(TestProjectPaths.ApiDirectory(), "appsettings.json"))
             .Build();
         var configured = configuration.GetSection("SourceDownload").Get<SourceDownloadOptions>()!;
         var policy = configured.ProviderFramework.QualityPolicy;

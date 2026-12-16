@@ -247,6 +247,15 @@ $filter = 'FullyQualifiedName~CatalogMetadataMaintenanceTests|FullyQualifiedName
 dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj -c Release --no-build --filter $filter
 ```
 
+本轮 P1 数据回归在同一测试隔离环境中运行；先构建最新测试程序集，再核对点歌并发写入、API/Worker 初始化锁与个人曲库稳定分页：
+
+```powershell
+dotnet build ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj -c Release
+dotnet test ShineMusicApi/ShineMusic.Tests/ShineMusic.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~SongRequestWriteIntegrityTests|FullyQualifiedName~SongRequestPublicationConflictTests|FullyQualifiedName~SchemaInitializationConcurrencyTests|FullyQualifiedName~UserLibraryPaginationTests'
+```
+
+客户端新增专项分别为 Web 的 `node --test scripts/test-catalog-editor.mjs` 与 App 的 `node --test scripts/test-player-lifecycle.mjs scripts/test-user-library.mjs`，均在对应工程目录执行，现有 CI 的 `scripts/test-*.mjs` 入口会自动包含它们。
+
 前端检查在对应工程目录执行 `yarn typecheck`，并按受影响流程选择 `package.json` 中现有回归命令。App 构建用 `yarn build:app`，Web 构建用 `yarn build`；App 的 `yarn test:e2e` 提供 H5 浏览器回归。后文各工程说明列出专项命令。
 
 环境要求：.NET 10、Node 22、Yarn；数据库或媒体检查需要 FFmpeg／ffprobe。设置 `SHINEMUSIC_TEST_POSTGRES_CONNECTION` 时必须使用专用测试库；未设置时，相关测试需要 Docker 已启动且本机已有 `postgres:16-alpine` 镜像。前端依赖按锁文件安装，浏览器检查另需安装相应 Chromium。不要使用开发数据库运行破坏性测试。
@@ -289,7 +298,7 @@ npm --prefix services/unm-playback ci
 node --test deploy/check-host.test.mjs
 ```
 
-首次部署先创建用户、配置上表各项并准备数据盘，确认两个挂载点确已挂载。以下为启用全部服务时的示例，在当前版根目录由管理员执行。`/etc/shinemusic` 和环境文件由 root 所有，环境文件权限为 `0600`，只在仓库外编辑并填入真实值。发行目录必须包含启动预检脚本。已有站点应合并 Caddy 配置，避免覆盖其他域名。Caddy 域名与 `config/hosts.json` 的正式 `server.origin` 必须相同，`music.example.org` 仅为示例值。
+首次部署先创建用户、配置上表各项并准备数据盘，确认两个挂载点确已挂载。以下为启用全部服务时的示例，在当前版根目录由管理员执行。`/etc/shinemusic` 和环境文件由 root 所有，环境文件权限为 `0600`，只在仓库外编辑并填入真实值。发行目录必须包含 `deploy/check-host.mjs`、`deploy/runtime-paths.mjs` 和 `deploy/backup-files.mjs`。采用自定义持久目录或缓存目录时，同时调整 API、Worker 两个 systemd 单元中的 `mountpoint` 检查，使其检查真实数据盘挂载点。已有站点应合并 Caddy 配置，避免覆盖其他域名。Caddy 域名与 `config/hosts.json` 的正式 `server.origin` 必须相同，`music.example.org` 仅为示例值。
 
 ```bash
 install -d -o root -g root -m 0700 /etc/shinemusic
@@ -341,8 +350,10 @@ umask 077
 backup=$(mktemp -d /srv/backups/shinemusic.XXXXXXXX)
 docker exec shinemusic-postgres pg_dump -U shinemusic -Fc shinemusic > "$backup/db.dump"
 docker exec -i shinemusic-postgres pg_restore --list < "$backup/db.dump" > "$backup/contents.txt"
-tar -C /var/lib/shinemusic -cf "$backup/files.tar" library quarantine netease
-(cd "$backup" && sha256sum db.dump files.tar > SHA256SUMS)
+sudo systemd-run --wait --pipe --collect --unit=shinemusic-file-backup \
+  --property=EnvironmentFile=/etc/shinemusic/runtime.env \
+  /usr/bin/node /opt/shinemusic/current/deploy/backup-files.mjs "$backup"
+(cd "$backup" && sha256sum db.dump library.tar quarantine.tar netease.tar roots.json > SHA256SUMS)
 ```
 
 3. 在隔离演练机用同一 PostgreSQL 大版本、独立空卷及同名数据库角色，先校验备份，再恢复到全新数据库和空目录。以下在备份目录操作，容器名专指演练实例。测试配置只连接演练数据库、隔离 Redis/RabbitMQ 和恢复目录，重新核对目录属主和权限，不启用真实账号或外发任务。
@@ -353,8 +364,13 @@ sha256sum -c SHA256SUMS
 docker exec shinemusic-drill-postgres createdb -U shinemusic -T template0 shinemusic_restore
 docker exec -i shinemusic-drill-postgres pg_restore -U shinemusic --exit-on-error -d shinemusic_restore < db.dump
 restore=$(mktemp -d /srv/restore/shinemusic.XXXXXXXX)
-tar -xf files.tar -C "$restore"
+mkdir -p "$restore/library" "$restore/quarantine" "$restore/netease"
+tar -xf library.tar -C "$restore/library"
+tar -xf quarantine.tar -C "$restore/quarantine"
+tar -xf netease.tar -C "$restore/netease"
 ```
+
+文件备份读取与服务相同的运行配置，分别归档实际生效的曲库、隔离区和网易凭据根目录，包含目录链接指向的内容；临时播放缓存不归档。`roots.json` 记录备份来源。恢复演练时将 `Storage__LibraryRoot`、`Storage__QuarantineRoot`、`SourceDownload__NeteaseEnhanced__CredentialDirectory` 指向上述全新目录，并依据清单核对来源；不要直接写回旧主机的绝对路径。备份输出必须在所有持久目录及其内部链接目标之外。
 
 4. 对照备份时的记录核查曲目和任务数量、抽样文件哈希、登录、播放、重启与租约恢复。升级失败时先停两端，兼容的数据库可切回旧版和对应配置。若结构或文件已不兼容，切换到同一快照恢复出的数据库、文件及队列，核对任务后再开放入口。保留失败现场和新写入数据，避免覆盖原库。
 
@@ -405,6 +421,8 @@ HTTP 下载通过不可变前缀快照支持跨 Worker 恢复，强 ETag、资�
 仓库 `appsettings.json` 当前为音源抓歌配置 `SourceDownload:AutoPublishThreshold=90`。管理员本地上传完成媒体处理后等待手动入库，不再由后台按分数自动发布或自动发布重试；保留的 `LibraryImport:AutoPublishThreshold=75` 配置不再触发本地上传直通。外部音源的自动发布仍按有效配置及身份、质量规则执行。
 
 达到阈值后仍需通过独立的发布条件：信息来源和目标身份核验、阻断冲突检查、必要资料、转码及音频交付检查、有效执行租约等。人工发布与自动发布共用发布服务；`forceFulfill` 只影响点歌联动，不能跳过发布前置条件。公开曲库的“核心资料缺失”筛选检查标题、艺人、专辑、有效年份和曲目或专辑封面，曲序、碟序及流派属于可选资料。
+
+点歌创建、两条重开入口、撤回、管理员状态更新及发布联动共用 [SongRequestWrites](ShineMusicApi/ShineMusic.Service/Library/SongRequestWrites.cs)。同一归一化标题、艺人和专辑只允许一条非 `declined`/`withdrawn` 需求，未填专辑的 NULL 与空字符串使用同一键；创建或重开冲突返回 409。两条重开入口均要求原因并清除旧管理员备注。管理更新与发布竞争时，只有获胜事务写入事件、通知和审计；相同管理更新或同曲发布重试不重复产生副作用。发布联动与曲目发布共用事务，已关闭需求和已满足需求的其他曲目不能被覆盖。
 
 评分变更支持先预览、再显式应用：管理员接口为 `POST /api/v1/admin/import-items/rescore`，字段核验为 `POST /api/v1/admin/import-items/{itemId}/verify-score`；命令行入口见 [后端与媒体 Worker](#backend)。重评分更新评分与证据，不直接修改公开曲目或触发发布；已发布条目的原发布评分留存供追溯，变更中的并发条目会跳过或返回冲突。
 
@@ -540,6 +558,8 @@ dotnet run --project ShineMusicApi/ShineMusic.Worker
 禁用 API 的 launch profile 后，也不会继承其中的监听端口；示例因此显式指定 `--urls`，避免回退到框架默认地址。
 
 Worker 固定运行媒体组，在仓库布局下默认复用 API 内容根目录。媒体组负责 Outbox、下载与导入消费、相关重试、租约恢复及音源健康监控。API `web` 组负责歌词、点歌归档、歌单待补齐、临时播放清理和私有库工作流扫描。`none` 可关闭 API 的这些后台任务。API 模式只接受 `all`、`web`、`media` 和 `none`，忽略大小写及两侧空格。缺省为 `all`，显式空白或未知值在启动时失败。`media` 只限制 API 后台任务，HTTP 仍可用。恢复单进程部署时移除 `Worker__Mode` 或设为 `all`。
+
+API 与 Worker 的数据库结构初始化共用按数据库/schema 隔离的 PostgreSQL 会话 advisory lock；并行启动时后来的宿主等待前一个完成，初始化失败或连接关闭后释放锁。启动还检查有效点歌业务键并补建部分唯一索引。存量同键重复会阻止启动并保留全部记录：先按 `normalized_title`、`normalized_artist_name`、`COALESCE(normalized_album_title, '')` 核对 `song_requests` 中非 `declined`/`withdrawn` 的记录，由运维确认保留哪条有效需求后再启动，程序不自动合并或删除需求。
 
 拆分后的进程须连接相同业务数据库和 RabbitMQ，并访问同一批原件、隔离文件、曲库资产和加密凭据。按 [Worker 内容根规则](ShineMusicApi/ShineMusic.Common/Configuration/WorkerContentRootExtensions.cs)，显式设置的 `SHINEMUSIC_WORKER_CONTENT_ROOT` 优先，必须是含 `appsettings.json` 的绝对目录。未指定时从 Worker 程序集目录向上查找 `ShineMusicApi/ShineMusic.slnx`。找到后复用 API 目录及仓库配置，否则使用 Worker 发布目录。显式目录和独立发布模式均不自动加载仓库 `.env` 和 `config/hosts.json`，请直接提供所需配置。内容根不同的进程应使用指向相同持久目录的绝对路径。分组注册见 [ServiceCollectionExtensions](ShineMusicApi/ShineMusic.Api/Extensions/ServiceCollectionExtensions.cs)。
 
@@ -1227,7 +1247,7 @@ Windows 会从服务内容目录向上寻找 `ShineMusicApi/tools/ffmpeg/bin`；
 
 API 示例见 `services/jamendo-lossless/JamendoLossless.http`：`GET /search?query=Shearer`、`GET /tracks/31427`、`POST /downloads`（JSON `{"trackId":31427}`），成功返回 201、Location 和验证结果；`GET /downloads/{id}/file` 支持完整下载和 Range。非法输入400，资源不存在或未允许下载404，媒体验证失败422，上游失败502，服务内部超时504。上游可用性会变化，不做自动重试承诺。
 
-单首上限512 MiB，最多同时两首，整个下载最多十分钟。每次重定向限制在官方 Jamendo HTTPS 域；有 Content-Length 时要求实际长度一致，随后检查 FLAC 单音轨、采样率/位深/时长，并用 ffmpeg `-xerror` 完整解码，再发布随机文件名与清单。SHA-256 用于标识本次文件，Jamendo 未提供官方校验和；FLAC 和完整解码不能证明录音母源从未经过有损转码。取消时先等待验证子进程退出再清理。文件默认存放在服务内容目录 `data/`，重启后链接仍可用，由用户管理；强制终止宿主可能留下无下载链接的 `.part`。GET 信任本机文件和清单，不重复解码。
+单首上限512 MiB，最多同时两首，整个下载最多十分钟。每次重定向限制在官方 Jamendo HTTPS 域；有 Content-Length 时要求实际长度一致，随后检查 FLAC 单音轨、采样率/位深/时长，并用 ffmpeg `-xerror` 以原位深流式解码 PCM，核对 STREAMINFO 的总采样数及非零 MD5，再发布随机文件名与清单。MD5 未提供时仍须通过精确采样计数；总采样数缺失、位深不属于 8/16/24/32 或头部与探测结果不一致时返回 422。SHA-256 用于标识本次文件，Jamendo 未提供官方文件校验和；FLAC 和完整解码不能证明录音母源从未经过有损转码。取消时先等待验证子进程退出再清理。文件默认存放在服务内容目录 `data/`，重启后链接仍可用，由用户管理；强制终止宿主可能留下无下载链接的 `.part`。GET 信任本机文件和清单，不重复解码。
 
 2026-12-12 实测：最终 Windows 自包含服务真实下载 Shearer《Dummy》（31427），21,260,833字节，FLAC 16bit/44.1kHz双声道，158.426667秒；SHA-256 与历史上游样本一致。完整 GET 200且哈希一致、完整解码退出0，Range 206返回1024字节，非法ID400、真实禁止下载曲目1785578返回404、不存在资源404、越界Range416。另一次隔离实例遇到上游失败，正确返回502且无临时文件。后续同一禁止下载曲目复查遇上游超时返回504，不能保证每次都能完成权限查询。详细验收报告仅保存在本机。这些是专项验证，不是完整CI。
 
@@ -1238,6 +1258,17 @@ API 示例见 `services/jamendo-lossless/JamendoLossless.http`：`GET /search?qu
 音源调研资料仅保存在本机，克隆仓库不包含这些归档、解压副本和离线依赖。固定参考源码、commit、许可证和哈希保存在 `services/source-candidates/public`，.NET运行不依赖归档的yt-dlp/Python。Qobuz/Tidal源码备选在 `services/source-candidates/commercial`；hifi-api的61个wheel（17,350,039字节）已核验哈希并有Windows CPython3.11离线重建记录，不包括Python安装器，也不能推导qobuz-dl依赖已离线重建。商业备选尚无有效账号音频下载验收，不满足匿名下载交付。
 
 ## 维护记录
+
+- 2026-12-16 完成深度审查剩余 22 项 P2 的本地完整整合验收，保留全部 P1。包含根 `shared` 的完整安全源码快照离线还原及 Release 全解决方案构建通过（0 警告、0 错误）；一次性 PostgreSQL 16.16 最终非规模回归 **2,635/2,635、0 失败、0 跳过、退出 0**，另有 F6 Scale 3/3。相关定向 105/105 与配置/路径专项 41/41 是重叠验证，不与全套累加。整合构建修正流读取内部 helper 的取消参数顺序、Unix 权限调用显式 UTF-8 NUL 字节、测试计时器释放及测试流异步实现；下载默认配置测试复用已有源码路径 helper。首轮全套的 18 条失败来自隔离快照缺三个已提交配置和一条旧测试路径，补齐安全配置并修正路径后完整重跑通过，原断言未放宽。点歌写入 40/40、资产生命周期 26/26、重新匹配 2/2 均纳入最终全套；本轮临时数据库已正常停止。未执行 Git 暂存、提交或推送。
+- 2026-12-16 继续处理深度审查 P2。收听历史仅以 `play` 事件统计次数与最近时间，在计数和分页前过滤不可见曲目，并以曲目 ID 稳定处理同时间戳；歌单下载队列索引在新库和已有表重启时均补齐。到期资产按存储键统一回收，保护引用仍阻止删除，分页扫描可继续处理前 100 条之后的资产。导入后台任务与发布流程共用结算规则，身份拒绝计入带错完成，重复结算保留首次完成时间。该数据批次隔离 Release 全解决方案构建为 0 警告、0 错误，一次性 PostgreSQL 16.16 新回归 26/26、0 跳过；相同测试运行于保留 P1 的旧实现为 14 失败、12 通过。首次运行发现的结算锁参数格式错误已修正并重新构建、复验。可按 `ListeningHistoryIntegrityTests|PlaylistDownloadQueueSchemaTests|StorageRetentionIntegrityTests|ImportBatchSettlementIntegrityTests` 选择回归。
+- 同轮 App 收藏读写共享版本，同曲写入按顺序执行，读取会等待包括等待期间新增的所有写入；账号切换使旧响应及回滚失效。暂停保留当前曲目尚未返回的歌词，原生切歌正确接受 0 秒进度，队列外单曲播放建立并选中单曲队列。播放进度单独保存小记录，兼容原有账号隔离的队列快照；5,000 首队列的进度回归不再遍历队列。本轮完整 App Node 回归 243/243、类型与 i18n、排除 `.env*` 的安全副本调试资源包构建均通过；H5 移动/桌面 mock 76/76，2 workers、0 retries，运行器退出 0。本轮端口归属核实后清理了阻碍 Windows 收尾的测试服务器；未生成 APK或验收真机。专项入口为 `node --test ShineMusicApp/scripts/test-library-races.mjs ShineMusicApp/scripts/test-player-state.mjs ShineMusicApp/scripts/test-player-lifecycle.mjs`。
+- 同轮 Web 曲库编辑区分省略与清空，PATCH 增加可选 `clearTrackNumber`、`clearDiscNumber`、`clearReleaseYear`；地区以空字符串清空，数字输入先检查整数与范围，同时设置和清空同一字段返回验证错误。已播放后缓冲的共享播放器进入试听时暂停并保留进度，首次加载仍可取消。本轮完整 Web Node 回归 263/263、类型与生产构建、双端生成契约检查通过；后端 `CatalogMetadataPatchIntegrityTests` 13/13 已在完整 P2 快照和一次性数据库上验收。
+- 同轮 AAC 缓存使用增量容量记账，初始化与周期清理核对磁盘；外部歌单响应以流读取，单响应最多 16 MiB，缺失或虚报长度头同样受限；JSON 直接解析 UTF-8 流，API 成功响应封装复用有效文档中的元素。本地目录映射建立 ID 字典，保留可见性及映射证据检查。歌单解析快照默认最多 128 份、每用户 8 份，总曲目 100,000、每用户 20,000，保留 15 分钟且每分钟清理；超过预算的单份结果不保留快照，后续依赖该快照的选择性导入可能需要重新预览。本轮缓存预算 4/4、解析缓存 7/7、HTTP 正文上限/超时/取消 11/11、响应封装 29/29（含两条 4 MiB 分配预算）、目录批量映射非规模 4/4 均通过；F6 的 500/1,000/5,000 首合成规模回归 3/3 通过；预热一次后五次中位耗时分别为 92.525/100.201/561.624 毫秒，进程 CPU 为 93.750/109.375/500.000 毫秒，托管分配为 15,260,968/29,777,472/147,712,856 字节。数据包含 SQL、身份和文件读取；CPU/分配不含独立 PostgreSQL 与原生分配，没有时间阈值、旧版改善比例或生产吞吐结论。
+- 同轮三个宿主共用媒体工具路径解析；Unix 按当前有效身份检查候选可执行权限，不可用的 PATH 候选继续回退。两独立媒体服务新增共用工具样本和本机 HTTP 下载/Range 回归，CI 在三系统独立发布前执行两套 harness 并保留日志。Windows 本轮 Archive 10/10、Jamendo 24/24 及两套 Release 发布通过，发布物无测试目录或 harness 程序集。修正工具测试的 Windows 路径比较，新增 Jamendo 预取消与正文读取取消后清理、槽位归还及后续下载恢复检查。两端生产 HTTP 路由实测下载 201、Range 206 和字节；截断与取消通过真实 service 直接调用验证，未覆盖 HTTP 异常/取消端到端路径。CI 计划/本机入口/部署 28/28、工具 32/32、元数据工具 10/10 与 README 链接通过；Unix 原生权限和远端 CI 未执行。数据阶段曾缺配置的 `AdminImportRematchTests` 在本轮完整安全快照上 2/2 通过。
+
+- 2026-12-16 完成深度审查中 12 项 P1 的修复与本地集成验收。Web 曲库编辑、封面、维护与歌词异步操作绑定当前曲目和编辑版本，歌词删除确认后再次核对归属，艺人使用独立输入并保留未改关系；Web 脚本回归 254/254、类型检查与生产构建通过。App 停止播放及原生暂停使旧校验失效，个人曲库按总数分页收齐，同时间戳按引用 ID 稳定排序；App 脚本回归 222/222、类型检查、i18n 与调试构建通过（未生成 APK）。H5 移动/桌面 mock 回归 76/76、退出 0；断言完成后清理了阻塞 Windows 测试收尾的本轮开发服务器子进程。
+- 同轮点歌创建、重开、撤回、管理更新与发布联动集中到共用写入服务，投票和关注仅对目标重复键幂等，数据库初始化加入跨宿主锁。本轮隔离 Release 全解决方案构建 0 警告、0 错误；临时 PostgreSQL 16.16 上非规模回归 2566/2566、工具回归 32/32、元数据工具回归 10/10 均通过，0 跳过。末次补齐复用已有曲目的并发冲突映射为 409 后，以最新隔离构建再次运行点歌、初始化锁、曲库分页、发布重试/复用、重新匹配与目录映射等相关回归 88/88，包含实际发布入口的事务回滚验证。双端契约一致，CI 计划及本机入口 18 项、README 链接与差异检查通过。隔离旧基线对照中，D1/D2/B2/U2 的 28 项有 20 项失败，追加 B1 控制器 7 项有 6 项失败，证实回归能检出原行为。
+- 同轮 Jamendo 增加 FLAC 原位深 PCM 采样计数与可用 MD5 校验，专项 20/20，通过 Release 构建及独立发布；缺总采样数或不支持的位深拒绝发布。Archive 清理异常仍归还下载名额，取消时等待子进程退出，专项 8/8、独立 Release 发布通过。两项均使用模拟上游和本地故障验证。部署备份按有效持久目录生成三个归档及来源清单，部署专项 10/10；Windows 临时目录的目录链接备份与恢复通过。Linux/systemd、真实上游、真机和真实大曲库恢复尚未验证。独立专项入口为 `dotnet run --project services/jamendo-lossless/tests/JamendoLossless.IntegrityTests.csproj -c Release`、`dotnet run --project services/archive-lossless/tests/ArchiveLossless.RegressionTests.csproj -c Release` 和 `node --test deploy/check-host.test.mjs`。
 
 - 2026-12-15 补齐独立服务的目标架构包源，统一媒体工具定位，支持独立发布 Worker，增加本机预检、按服务启动和三系统 CI 检查。Windows 隔离副本中 20 个 .NET 项目 Release 构建 0 警告、0 错误。离线后端 346 项、工具 32 项、元数据 10 项通过，双端契约和两个媒体探针的离线检查通过。Archive、Jamendo 在 `osx-arm64`、`osx-x64`、`linux-x64` 和 `win-x64` 共 8 份框架依赖发布物均通过架构检查。macOS、Linux 原生运行和远程 CI 仍待验证。
 - 同日验证本机入口 11 项、CI 计划 7 项、部署预检 5 项通过。覆盖目录链接启动、媒体工具执行权限回退和 Windows 环境变量大小写冲突。Git Bash 直接执行工作流中的独立服务发布步骤，在含空格的目录下通过两项 Windows 发布。

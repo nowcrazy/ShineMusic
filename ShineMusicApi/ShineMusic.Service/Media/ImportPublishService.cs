@@ -335,6 +335,9 @@ public sealed class ImportPublishService(
                 candidate => candidate.Id == item.SongRequestId.Value, cancellationToken);
             if (request is null)
                 return ImportPublishResult.Failure(ImportPublishErrorKind.NotFound, "The linked song request was not found.");
+            if (!SongRequestStateMachine.IsTransitionAllowed(request.Status, SongRequestStatuses.Fulfilled)
+                && !(request.Status == SongRequestStatuses.Fulfilled && reuseTrack?.Id == request.MatchedTrackId))
+                return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, "The linked song request can no longer be fulfilled.");
 
             var matchCheck = fulfillmentOptions.Value.Check("TitleArtistMatch");
             if (matchCheck.IsEnabled)
@@ -385,18 +388,27 @@ public sealed class ImportPublishService(
             var hours = double.TryParse(configuration["MediaStorage:ReplacementRetentionHours"],
                 System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var configured)
                 && double.IsFinite(configured) ? Math.Clamp(configured, 0, 8760) : 24;
-            var result = await new AssetReplacementService(db, libraryPaths, mediaService, TimeSpan.FromHours(hours))
-                .ReplaceAsync(reuseTrack, item, sourcePath, cancellationToken,
-                    token => CompletePublicationAsync(item, reuseTrack, context, pendingAudits, token),
-                    async token =>
-                    {
-                        await ImportExecutionGuard.LockAsync(db, item, context.AttemptId, token, context.IsRematch);
-                        if (audioStorage is not null && await ImportCatalog.TryReuseAsync(db, item, audioStorage, token) != reuseTrack.Id)
-                            throw new InvalidOperationException("catalog_changed");
-                    },
-                    token => SavePublishedItemAsync(item, context, token), allowRepair: audioStorage is not null);
-            if (result.Succeeded) await FinishPublicationAsync(item);
-            return result;
+            try
+            {
+                var result = await new AssetReplacementService(db, libraryPaths, mediaService, TimeSpan.FromHours(hours))
+                    .ReplaceAsync(reuseTrack, item, sourcePath, cancellationToken,
+                        token => CompletePublicationAsync(item, reuseTrack, context, pendingAudits, token),
+                        async token =>
+                        {
+                            await ImportExecutionGuard.LockAsync(db, item, context.AttemptId, token, context.IsRematch);
+                            if (audioStorage is not null && await ImportCatalog.TryReuseAsync(db, item, audioStorage, token) != reuseTrack.Id)
+                                throw new InvalidOperationException("catalog_changed");
+                        },
+                        token => SavePublishedItemAsync(item, context, token), allowRepair: audioStorage is not null);
+                if (result.Succeeded) await FinishPublicationAsync(item);
+                return result;
+            }
+            catch (SongRequestWrites.WriteConflictException exception)
+            {
+                // Equal-quality reuse also executes the fulfillment callback inside a transaction.
+                // Its rollback must produce the same conflict response as a new publication.
+                return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, exception.Message);
+            }
         }
 
         var track = new Track
@@ -719,6 +731,11 @@ public sealed class ImportPublishService(
             return ImportPublishResult.Success(track.Id, item.Status);
         }
         // DbException 覆盖 Npgsql 的数据层异常（如内容哈希唯一冲突），与原先 DbUpdateException 的处理范围一致。
+        catch (SongRequestWrites.WriteConflictException exception)
+        {
+            foreach (var path in copiedPaths) TryDelete(path);
+            return ImportPublishResult.Failure(ImportPublishErrorKind.Conflict, exception.Message);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or MediaProcessingException or SqlSugarException or System.Data.Common.DbException
             or Media.MediaLeaseLostException or OperationCanceledException)
         {
@@ -771,22 +788,9 @@ public sealed class ImportPublishService(
     {
         if (item.SongRequestId is { } requestId)
         {
-            var request = await db.Queryable<SongRequestRecord>().FirstAsync(r => r.Id == requestId, ct)
-                ?? throw new InvalidOperationException("linked_request_missing");
-            var previous = request.Status;
-            if (previous != SongRequestStatuses.Fulfilled || request.MatchedTrackId != track.Id)
-            {
-                request.Status = SongRequestStatuses.Fulfilled;
-                request.MatchedTrackId = track.Id;
-                request.UpdatedAtUtc = DateTime.UtcNow;
-                await db.Updateable(request).ExecuteCommandAsync(ct);
-                SongRequestEvents.Add(db, request, SongRequestEventKinds.Fulfilled, previous, SongRequestStatuses.Fulfilled,
-                    context.ActorUserId == Guid.Empty ? null : context.ActorUserId,
-                    context.IsAutomatic ? SongRequestActorKinds.System : SongRequestActorKinds.Admin, $"通过发布《{track.Title}》满足");
-                NotificationWriter.Push(db, request.CreatedByUserId, NotificationKinds.SongRequestFulfilled,
-                    $"你想要的《{request.Title}》已入库", "现在可以在曲库里找到并播放了。",
-                    NotificationWriter.RequestsPageUrl, "song_request", request.Id.ToString());
-            }
+            await SongRequestWrites.FulfillFromPublicationAsync(db, requestId, track.Id, track.Title,
+                context.ActorUserId == Guid.Empty ? null : context.ActorUserId,
+                context.IsAutomatic ? SongRequestActorKinds.System : SongRequestActorKinds.Admin, ct);
         }
         if (!item.IsUserUpload)
             await ImportCatalog.ConfirmPublicationAsync(db, item, track.Id, ct);
@@ -841,33 +845,8 @@ public sealed class ImportPublishService(
     }
 
     /// <summary>批次状态收口，供发布和管理端复用。</summary>
-    public static async Task UpdateBatchStatusAsync(ISqlSugarClient db, Guid batchId, CancellationToken cancellationToken)
-    {
-        var statuses = await db.Queryable<LibraryImportItem>()
-            .Where(item => item.BatchId == batchId)
-            .Select(item => item.Status)
-            .ToListAsync(cancellationToken);
-        if (statuses.Count == 0 || statuses.Any(status => status is not (
-            LibraryImportItemStatuses.PendingReview or
-            LibraryImportItemStatuses.ReadyToPublish or
-            LibraryImportItemStatuses.PendingPublication or
-            LibraryImportItemStatuses.Published or
-            LibraryImportItemStatuses.Rejected or
-            LibraryImportItemStatuses.IdentityRejected or
-            LibraryImportItemStatuses.ProcessingFailed)))
-            return;
-
-        var hasErrors = statuses.Any(status => status is
-            LibraryImportItemStatuses.ProcessingFailed or
-            LibraryImportItemStatuses.Rejected or
-            LibraryImportItemStatuses.IdentityRejected);
-        var batchStatus = hasErrors ? LibraryImportStatuses.CompletedWithErrors : LibraryImportStatuses.Completed;
-        await db.Updateable<LibraryImportBatch>()
-            .SetColumns(batch => batch.Status == batchStatus)
-            .SetColumns(batch => batch.CompletedAtUtc == DateTime.UtcNow)
-            .Where(batch => batch.Id == batchId)
-            .ExecuteCommandAsync(cancellationToken);
-    }
+    public static Task UpdateBatchStatusAsync(ISqlSugarClient db, Guid batchId, CancellationToken cancellationToken) =>
+        ImportBatchSettlement.UpdateAsync(db, batchId, cancellationToken);
 
     /// <summary>暂存审计条目（随发布事务一并提交）。系统 actor 用 <see cref="Guid.Empty"/> 标识。</summary>
     private static void AddAudit(List<AdminAuditEntry> pendingAudits, ImportPublishContext context, string action, string resourceType, Guid resourceId, object? details = null)

@@ -55,9 +55,8 @@ public sealed partial class KugouPlaylistParser(IHttpClientFactory httpClientFac
         int? metadataTotal = null;
 
         // 歌单元数据（名称/封面/简介）：plist/list 首页
-        var metaRaw = await PlaylistHttpText.GetStringAsync(
-            client, $"{ListBase}/{id}/?json=true", cancellationToken);
-        using (var metaDoc = ParseJson(metaRaw, "无法读取酷狗公开歌单页面，请稍后重试。"))
+        using (var metaDoc = await GetJsonAsync(client, $"{ListBase}/{id}/?json=true",
+            "无法读取酷狗公开歌单页面，请稍后重试。", cancellationToken))
         {
             // 失效链接 / 新版 collection_ 精选集会返回 info:false；对非 Object 元素调用
             // TryGetProperty 会抛 InvalidOperationException 并冒泡成 500（2026-11-10 实测修复）。
@@ -86,9 +85,9 @@ public sealed partial class KugouPlaylistParser(IHttpClientFactory httpClientFac
         int? total = null;
         for (var page = 1; page <= MaxPages && (!total.HasValue || items.Count < total.Value); page++)
         {
-            var raw = await PlaylistHttpText.GetStringAsync(
-                client, $"{SongsBase}?specialid={Uri.EscapeDataString(canonicalId)}&page={page}&pagesize={PageSize}&version=9150", cancellationToken);
-            using var doc = ParseJson(raw, "酷狗歌单曲目数据格式无效，请稍后重试。");
+            using var doc = await GetJsonAsync(client,
+                $"{SongsBase}?specialid={Uri.EscapeDataString(canonicalId)}&page={page}&pagesize={PageSize}&version=9150",
+                "酷狗歌单曲目数据格式无效，请稍后重试。", cancellationToken);
             var root = doc.RootElement;
             if (!root.TryGetProperty("data", out var data)
                 || !data.TryGetProperty("total", out var totalElement)
@@ -191,11 +190,12 @@ public sealed partial class KugouPlaylistParser(IHttpClientFactory httpClientFac
     }
 
     /// <summary>平台返回非 JSON（风控页 / HTML / 空体）时统一降级为 400，避免 JsonException 冒泡成 500。</summary>
-    private static JsonDocument ParseJson(string raw, string errorMessage)
+    private static async Task<JsonDocument> GetJsonAsync(HttpClient client, string url, string errorMessage,
+        CancellationToken cancellationToken)
     {
         try
         {
-            return JsonDocument.Parse(raw);
+            return await PlaylistHttpText.GetJsonAsync(client, url, cancellationToken);
         }
         catch (JsonException)
         {

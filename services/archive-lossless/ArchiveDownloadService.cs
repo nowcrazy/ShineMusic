@@ -10,18 +10,22 @@ namespace ArchiveLossless;
 public sealed class ArchiveDownloadService : IArchiveDownloadService, IDisposable
 {
     private const long MaxBytes = 512L * 1024 * 1024;
-    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan };
-    private readonly SemaphoreSlim _slots = new(2);
+    private readonly HttpClient _http;
+    private readonly SemaphoreSlim _slots = new(2, 2);
     private readonly string _data;
     private readonly string _ffprobe;
     private readonly string _ffmpeg;
 
     public ArchiveDownloadService(IConfiguration configuration, IHostEnvironment environment)
+        : this(configuration, environment, new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { }
+
+    internal ArchiveDownloadService(IConfiguration configuration, IHostEnvironment environment, HttpMessageHandler handler)
     {
+        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         _data = Path.GetFullPath(configuration["Archive:DataDirectory"] ?? Path.Combine(environment.ContentRootPath, "data"));
         Directory.CreateDirectory(_data);
-        _ffprobe = configuration["Archive:FfprobePath"] ?? FindTool("ffprobe", environment.ContentRootPath);
-        _ffmpeg = configuration["Archive:FfmpegPath"] ?? FindTool("ffmpeg", environment.ContentRootPath);
+        _ffprobe = ToolLocator.Resolve(configuration["Archive:FfprobePath"] ?? "ffprobe", environment.ContentRootPath);
+        _ffmpeg = ToolLocator.Resolve(configuration["Archive:FfmpegPath"] ?? "ffmpeg", environment.ContentRootPath);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("ShineMusic-ArchiveLossless/1.0");
     }
 
@@ -126,9 +130,21 @@ public sealed class ArchiveDownloadService : IArchiveDownloadService, IDisposabl
         }
         finally
         {
-            File.Delete(partial);
-            if (!published) { File.Delete(destination); File.Delete(manifest); }
-            _slots.Release();
+            try { CleanupFiles(partial, destination, manifest, published); }
+            finally { _slots.Release(); }
+        }
+    }
+
+    private static void CleanupFiles(string partial, string destination, string manifest, bool published)
+    {
+        try { File.Delete(partial); }
+        finally
+        {
+            if (!published)
+            {
+                try { File.Delete(destination); }
+                finally { File.Delete(manifest); }
+            }
         }
     }
 
@@ -181,21 +197,16 @@ public sealed class ArchiveDownloadService : IArchiveDownloadService, IDisposabl
         var output = process.StandardOutput.ReadToEndAsync(token);
         var errors = process.StandardError.ReadToEndAsync(token);
         try { await process.WaitForExitAsync(token); }
-        catch { if (!process.HasExited) process.Kill(entireProcessTree: true); throw; }
+        catch
+        {
+            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) when (process.HasExited) { }
+            await process.WaitForExitAsync(CancellationToken.None);
+            throw;
+        }
         await errors;
         if (process.ExitCode != 0) throw new InvalidDataException();
         return await output;
-    }
-
-    private static string FindTool(string tool, string contentRoot)
-    {
-        if (OperatingSystem.IsWindows())
-            for (var directory = new DirectoryInfo(contentRoot); directory is not null; directory = directory.Parent)
-            {
-                var candidate = Path.Combine(directory.FullName, "ShineMusicApi", "tools", "ffmpeg", "bin", tool + ".exe");
-                if (File.Exists(candidate)) return candidate;
-            }
-        return tool;
     }
 
     private static void ValidateIdentifier(string value)

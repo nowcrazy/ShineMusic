@@ -22,6 +22,7 @@ namespace ShineMusic.Repository.Data;
 /// <summary>SqlSugar CodeFirst 初始化器：空库启动时创建全部实体表结构。</summary>
 public static class SqlSugarSchemaBootstrap
 {
+    public const string ActiveSongRequestKeyIndex = "ux_song_requests_active_key";
     /// <summary>
     /// 确保连接串中的业务库存在：不存在则创建，已存在则跳过。返回是否实际新建。
     /// 此时业务库可能还不存在、无法连接，因此改连 PG 维护库 postgres，查 pg_database 后按需建库；
@@ -60,6 +61,7 @@ public static class SqlSugarSchemaBootstrap
     /// <summary>库为空（核心表 users 不存在）时对所有 [SugarTable] 实体执行 CodeFirst 建表；否则仅补建缺失的新表与新列。</summary>
     public static void Initialize(ISqlSugarClient db, ILogger logger)
     {
+        using var initializationLock = PostgresSchemaInitializationLock.Acquire(db.CurrentConnectionConfig.ConnectionString);
         var entityTypes = typeof(ShineMusic.Model.Entities.ApplicationUser).Assembly
             .GetTypes()
             .Where(type => type is { IsClass: true, IsAbstract: false } &&
@@ -73,8 +75,10 @@ public static class SqlSugarSchemaBootstrap
             EnsureActiveRefreshSessionIndex(db);
             EnsureMediaLeaseIndexes(db);
             EnsureMessageOutboxIndexes(db);
+            EnsurePlaylistDownloadQueueIndexes(db);
             EnsurePlaylistShareColumn(db, logger);
             EnsureCatalogMappingIndexes(db);
+            EnsureSongRequestUniqueness(db, logger);
             return;
         }
 
@@ -174,7 +178,31 @@ public static class SqlSugarSchemaBootstrap
         // 存量库：details_json 早期由 CodeFirst 默认建为 varchar(255)，写入完整请求快照会触发
         // PG 22001（推荐策略保存 500 的根因）。varchar→text 在 PG 中二进制兼容、不重写表，幂等升级一次。
         EnsureTextColumn(db, logger, "admin_audit_entries", ToSnakeCase(nameof(ShineMusic.Model.Entities.AdminAuditEntry.DetailsJson)));
+        EnsurePlaylistDownloadQueueIndexes(db);
         EnsureCatalogMappingIndexes(db);
+        EnsureSongRequestUniqueness(db, logger);
+    }
+
+    /// <summary>Enforce the same business key for creation and reopening without rewriting historical requests.</summary>
+    public static void EnsureSongRequestUniqueness(ISqlSugarClient db, ILogger logger)
+    {
+        // NULL and empty album identify the same unspecified album. Closed requests may be resubmitted.
+        // Keep existing records intact: duplicates require an operator to choose which request to retain.
+        var duplicates = db.Ado.SqlQuery<int>("""
+            SELECT 1 FROM song_requests
+            WHERE status NOT IN ('declined', 'withdrawn')
+            GROUP BY normalized_title, normalized_artist_name, COALESCE(normalized_album_title, '')
+            HAVING COUNT(*) > 1
+            LIMIT 1
+            """);
+        if (duplicates.Count != 0)
+            throw new InvalidOperationException("Active song request duplicates must be resolved before startup. Review song_requests grouped by normalized_title, normalized_artist_name and COALESCE(normalized_album_title, ''); retain one active request per key. No requests were changed.");
+        logger.LogInformation("SqlSugar schema patch: ensuring the active song request business key.");
+        db.Ado.ExecuteCommand($"""
+            CREATE UNIQUE INDEX IF NOT EXISTS {ActiveSongRequestKeyIndex}
+            ON song_requests (normalized_title, normalized_artist_name, (COALESCE(normalized_album_title, '')))
+            WHERE status NOT IN ('declined', 'withdrawn')
+            """);
     }
 
     /// <summary>幂等补充可空分享标识及非空值唯一索引，不回填、不改变既有歌单。</summary>
@@ -350,10 +378,17 @@ public static class SqlSugarSchemaBootstrap
                 "updated_at_utc" timestamp with time zone NOT NULL,
                 "search_diagnostics_json" text NULL
             );
-            CREATE INDEX "ix_playlist_download_queue_items_status_created_at_utc"
-                ON "playlist_download_queue_items" ("status", "created_at_utc");
             """;
         db.Ado.ExecuteCommand(ddl);
+    }
+
+    // Index repair is independent of table creation so both CodeFirst databases and existing tables get it.
+    private static void EnsurePlaylistDownloadQueueIndexes(ISqlSugarClient db)
+    {
+        db.Ado.ExecuteCommand("""
+            CREATE INDEX IF NOT EXISTS "ix_playlist_download_queue_items_status_created_at_utc"
+                ON "playlist_download_queue_items" ("status", "created_at_utc")
+            """);
     }
 
     /// <summary>

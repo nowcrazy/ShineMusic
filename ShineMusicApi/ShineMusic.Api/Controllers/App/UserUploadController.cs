@@ -357,7 +357,7 @@ public sealed class UserUploadController : ControllerBase
             .Where(item => item.UserId == userId)
             .Where(item => SqlFunc.Subqueryable<Track>().Where(track => track.Id == item.TrackId && !track.IsRecycled).Any())
             .ToListAsync(cancellationToken);
-        var ordered = allRows.OrderByDescending(item => item.AddedAtUtc).ToList();
+        var ordered = allRows.OrderByDescending(item => item.AddedAtUtc).ThenBy(item => item.Id).ToList();
         var total = ordered.Count;
         var rows = ordered.Skip((pageNumber - 1) * size).Take(size).ToList();
 

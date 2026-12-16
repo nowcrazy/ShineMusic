@@ -95,18 +95,12 @@ public sealed class FollowController : ControllerBase
         if (!await db.Queryable<ApplicationUser>().AnyAsync(user => user.Id == targetUserId, cancellationToken))
             return ApiResults.NotFound(HttpContext);
 
-        if (!await db.Queryable<UserFollow>().AnyAsync(follow => follow.FollowerId == userId && follow.FolloweeId == targetUserId, cancellationToken))
-        {
-            try
-            {
-                await db.Insertable(new UserFollow { FollowerId = userId, FolloweeId = targetUserId, CreatedAtUtc = DateTime.UtcNow })
-                    .ExecuteCommandAsync(cancellationToken);
-            }
-            catch (Exception)
-            {
-                // 并发重复关注命中 (FollowerId, FolloweeId) 复合主键：视为已关注，保持幂等。
-            }
-        }
+        // 仅目标复合键重复为幂等成功，其他约束错误、连接错误和取消均向上传播。
+        await db.Ado.ExecuteCommandAsync("""
+            INSERT INTO user_follows (follower_id, followee_id, created_at_utc)
+            VALUES (@userId, @targetUserId, now())
+            ON CONFLICT (follower_id, followee_id) DO NOTHING
+            """, new { userId, targetUserId }, cancellationToken);
         return Results.NoContent();
     }
 

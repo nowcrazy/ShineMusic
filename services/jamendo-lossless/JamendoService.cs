@@ -10,15 +10,19 @@ namespace JamendoLossless;
 public sealed class JamendoService : IJamendoService, IDisposable
 {
     private const long Limit = 512L * 1024 * 1024;
-    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient _http;
     private readonly SemaphoreSlim _slots = new(2);
     private readonly string _data, _ffprobe, _ffmpeg;
     public JamendoService(IConfiguration configuration, IHostEnvironment environment)
+        : this(configuration, environment, new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { }
+
+    internal JamendoService(IConfiguration configuration, IHostEnvironment environment, HttpMessageHandler handler)
     {
+        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
         _data = Path.GetFullPath(configuration["Jamendo:DataDirectory"] ?? Path.Combine(environment.ContentRootPath, "data"));
         Directory.CreateDirectory(_data);
-        _ffprobe = configuration["Jamendo:FfprobePath"] ?? FindTool("ffprobe", environment.ContentRootPath);
-        _ffmpeg = configuration["Jamendo:FfmpegPath"] ?? FindTool("ffmpeg", environment.ContentRootPath);
+        _ffprobe = ToolLocator.Resolve(configuration["Jamendo:FfprobePath"] ?? "ffprobe", environment.ContentRootPath);
+        _ffmpeg = ToolLocator.Resolve(configuration["Jamendo:FfmpegPath"] ?? "ffmpeg", environment.ContentRootPath);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("ShineMusic-JamendoLossless/1.0");
     }
 
@@ -77,7 +81,7 @@ public sealed class JamendoService : IJamendoService, IDisposable
                 || !int.TryParse(Text(streams[0], "bits_per_raw_sample"), out var bits) || bits < 8
                 || !double.TryParse(Text(media.RootElement.GetProperty("format"), "duration"), CultureInfo.InvariantCulture, out var duration)
                 || !double.IsFinite(duration) || duration <= 0 || Math.Abs(track.DurationSeconds - duration) > 5) throw new InvalidDataException();
-            await RunAsync(_ffmpeg, ["-v", "error", "-xerror", "-i", partial, "-map", "0:a:0", "-f", "null", "-"], token);
+            await FlacIntegrityValidator.ValidateCompleteAsync(_ffmpeg, partial, sampleRate, channels, bits, token);
             var result = new DownloadResult(id, track, bytes, sha256, "flac", sampleRate, channels, bits, duration, DateTimeOffset.UtcNow, $"/downloads/{id}/file");
             File.Move(partial, destination);
             await File.WriteAllTextAsync(manifest, JsonSerializer.Serialize(result), token);
@@ -180,17 +184,6 @@ public sealed class JamendoService : IJamendoService, IDisposable
         await errors;
         if (process.ExitCode != 0) throw new InvalidDataException();
         return await output;
-    }
-
-    private static string FindTool(string tool, string contentRoot)
-    {
-        if (OperatingSystem.IsWindows())
-            for (var directory = new DirectoryInfo(contentRoot); directory is not null; directory = directory.Parent)
-            {
-                var candidate = Path.Combine(directory.FullName, "ShineMusicApi", "tools", "ffmpeg", "bin", tool + ".exe");
-                if (File.Exists(candidate)) return candidate;
-            }
-        return tool;
     }
 
 

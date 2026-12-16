@@ -408,9 +408,10 @@ function failSourcePlayback(error: unknown) {
 }
 
 function pauseSharedPlayback() {
-  // Pause the shared player without losing its position; pending loads must be cancelled.
-  if (player.state.isLoading) player.stopPlayback()
-  else if (player.state.isPlaying) player.togglePlayback()
+  // A playing track can also be buffering. Pause it before considering a
+  // first load, so starting a preview retains the track's current position.
+  if (player.state.isPlaying) player.togglePlayback()
+  else if (player.state.isLoading) player.stopPlayback()
 }
 
 async function startSourcePlayback(audio: HTMLAudioElement, generation: number) {

@@ -1,10 +1,8 @@
-using ShineMusic.Repository.Persistence;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using ShineMusic.Model.Contracts;
-using ShineMusic.Model.Domain;
 using ShineMusic.Model.Entities;
 using ShineMusic.Model.Options;
 using ShineMusic.Service;
@@ -92,57 +90,11 @@ public sealed class SongRequestController : ControllerBase
         if (request.AlbumTitle?.Length > 200 || request.Note?.Length > 1000)
             return ApiResults.ValidationError(HttpContext, "details", "Album title must be at most 200 characters and note at most 1000 characters.");
 
-        var title = request.Title.Trim();
-        var artist = request.ArtistName.Trim();
-        var album = NormalizeOptional(request.AlbumTitle);
-        var normalizedTitle = Normalize(title);
-        var normalizedArtist = Normalize(artist);
-        var normalizedAlbum = album is null ? null : Normalize(album);
-
-        var alreadyInLibrary = await CatalogQueries.PublishedTracks(db).AnyAsync(track =>
-            SqlFunc.ToUpper(track.Title) == normalizedTitle &&
-            SqlFunc.Subqueryable<TrackArtist>().LeftJoin<Artist>((link, linkArtist) => link.ArtistId == linkArtist.Id)
-                .Where((link, linkArtist) => link.TrackId == track.Id && SqlFunc.ToUpper(linkArtist.Name) == normalizedArtist)
-                .Any(), cancellationToken);
-        if (alreadyInLibrary)
-            return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict, "This song is already in the library.", HttpContext.TraceIdentifier)));
-
-        var duplicate = await db.Queryable<SongRequestRecord>().FirstAsync(item =>
-            item.NormalizedTitle == normalizedTitle &&
-            item.NormalizedArtistName == normalizedArtist &&
-            item.NormalizedAlbumTitle == normalizedAlbum &&
-            item.Status != SongRequestStatuses.Declined &&
-            item.Status != SongRequestStatuses.Withdrawn, cancellationToken);
-        if (duplicate is not null)
-            return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict, "An active request for this song already exists.", HttpContext.TraceIdentifier)));
-
-        var now = DateTime.UtcNow;
-        var entity = new SongRequestRecord
-        {
-            Title = title,
-            NormalizedTitle = normalizedTitle,
-            ArtistName = artist,
-            NormalizedArtistName = normalizedArtist,
-            AlbumTitle = album,
-            NormalizedAlbumTitle = normalizedAlbum,
-            Note = NormalizeOptional(request.Note),
-            CreatedByUserId = userId,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
-        // 需求记录 + 时间线起点事件同一事务提交，保证轨迹完整。
-        await db.Ado.BeginTranAsync();
-        try
-        {
-            await db.Insertable(entity).ExecuteCommandAsync(cancellationToken);
-            SongRequestEvents.Add(db, entity, SongRequestEventKinds.Submitted, null, SongRequestStatuses.Open, userId, SongRequestActorKinds.User);
-            await db.Ado.CommitTranAsync();
-        }
-        catch
-        {
-            await db.Ado.RollbackTranAsync();
-            throw;
-        }
+        var result = await SongRequestWrites.CreateAsync(db, userId, request.Title, request.ArtistName,
+            request.AlbumTitle, request.Note, cancellationToken);
+        if (result.Conflict is { } conflict)
+            return RequestConflict(conflict);
+        var entity = result.Request!;
         return Results.Created($"/api/v1/song-requests/{entity.Id}", ToDto(entity, 0, false, true));
     }
 
@@ -166,18 +118,12 @@ public sealed class SongRequestController : ControllerBase
         if (request.Status is SongRequestStatuses.Fulfilled or SongRequestStatuses.Declined or SongRequestStatuses.Withdrawn)
             return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict, "Voting is closed for this request.", HttpContext.TraceIdentifier)));
 
-        // 已点过：幂等返回成功，既不报错也不新增计数（点赞不可取消，重复点击无副作用）。
-        if (!await db.Queryable<SongRequestVote>().AnyAsync(vote => vote.RequestId == requestId && vote.UserId == userId, cancellationToken))
-        {
-            try
-            {
-                await db.Insertable(new SongRequestVote { RequestId = requestId, UserId = userId }).ExecuteCommandAsync(cancellationToken);
-            }
-            catch (Exception)
-            {
-                // 并发重复点赞命中 (RequestId, UserId) 复合主键：视为已点赞，保持幂等。
-            }
-        }
+        // 只忽略目标复合键的重复；其他约束错误、连接错误和取消均向上传播。
+        await db.Ado.ExecuteCommandAsync("""
+            INSERT INTO song_request_votes (request_id, user_id, created_at_utc)
+            VALUES (@requestId, @userId, now())
+            ON CONFLICT (request_id, user_id) DO NOTHING
+            """, new { requestId, userId }, cancellationToken);
         return Results.NoContent();
     }
 
@@ -215,51 +161,11 @@ public sealed class SongRequestController : ControllerBase
     {
         if (!TryGetUserId(HttpContext.User, out var userId))
             return Results.Unauthorized();
-        var request = await db.Queryable<SongRequestRecord>().FirstAsync(item => item.Id == requestId, cancellationToken);
-        if (request is null)
-            return ApiResults.NotFound(HttpContext);
-
         var isAdmin = HttpContext.User.IsInRole("admin");
-        // 非本人且非管理员：按不存在处理，避免泄露记录存在性。
-        if (!isAdmin && request.CreatedByUserId != userId)
-            return ApiResults.NotFound(HttpContext);
-
-        // 已结束（已满足/已拒绝/已撤回）的记录不可再撤回。
-        if (request.Status is SongRequestStatuses.Fulfilled or SongRequestStatuses.Declined or SongRequestStatuses.Withdrawn)
-            return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict, "This request can no longer be withdrawn.", HttpContext.TraceIdentifier)));
-
-        // 提交人只能在 open 阶段撤回；管理员可在 open/planned 阶段代为撤回（尚未启动处理，避免导入任务孤儿）。
-        if (!isAdmin && request.Status != SongRequestStatuses.Open)
-            return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict, "Only open requests can be withdrawn by the submitter.", HttpContext.TraceIdentifier)));
-        if (isAdmin && request.Status is not (SongRequestStatuses.Open or SongRequestStatuses.Planned))
-            return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict, "Only open or planned requests can be withdrawn.", HttpContext.TraceIdentifier)));
-
-        var previousStatus = request.Status;
-        request.Status = SongRequestStatuses.Withdrawn;
-        request.UpdatedAtUtc = DateTime.UtcNow;
-        // 状态变更 + 时间线事件 + 审计/站内信同一事务提交。
-        await db.Ado.BeginTranAsync();
-        try
-        {
-            await db.Updateable(request).UpdateColumns(item => new { item.Status, item.UpdatedAtUtc }).ExecuteCommandAsync(cancellationToken);
-            SongRequestEvents.Add(db, request, SongRequestEventKinds.Withdrawn, previousStatus, SongRequestStatuses.Withdrawn,
-                userId, isAdmin ? SongRequestActorKinds.Admin : SongRequestActorKinds.User);
-            if (isAdmin)
-            {
-                AdminAudit.Add(HttpContext, db, "song_request.withdrawn", "song_request", request.Id, new { byAdmin = true });
-                // 管理员代为撤回时通知提交人，避免需求凭空消失。
-                NotificationWriter.Push(db, request.CreatedByUserId, NotificationKinds.SongRequestWithdrawn,
-                    $"需求《{request.Title}》已被管理员撤回",
-                    "如需继续，可在需求池重新提交。",
-                    NotificationWriter.RequestsPageUrl, "song_request", request.Id.ToString());
-            }
-            await db.Ado.CommitTranAsync();
-        }
-        catch
-        {
-            await db.Ado.RollbackTranAsync();
-            throw;
-        }
+        var result = await SongRequestWrites.WithdrawAsync(db, requestId, userId, isAdmin,
+            isAdmin ? AdminAudit.Capture(HttpContext) : null, cancellationToken);
+        if (result.NotFound) return ApiResults.NotFound(HttpContext);
+        if (result.Conflict is { } conflict) return RequestConflict(conflict);
         return Results.NoContent();
     }
 
@@ -282,42 +188,7 @@ public sealed class SongRequestController : ControllerBase
         if (string.IsNullOrWhiteSpace(reopen.Reason) || reopen.Reason.Trim().Length > 2000)
             return ApiResults.ValidationError(HttpContext, "reason", "A reason is required and must be at most 2000 characters.");
 
-        var request = await db.Queryable<SongRequestRecord>().FirstAsync(item => item.Id == requestId, cancellationToken);
-        if (request is null)
-            return ApiResults.NotFound(HttpContext);
-        // 已拒绝/已撤回的需求可以重新开启；已入库属于不可逆结果。
-        if (request.Status is not (SongRequestStatuses.Declined or SongRequestStatuses.Withdrawn))
-            return Results.Conflict(new ApiErrorResponse(new ApiErrorDetail(ErrorCodes.ResourceConflict,
-                "Only declined or withdrawn requests can be reopened.", HttpContext.TraceIdentifier)));
-
-        var reason = reopen.Reason.Trim();
-        var previousStatus = request.Status;
-        var previousNote = request.AdminNote;
-        request.Status = SongRequestStatuses.Open;
-        request.AdminNote = null;
-        request.UpdatedAtUtc = DateTime.UtcNow;
-        // 状态变更 + 时间线事件 + 审计 + 站内信同一事务提交。
-        await db.Ado.BeginTranAsync();
-        try
-        {
-            await db.Updateable(request).UpdateColumns(item => new { item.Status, item.AdminNote, item.UpdatedAtUtc }).ExecuteCommandAsync(cancellationToken);
-            SongRequestEvents.Add(db, request, SongRequestEventKinds.Reopened, previousStatus, SongRequestStatuses.Open,
-                adminUserId, SongRequestActorKinds.Admin, reason);
-            AdminAudit.Add(HttpContext, db, "song_request.reopened", "song_request", request.Id, new { reason, previousNote });
-            NotificationWriter.Push(db, request.CreatedByUserId, NotificationKinds.SongRequestReopened,
-                $"需求《{request.Title}》已重新开启",
-                $"管理员重新受理了这条需求：{reason}",
-                NotificationWriter.RequestsPageUrl, "song_request", request.Id.ToString());
-            await db.Ado.CommitTranAsync();
-        }
-        catch
-        {
-            await db.Ado.RollbackTranAsync();
-            throw;
-        }
-
-        var voteCount = await db.Queryable<SongRequestVote>().Where(vote => vote.RequestId == requestId).CountAsync(cancellationToken);
-        return Results.Ok(ToDto(request, voteCount, false, request.CreatedByUserId == adminUserId));
+        return await ReopenAsync(requestId, reopen.Reason, db, adminUserId, cancellationToken);
     }
 
     /// <summary>
@@ -431,103 +302,17 @@ public sealed class SongRequestController : ControllerBase
         if (update.AdminNote?.Length > 2000)
             return ApiResults.ValidationError(HttpContext, "adminNote", "Admin note must be at most 2000 characters.");
 
-        var request = await db.Queryable<SongRequestRecord>().FirstAsync(item => item.Id == requestId, cancellationToken);
-        if (request is null)
-            return ApiResults.NotFound(HttpContext);
-        var status = update.Status.Trim().ToLowerInvariant();
-
-        // 状态流转白名单：禁止任意跳转（如 fulfilled→open），并强制拒绝时填写原因。
-        if (status != request.Status && !SongRequestStateMachine.IsTransitionAllowed(request.Status, status))
-            return ApiResults.ValidationError(HttpContext, "status", $"Cannot transition from {request.Status} to {status}.");
-        if (status != request.Status && status == SongRequestStatuses.Declined && string.IsNullOrWhiteSpace(update.AdminNote))
-            return ApiResults.ValidationError(HttpContext, "adminNote", "An admin note (reason) is required when declining a request.");
-
-        if (status == SongRequestStatuses.Fulfilled && update.MatchedTrackId is null)
-            return ApiResults.ValidationError(HttpContext, "matchedTrackId", "A published track must be linked when fulfilling a request.");
-        if (update.MatchedTrackId is Guid trackId)
-        {
-            var track = await CatalogQueries.PublishedTracks(db).FirstAsync(candidate => candidate.Id == trackId, cancellationToken);
-            if (track is null)
-                return ApiResults.NotFound(HttpContext);
-            // 水合艺人导航（SqlSugar 无 Include，联表数据按 Id 批量回填）。
-            await CatalogQueries.HydrateTracksAsync(db, [track], cancellationToken);
-            var trackArtistNames = track.TrackArtists.Select(link => link.Artist.Name).ToList();
-
-            // 与「联动上传发布」同款校验：PATCH 直接关联曲目时也须确保曲目与需求一致，防止绕过。
-            var matchCheck = fulfillmentOptions.Value.Check("TitleArtistMatch");
-            if (matchCheck.IsEnabled && status == SongRequestStatuses.Fulfilled && request.Status != SongRequestStatuses.Fulfilled)
-            {
-                var verdict = SongRequestMatchValidator.Validate(track.Title, trackArtistNames, request, fulfillmentOptions.Value.TitleArtistMatch);
-                if (verdict.Kind == MatchVerdictKind.Mismatch && !matchCheck.AllowAdminOverride)
-                    return ApiResults.ValidationError(HttpContext, "matchedTrackId",
-                        $"曲目《{verdict.TrackDisplay}》与需求《{verdict.RequestDisplay}》不一致，无法关联。");
-            }
-        }
-
-        var previousStatus = request.Status;
-        request.Status = status;
-        // 备注仅在显式传入时覆盖：避免推进状态（未填备注）时把历史拒绝原因清空。
-        if (update.AdminNote is not null)
-            request.AdminNote = NormalizeOptional(update.AdminNote);
-        request.MatchedTrackId = update.MatchedTrackId;
-        request.UpdatedAtUtc = DateTime.UtcNow;
-        // 状态变更 + 时间线事件 + 站内信 + 审计同一事务提交。
-        await db.Ado.BeginTranAsync();
-        try
-        {
-            await db.Updateable(request)
-                .UpdateColumns(item => new { item.Status, item.AdminNote, item.MatchedTrackId, item.UpdatedAtUtc })
-                .ExecuteCommandAsync(cancellationToken);
-            if (status != previousStatus)
-            {
-                // declined/withdrawn → open 属于「重新开启」，事件类型不能退化成「提交」。
-                var eventKind = status == SongRequestStatuses.Open &&
-                    (previousStatus is SongRequestStatuses.Declined or SongRequestStatuses.Withdrawn)
-                    ? SongRequestEventKinds.Reopened
-                    : SongRequestEvents.KindForStatus(status);
-                SongRequestEvents.Add(db, request, eventKind, previousStatus, status,
-                    TryGetUserId(HttpContext.User, out var eventActorId) ? eventActorId : (Guid?)null,
-                    SongRequestActorKinds.Admin,
-                    status == SongRequestStatuses.Declined ? request.AdminNote : null);
-                PushStatusNotification(db, request, previousStatus, status);
-            }
-            AdminAudit.Add(HttpContext, db, "song_request.updated", "song_request", request.Id, new { status, update.MatchedTrackId });
-            await db.Ado.CommitTranAsync();
-        }
-        catch
-        {
-            await db.Ado.RollbackTranAsync();
-            throw;
-        }
-        var actingUserId = TryGetUserId(HttpContext.User, out var currentUserId) ? currentUserId : (Guid?)null;
+        if (!TryGetUserId(HttpContext.User, out var adminUserId))
+            return Results.Unauthorized();
+        var result = await SongRequestWrites.UpdateAsync(db, requestId, update.Status.Trim().ToLowerInvariant(),
+            update.AdminNote, update.MatchedTrackId, fulfillmentOptions.Value, AdminAudit.Capture(HttpContext), cancellationToken);
+        if (result.NotFound) return ApiResults.NotFound(HttpContext);
+        if (result.Conflict is { } conflict) return RequestConflict(conflict);
+        if (result.ValidationField is { } field)
+            return ApiResults.ValidationError(HttpContext, field, result.ValidationMessage!);
+        var request = result.Request!;
         var voteCount = await db.Queryable<SongRequestVote>().Where(vote => vote.RequestId == requestId).CountAsync(cancellationToken);
-        return Results.Ok(ToDto(request, voteCount, false, actingUserId.HasValue && request.CreatedByUserId == actingUserId.Value));
-    }
-
-    /// <summary>按目标状态向提交人投递站内信：仅对用户需要主动知晓的结果（拒绝/入库/重新开启）发信。</summary>
-    private static void PushStatusNotification(ISqlSugarClient db, SongRequestRecord request, string previousStatus, string status)
-    {
-        switch (status)
-        {
-            case SongRequestStatuses.Declined:
-                NotificationWriter.Push(db, request.CreatedByUserId, NotificationKinds.SongRequestDeclined,
-                    $"需求《{request.Title}》暂不收录",
-                    string.IsNullOrWhiteSpace(request.AdminNote) ? "管理员暂未收录这首歌。" : $"原因：{request.AdminNote}",
-                    NotificationWriter.RequestsPageUrl, "song_request", request.Id.ToString());
-                break;
-            case SongRequestStatuses.Fulfilled when previousStatus != SongRequestStatuses.Fulfilled:
-                NotificationWriter.Push(db, request.CreatedByUserId, NotificationKinds.SongRequestFulfilled,
-                    $"你想要的《{request.Title}》已入库",
-                    "现在可以在曲库里找到并播放了。",
-                    NotificationWriter.RequestsPageUrl, "song_request", request.Id.ToString());
-                break;
-            case SongRequestStatuses.Open when previousStatus == SongRequestStatuses.Declined || previousStatus == SongRequestStatuses.Withdrawn:
-                NotificationWriter.Push(db, request.CreatedByUserId, NotificationKinds.SongRequestReopened,
-                    $"需求《{request.Title}》已重新开启",
-                    "管理员重新受理了这条需求。",
-                    NotificationWriter.RequestsPageUrl, "song_request", request.Id.ToString());
-                break;
-        }
+        return Results.Ok(ToDto(request, voteCount, false, request.CreatedByUserId == adminUserId));
     }
 
     /// <summary>
@@ -598,7 +383,19 @@ public sealed class SongRequestController : ControllerBase
         sortBy = string.IsNullOrWhiteSpace(sort) ? "votes" : sort.Trim().ToLowerInvariant();
         return sortBy is "votes" or "createdat";
     }
-    private static string Normalize(string value) => value.Trim().ToUpperInvariant();
-    private static string? NormalizeOptional(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    private async Task<IResult> ReopenAsync(Guid requestId, string reason, ISqlSugarClient db,
+        Guid adminUserId, CancellationToken cancellationToken)
+    {
+        var result = await SongRequestWrites.ReopenAsync(db, requestId, reason, AdminAudit.Capture(HttpContext), cancellationToken);
+        if (result.NotFound) return ApiResults.NotFound(HttpContext);
+        if (result.Conflict is { } conflict) return RequestConflict(conflict);
+        var request = result.Request!;
+        var voteCount = await db.Queryable<SongRequestVote>().Where(vote => vote.RequestId == requestId).CountAsync(cancellationToken);
+        return Results.Ok(ToDto(request, voteCount, false, request.CreatedByUserId == adminUserId));
+    }
+
+    private IResult RequestConflict(string message) => Results.Conflict(new ApiErrorResponse(
+        new ApiErrorDetail(ErrorCodes.ResourceConflict, message, HttpContext.TraceIdentifier)));
+
     private static DateTime AsUtc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
 }

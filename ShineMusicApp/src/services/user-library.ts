@@ -21,7 +21,7 @@ import type {
   ApiUserUploadResponse,
 } from '@/types/music'
 import type { ApiUserUploadBatch } from '@/types/api.generated'
-import { API_PREFIX, assertApiContextCurrent, captureApiContext, http } from './http'
+import { API_PREFIX, assertApiContextCurrent, captureApiContext, http, invalidApiResponse } from './http'
 import { uploadApiFile } from './file-requests'
 import { t } from '@/locale'
 import { ApiPageResultContract, ApiPrecheckResponseContract, ApiUserLibraryItemContract, ApiUserUploadBatchContract, ApiUserUploadResponseContract, contract } from './api-contracts'
@@ -112,16 +112,23 @@ export async function addToLibrary(trackIds: string[]) {
  */
 export async function loadMyLibrary(force = false) {
   if ((myLibraryLoaded.value || myLibraryLoading.value) && !force) return
-  const generation = myLibraryGeneration
+  const generation = ++myLibraryGeneration
   const context = captureApiContext()
   myLibraryLoading.value = true
   try {
-    const result = await http.get(`${API_PREFIX}/me/library?pageSize=200`, ApiPageResultContract(ApiUserLibraryItemContract))
-    assertApiContextCurrent(context)
-    if (generation === myLibraryGeneration) {
-      myLibraryItems.value = [...result.items]
-      myLibraryLoaded.value = true
+    // Publish only a complete list; a failed later page must not replace the last successful load.
+    const items = new Map<string, ApiUserLibraryItem>()
+    for (let page = 1; ; page++) {
+      const result = await http.get(`${API_PREFIX}/me/library?page=${page}&pageSize=200`, ApiPageResultContract(ApiUserLibraryItemContract))
+      assertApiContextCurrent(context)
+      if (generation !== myLibraryGeneration) return
+      // A clamped or stale server page must not make this loop repeat forever.
+      if (result.page !== page || result.pageSize < 1) throw invalidApiResponse(200)
+      for (const item of result.items) items.set(item.trackId, item)
+      if (result.items.length === 0 || result.page * result.pageSize >= result.total) break
     }
+    myLibraryItems.value = [...items.values()]
+    myLibraryLoaded.value = true
   } finally {
     if (generation === myLibraryGeneration) myLibraryLoading.value = false
   }

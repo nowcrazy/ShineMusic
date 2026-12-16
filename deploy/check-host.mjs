@@ -1,6 +1,6 @@
 // Run as the service user from the API working directory, before either host starts.
-import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, relative, sep } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { runtimePaths } from './runtime-paths.mjs'
 
 const env = process.env
 const errors = []
@@ -40,34 +40,7 @@ function validOrigin() {
 }
 check('config/hosts.json server.origin', validOrigin())
 
-// Compare canonical paths so aliases and nested cache directories are detected.
-function contains(parent, child) {
-  const path = relative(parent, child)
-  return !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)
-}
-
-const roots = new Map()
-for (const key of [
-  'Storage__LibraryRoot', 'Storage__QuarantineRoot',
-  'SourceDownload__NeteaseEnhanced__CredentialDirectory',
-  'TemporaryPlayback__CacheDirectory', 'SourceDownload__PlaybackFallback__CacheDirectory',
-]) {
-  const path = env[key]
-  try {
-    if (!configured(path) || !isAbsolute(path) || !statSync(path).isDirectory()) {
-      errors.push(key)
-      continue
-    }
-    accessSync(path, constants.R_OK | constants.W_OK | constants.X_OK)
-    const root = realpathSync.native(path)
-    for (const [name, other] of roots) {
-      if (contains(root, other) || contains(other, root)) errors.push(`${name} overlaps ${key}`)
-    }
-    roots.set(key, root)
-  } catch {
-    errors.push(key)
-  }
-}
+errors.push(...runtimePaths(env).errors)
 
 if (errors.length) {
   console.error('ShineMusic host check failed. Check these settings:', errors.join(', '))

@@ -57,12 +57,7 @@ public sealed partial class KuwoPlaylistParser(IHttpClientFactory httpClientFact
             request.Headers.TryAddWithoutValidation("Cookie", $"{CookieName}={cookie}");
             request.Headers.TryAddWithoutValidation("Secret", CreateSecret(cookie));
 
-            using var response = await SendAsync(client, request, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-                throw new PlaylistParseException("酷我歌单接口请求失败，请稍后重试。");
-
-            var raw = await response.Content.ReadAsStringAsync(cancellationToken);
-            using var doc = JsonDocument.Parse(raw);
+            using var doc = await PlaylistHttpText.SendJsonAsync(client, request, cancellationToken);
             var root = doc.RootElement;
             if (!root.TryGetProperty("code", out var code)
                 || code.ValueKind != JsonValueKind.Number
@@ -156,7 +151,7 @@ public sealed partial class KuwoPlaylistParser(IHttpClientFactory httpClientFact
     {
         try
         {
-            return await client.SendAsync(request, cancellationToken);
+            return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         }
         catch (HttpRequestException)
         {

@@ -210,7 +210,7 @@ public sealed class LibraryImportJob(
                 await userLibraryWorkflow.CompleteUploadAsync(item, uploaderId, sourcePath, attemptId, cancellationToken);
                 committed = true;
                 await CleanupCommittedUploadAsync(item, attemptId, cancellationToken);
-                await UpdateBatchStatusAsync(item.BatchId, cancellationToken);
+                await UpdateBatchStatusAsync(db, item.BatchId, cancellationToken);
                 return;
             }
             // 阶段 3：转码 —— 状态置为 Transcoding，转码子状态置为 processing。
@@ -329,7 +329,7 @@ public sealed class LibraryImportJob(
                 await CleanupCommittedUploadAsync(item, attemptId, cancellationToken);
             }
             // 尝试将所属批次标记为完成。
-            await UpdateBatchStatusAsync(item.BatchId, cancellationToken);
+            await UpdateBatchStatusAsync(db, item.BatchId, cancellationToken);
         }
         catch (MediaLeaseLostException)
         {
@@ -354,7 +354,7 @@ public sealed class LibraryImportJob(
             item.UpdatedAtUtc = DateTime.UtcNow;
             await SaveFailureAsync(item, attemptId, cancellationToken);
             releaseLease = true;
-            await UpdateBatchStatusAsync(item.BatchId, cancellationToken);
+            await UpdateBatchStatusAsync(db, item.BatchId, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException && !heartbeat.Lost)
         {
@@ -368,7 +368,7 @@ public sealed class LibraryImportJob(
             item.UpdatedAtUtc = DateTime.UtcNow;
             await SaveFailureAsync(item, attemptId, CancellationToken.None);
             releaseLease = true;
-            await UpdateBatchStatusAsync(item.BatchId, CancellationToken.None);
+            await UpdateBatchStatusAsync(db, item.BatchId, CancellationToken.None);
         }
         finally
         {
@@ -708,31 +708,8 @@ public sealed class LibraryImportJob(
     /// 当批次内所有条目都处于终态（待审核/已发布/已拒绝/处理失败）时，
     /// 将批次标记为 Completed 或 CompletedWithErrors，并记录完成时间。
     /// </summary>
-    private async Task UpdateBatchStatusAsync(Guid batchId, CancellationToken cancellationToken)
-    {
-        var statuses = await db.Queryable<LibraryImportItem>()
-            .Where(item => item.BatchId == batchId)
-            .Select(item => item.Status)
-            .ToListAsync(cancellationToken);
-        // 若存在非终态条目，则批次尚未完成，直接返回。
-        if (statuses.Count == 0 || statuses.Any(status => status is not (
-            LibraryImportItemStatuses.PendingReview or
-            LibraryImportItemStatuses.ReadyToPublish or
-            LibraryImportItemStatuses.PendingPublication or
-            LibraryImportItemStatuses.Published or
-            LibraryImportItemStatuses.Rejected or
-            LibraryImportItemStatuses.ProcessingFailed)))
-            return;
-
-        // 只要有处理失败或被拒绝的条目，批次即标记为带错完成。
-        var hasErrors = statuses.Any(status => status is LibraryImportItemStatuses.ProcessingFailed or LibraryImportItemStatuses.Rejected);
-        var batchStatus = hasErrors ? LibraryImportStatuses.CompletedWithErrors : LibraryImportStatuses.Completed;
-        await db.Updateable<LibraryImportBatch>()
-            .SetColumns(batch => batch.Status == batchStatus)
-            .SetColumns(batch => batch.CompletedAtUtc == DateTime.UtcNow)
-            .Where(batch => batch.Id == batchId)
-            .ExecuteCommandAsync(cancellationToken);
-    }
+    internal static Task UpdateBatchStatusAsync(ISqlSugarClient db, Guid batchId, CancellationToken cancellationToken) =>
+        ImportBatchSettlement.UpdateAsync(db, batchId, cancellationToken);
 
 }
 

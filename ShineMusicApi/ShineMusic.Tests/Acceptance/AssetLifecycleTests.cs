@@ -243,12 +243,12 @@ public sealed class AssetLifecycleTests
     }
 
     [Fact]
-    public async Task Retired_cleanup_is_bounded_to_one_hundred()
+    public async Task Retired_cleanup_pages_beyond_one_hundred_and_preserves_active_assets()
     {
         using var f = new LifecycleFixture();
         for (var i = 0; i < 101; i++) f.Asset($"expired-{i}.mp3", DateTime.UtcNow.AddDays(-1));
         await f.Service.CleanupRetiredAsync(f.Db, default);
-        Assert.Equal(1, f.Db.Queryable<MediaAsset>().Count());
+        Assert.Equal(0, f.Db.Queryable<MediaAsset>().Count());
         await f.Service.CleanupRetiredAsync(f.Db, default);
         Assert.Equal(0, f.Db.Queryable<MediaAsset>().Count());
         for (var i = 0; i < 10; i++) f.Asset($"concurrent-{i}.mp3", DateTime.UtcNow.AddDays(-1));

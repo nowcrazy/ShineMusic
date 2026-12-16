@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <Compile Include="../../shared/MediaToolPathResolver.cs" Link="Media/MediaToolPathResolver.cs" />
     <ProjectReference Include="..\ShineMusic.Repository\ShineMusic.Repository.csproj" />
     <ProjectReference Include="..\ShineMusic.Model\ShineMusic.Model.csproj" />
     <ProjectReference Include="..\ShineMusic.Common\ShineMusic.Common.csproj" />

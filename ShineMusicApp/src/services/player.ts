@@ -42,9 +42,17 @@ const PERSIST_INTERVAL = 2000
 
 /** 持久化到本地的播放现场（只存可还原播放态所需的最小字段） */
 interface PersistedPlayerState {
+  snapshotId?: string
   track: Track
   queue: Track[]
   queueIndex: number
+  currentTime: number
+  playMode: PlayMode
+}
+
+interface PersistedPlayerProgress {
+  snapshotId: string
+  trackId: string
   currentTime: number
   playMode: PlayMode
 }
@@ -74,6 +82,11 @@ function sanitizeTrack(track: Track): Track {
 let playerContext = captureApiContext()
 let playerStorageKey = storageKeyForScope(playerContext.scope)
 let restoredPlayerScope: string | null = null
+let persistedQueue: readonly Track[] | null = null
+let persistedTrack: Track | null = null
+let persistedSnapshotId = ''
+let snapshotSequence = 0
+let lyricRequestGeneration = 0
 // Older app versions used one unscoped key. It cannot be safely attributed to a server/user.
 try {
   uni.removeStorageSync(STATE_STORAGE_KEY)
@@ -143,16 +156,32 @@ function persistState(force = false) {
   if (!state.currentTrack) return
   const now = Date.now()
   if (!force && now - lastPersistedAt < PERSIST_INTERVAL) return
-  lastPersistedAt = now
   try {
-    const payload: PersistedPlayerState = {
-      track: sanitizeTrack(state.currentTrack),
-      queue: state.queue.map(sanitizeTrack),
-      queueIndex: state.queueIndex,
+    // The queue changes infrequently. Progress updates must never walk or
+    // serialize it, including a forced save when the app enters the background.
+    if (persistedQueue !== state.queue || persistedTrack !== state.currentTrack) {
+      const snapshotId = `${now}:${++snapshotSequence}`
+      const payload: PersistedPlayerState = {
+        snapshotId,
+        track: sanitizeTrack(state.currentTrack),
+        queue: state.queue.map(sanitizeTrack),
+        queueIndex: state.queueIndex,
+        currentTime: state.currentTime,
+        playMode: state.playMode,
+      }
+      uni.setStorageSync(playerStorageKey, JSON.stringify(payload))
+      persistedQueue = state.queue
+      persistedTrack = state.currentTrack
+      persistedSnapshotId = snapshotId
+    }
+    const progress: PersistedPlayerProgress = {
+      snapshotId: persistedSnapshotId,
+      trackId: state.currentTrack.id,
       currentTime: state.currentTime,
       playMode: state.playMode,
     }
-    uni.setStorageSync(playerStorageKey, JSON.stringify(payload))
+    uni.setStorageSync(`${playerStorageKey}:progress`, JSON.stringify(progress))
+    lastPersistedAt = now
   } catch {
     /* 存储不可用时忽略 */
   }
@@ -160,10 +189,11 @@ function persistState(force = false) {
 
 let lastPersistedAt = 0
 
-/** Keep late lyric results scoped to the same track, playback generation, server, and user. */
-function loadTrackLyrics(trackId: string, generation: number, context = captureApiContext()) {
+/** Lyrics belong to the track request, independently of pause/resume playback intent. */
+function loadTrackLyrics(trackId: string, context = captureApiContext()) {
+  const generation = ++lyricRequestGeneration
   void getTrackLyrics(trackId).then((lyrics) => {
-    if (!isApiContextCurrent(context) || playbackGeneration !== generation || state.currentTrack?.id !== trackId) return
+    if (!isApiContextCurrent(context) || lyricRequestGeneration !== generation || state.currentTrack?.id !== trackId) return
     const { original, translation } = selectPlaybackLyrics(lyrics)
     state.currentLyric = original
     state.currentTranslation = translation
@@ -187,13 +217,27 @@ function restoreState() {
     saved = null
   }
   if (!saved?.track?.id || !saved.track.audioUrl) return
+  if (typeof saved.snapshotId === 'string') {
+    try {
+      const rawProgress = uni.getStorageSync(`${playerStorageKey}:progress`)
+      const progress = rawProgress ? JSON.parse(rawProgress) as Partial<PersistedPlayerProgress> : null
+      // A process may exit between the snapshot and progress writes. Only merge
+      // progress from this exact snapshot, never an older queue or replay.
+      if (progress?.snapshotId === saved.snapshotId && progress.trackId === saved.track.id) {
+        saved.currentTime = progress.currentTime
+        saved.playMode = progress.playMode
+      }
+    } catch {
+      /* Restore the snapshot's baseline if its progress record is unavailable. */
+    }
+  }
   const track = sanitizeTrack(saved.track)
   const queue = Array.isArray(saved.queue) && saved.queue.length
     ? saved.queue.map(sanitizeTrack)
     : [track]
   const index = queue.findIndex((item) => item.id === track.id)
   const duration = track.duration || 0
-  const position = typeof saved.currentTime === 'number' ? saved.currentTime : 0
+  const position = typeof saved.currentTime === 'number' && Number.isFinite(saved.currentTime) ? saved.currentTime : 0
   state.currentTrack = track
   state.queue = queue
   state.queueIndex = index >= 0 ? index : Math.max(0, Math.min(saved.queueIndex ?? 0, queue.length - 1))
@@ -201,8 +245,13 @@ function restoreState() {
   state.duration = duration
   state.playMode = saved.playMode === 'shuffle' || saved.playMode === 'one' ? saved.playMode : 'order'
   state.isPlaying = false
+  if (typeof saved.snapshotId === 'string') {
+    persistedQueue = state.queue
+    persistedTrack = state.currentTrack
+    persistedSnapshotId = saved.snapshotId
+  }
   // 歌词不走持久化，按需重新拉取
-  loadTrackLyrics(track.id, generation, context)
+  loadTrackLyrics(track.id, context)
   // App 端：若原生音频服务仍在播放，同步它的真实状态（可能比本地持久化更新）
   // 先把持久化 queue 暴露给下面的匹配逻辑（restoreState 此时还没 state.queue）
   _restoreQueueRef = queue
@@ -222,6 +271,7 @@ function restoreState() {
  */
 export function resetPlayerForIdentityChange() {
   playbackGeneration++
+  lyricRequestGeneration++
   goneCheckToken++
   goneCheckInFlight = null
   resetAutoRetry()
@@ -247,6 +297,9 @@ export function resetPlayerForIdentityChange() {
   playerContext = captureApiContext()
   playerStorageKey = storageKeyForScope(playerContext.scope)
   lastPersistedAt = 0
+  persistedQueue = null
+  persistedTrack = null
+  persistedSnapshotId = ''
   restoredPlayerScope = null
   playerExpanded.value = false
 }
@@ -312,18 +365,22 @@ export function syncFromBackgroundAudio() {
       return
     }
     if (match && match.id !== state.currentTrack?.id) {
+      invalidatePendingPlayback()
       state.currentTrack = match
+      state.currentTime = 0
+      state.duration = match.duration || 0
       state.currentLyric = null
       state.currentTranslation = null
       state.queueIndex = queueForMatch.findIndex((t) => t.id === match.id)
-      const generation = playbackGeneration
-      loadTrackLyrics(match.id, generation, context)
+      loadTrackLyrics(match.id, context)
     }
     if (!isApiContextCurrent(context)) return
     // 以 BGM 为权威源纠正播放态/进度/时长
     state.isPlaying = !bgm.paused
-    state.currentTime = bgm.currentTime || state.currentTime
-    state.duration = bgm.duration || state.duration
+    if (typeof bgm.currentTime === 'number' && Number.isFinite(bgm.currentTime) && bgm.currentTime >= 0)
+      state.currentTime = bgm.currentTime
+    if (typeof bgm.duration === 'number' && Number.isFinite(bgm.duration) && bgm.duration > 0)
+      state.duration = bgm.duration
     ensureEngine()
     persistState(true)
   } catch {
@@ -453,12 +510,14 @@ function createBackgroundAudioEngine(cb: AudioEngineCallbacks): AudioEngine {
   })
   bgm.onPause(() => {
     if (epoch !== engineEpoch) return
+    invalidatePendingPlayback()
     state.isPlaying = false
     updateMusicNotificationState(false)
     persistState(true)
   })
   bgm.onStop(() => {
     if (epoch !== engineEpoch) return
+    invalidatePendingPlayback()
     state.isPlaying = false
     updateMusicNotificationState(false)
     persistState(true)
@@ -722,6 +781,14 @@ function scheduleAutoRetry(): boolean {
 let goneCheckInFlight: string | null = null
 let goneCheckToken = 0
 
+/** A pause or stop ends the previous playback intent, including checks and scheduled retries. */
+function invalidatePendingPlayback() {
+  playbackGeneration++
+  goneCheckToken++
+  goneCheckInFlight = null
+  resetAutoRetry()
+}
+
 /**
  * 把已确认不存在（404）的曲目从队列与播放现场中永久移除。
  * 用于曲库重建/曲目被删后清理失效的本地持久化现场——否则死曲目每次冷启动都会复活，
@@ -755,6 +822,9 @@ function purgeDeadTrack(trackId: string, autoplayNext: boolean) {
     // 队列已空：连同持久化现场一起清掉（persistState 需要 currentTrack，只能直接删 key）
     try {
       uni.removeStorageSync(playerStorageKey)
+      uni.removeStorageSync(`${playerStorageKey}:progress`)
+      persistedQueue = null
+      persistedTrack = null
     } catch {
       /* 存储不可用时忽略 */
     }
@@ -768,6 +838,9 @@ function purgeDeadTrack(trackId: string, autoplayNext: boolean) {
     // 无当前曲目时持久化现场不可还原（restoreState 要求 track 存在），直接清掉
     try {
       uni.removeStorageSync(playerStorageKey)
+      uni.removeStorageSync(`${playerStorageKey}:progress`)
+      persistedQueue = null
+      persistedTrack = null
     } catch {
       /* 存储不可用时忽略 */
     }
@@ -797,7 +870,7 @@ function handleAudioError(unsupportedFormat = false) {
   void checkTrackExists(track.id)
     .then((exists) => {
       // 校验期间用户可能已切歌，仅当仍是同一曲目时才处置
-      if (!isApiContextCurrent(context) || state.currentTrack?.id !== track.id || playbackGeneration !== generation) return
+      if (!isApiContextCurrent(context) || goneCheckToken !== checkToken || state.currentTrack?.id !== track.id || playbackGeneration !== generation) return
       if (!exists) {
         purgeDeadTrack(track.id, wasPlaying)
         return
@@ -920,7 +993,7 @@ function reportTransition(previous: Track | null, positionSec: number, nextTrack
  * 队列处理规则：
  * - 传入非空 queue：替换当前队列，并定位到该曲目；
  * - 未传 queue 且曲目已在当前队列中：仅移动下标（保持队列）；
- * - 未传 queue 且队列空：以单曲初始化队列。
+ * - 曲目不在指定队列或当前队列中：以单曲初始化队列。
  *
  * 副作用：重置进度与错误标记、写入媒体源并调用 play()。
  * @param track 要播放的曲目（audioUrl 需已可直接访问）
@@ -928,7 +1001,6 @@ function reportTransition(previous: Track | null, positionSec: number, nextTrack
  */
 export function playTrack(track: Track, queue?: readonly Track[]) {
   playbackGeneration++
-  const generation = playbackGeneration
   compatibilityTrackId = null
   track = sanitizeTrack(track)
   queue = queue?.map(sanitizeTrack)
@@ -936,11 +1008,16 @@ export function playTrack(track: Track, queue?: readonly Track[]) {
   // 上报上一首的结束/跳过信号（此时 currentTime 仍为上一首的进度）
   reportTransition(state.currentTrack, state.currentTime, track.id)
   if (queue && queue.length) {
-    state.queue = queue
-    state.queueIndex = queue.findIndex((item) => item.id === track.id)
+    const index = queue.findIndex((item) => item.id === track.id)
+    state.queue = index >= 0 ? queue : [track]
+    state.queueIndex = index >= 0 ? index : 0
   } else if (state.queue.length) {
     const index = state.queue.findIndex((item) => item.id === track.id)
     if (index >= 0) state.queueIndex = index
+    else {
+      state.queue = [track]
+      state.queueIndex = 0
+    }
   } else {
     state.queue = [track]
     state.queueIndex = 0
@@ -959,7 +1036,7 @@ export function playTrack(track: Track, queue?: readonly Track[]) {
   // 上报一次“开始播放”（用于统计播放次数与歌手偏好）
   reportPlayEvent(track.id, 'play', 0)
   // 异步拉取原文和关联译文（不阻塞播放）。
-  loadTrackLyrics(track.id, generation)
+  loadTrackLyrics(track.id)
 }
 
 /**
@@ -1060,6 +1137,7 @@ export function seek(seconds: number) {
 
 /** 停止播放并复位播放态（不清理当前曲目与队列，区别于切换曲目）。 */
 export function stopPlayback() {
+  invalidatePendingPlayback()
   engine?.stop()
   state.isPlaying = false
   persistState(true)

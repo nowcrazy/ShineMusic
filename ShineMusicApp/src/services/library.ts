@@ -40,7 +40,10 @@ const favoritesLoading = ref(false)
 export const favoriteTracks = ref<Track[]>([])
 export const favoritesTotal = ref(0)
 let favoritesGeneration = 0
+// Reads and writes share this revision; account resets have a separate generation.
+let favoritesRevision = 0
 let favoritesPending: Promise<void> | null = null
+const favoriteWrites = new Map<string, Promise<boolean>>()
 
 /**
  * 判断某曲目是否已收藏，返回响应式计算属性。
@@ -67,19 +70,33 @@ export function loadFavorites(force = false): Promise<void> {
   favoritesLoading.value = true
   favoritesPending = (async () => {
     try {
-      const items: ApiTrack[] = []
-      let total = 0
-      for (let page = 1; ; page++) {
-        const result = await http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/me/favorites?page=${page}&pageSize=100`, ApiPageResultContract(ApiTrackContract))
+      for (;;) {
+        // A response issued while a write is in flight may still describe the old
+        // server state. Wait for the writes, then restart every page as one list.
+        while (favoriteWrites.size) {
+          await Promise.allSettled([...favoriteWrites.values()])
+          if (version !== favoritesGeneration) return
+        }
         if (version !== favoritesGeneration) return
-        items.push(...result.items)
-        total = result.total
-        if (!result.items.length || items.length >= total) break
+        const revision = favoritesRevision
+        const items: ApiTrack[] = []
+        let total = 0
+        let stale = false
+        for (let page = 1; ; page++) {
+          const result = await http.get<ApiPageResult<ApiTrack>>(`${API_PREFIX}/me/favorites?page=${page}&pageSize=100`, ApiPageResultContract(ApiTrackContract))
+          if (version !== favoritesGeneration) return
+          if (revision !== favoritesRevision) { stale = true; break }
+          items.push(...result.items)
+          total = result.total
+          if (!result.items.length || items.length >= total) break
+        }
+        if (stale) continue
+        favoriteTracks.value = items.map(mapTrack)
+        favoritesTotal.value = total
+        favoriteIds.value = new Set(items.map(track => track.id))
+        favoritesLoaded.value = true
+        return
       }
-      favoriteTracks.value = items.map(mapTrack)
-      favoritesTotal.value = total
-      favoriteIds.value = new Set(items.map(track => track.id))
-      favoritesLoaded.value = true
     } finally {
       if (version === favoritesGeneration) { favoritesLoading.value = false; favoritesPending = null }
     }
@@ -94,6 +111,8 @@ export function loadFavorites(force = false): Promise<void> {
  */
 export function resetLibrary() {
   favoritesGeneration++
+  favoritesRevision++
+  favoriteWrites.clear()
   favoritesPending = null
   favoritesLoading.value = false
   favoriteIds.value = new Set()
@@ -112,38 +131,53 @@ export function resetLibrary() {
  * @returns 操作后的最新收藏状态（true=已收藏）
  * @throws 请求失败时回滚本地状态并抛出错误
  */
-export async function toggleFavorite(track: Track): Promise<boolean> {
+export function toggleFavorite(track: Track): Promise<boolean> {
   const generation = favoritesGeneration
-  const liked = favoriteIds.value.has(track.id)
-  favoritesTotal.value = Math.max(0, favoritesTotal.value + (liked ? -1 : 1))
-  // 乐观更新，失败回滚
-  const next = new Set(favoriteIds.value)
-  if (liked) next.delete(track.id)
-  else next.add(track.id)
-  favoriteIds.value = next
-  favoriteTracks.value = liked
-    ? favoriteTracks.value.filter((item) => item.id !== track.id)
-    : [track, ...favoriteTracks.value]
-
-  try {
-    if (liked) {
-      await http.delete(`${API_PREFIX}/me/favorites/${track.id}`, contract.empty)
-    } else {
-      await http.put(`${API_PREFIX}/me/favorites/${track.id}`, contract.empty)
-    }
-    return !liked
-  } catch (error) {
-    if (generation !== favoritesGeneration) throw error
-    favoritesTotal.value = Math.max(0, favoritesTotal.value + (liked ? 1 : -1))
-    const rollback = new Set(favoriteIds.value)
-    if (liked) rollback.add(track.id)
-    else rollback.delete(track.id)
-    favoriteIds.value = rollback
+  const previous = favoriteWrites.get(track.id)
+  const task = (async () => {
+    // Serialize the same track so server order and rollback order agree. Writes
+    // for different tracks can proceed independently.
+    if (previous) await previous.catch(() => undefined)
+    if (generation !== favoritesGeneration) return false
+    favoritesRevision++
+    const liked = favoriteIds.value.has(track.id)
+    favoritesTotal.value = Math.max(0, favoritesTotal.value + (liked ? -1 : 1))
+    const next = new Set(favoriteIds.value)
+    if (liked) next.delete(track.id)
+    else next.add(track.id)
+    favoriteIds.value = next
     favoriteTracks.value = liked
-      ? [track, ...favoriteTracks.value]
-      : favoriteTracks.value.filter((item) => item.id !== track.id)
-    throw error
+      ? favoriteTracks.value.filter((item) => item.id !== track.id)
+      : [track, ...favoriteTracks.value]
+
+    try {
+      if (liked) {
+        await http.delete(`${API_PREFIX}/me/favorites/${track.id}`, contract.empty)
+      } else {
+        await http.put(`${API_PREFIX}/me/favorites/${track.id}`, contract.empty)
+      }
+      return !liked
+    } catch (error) {
+      if (generation !== favoritesGeneration) throw error
+      favoritesTotal.value = Math.max(0, favoritesTotal.value + (liked ? 1 : -1))
+      const rollback = new Set(favoriteIds.value)
+      if (liked) rollback.add(track.id)
+      else rollback.delete(track.id)
+      favoriteIds.value = rollback
+      favoriteTracks.value = liked
+        ? [track, ...favoriteTracks.value]
+        : favoriteTracks.value.filter((item) => item.id !== track.id)
+      throw error
+    } finally {
+      if (generation === favoritesGeneration) favoritesRevision++
+    }
+  })()
+  favoriteWrites.set(track.id, task)
+  const clear = () => {
+    if (favoriteWrites.get(track.id) === task) favoriteWrites.delete(track.id)
   }
+  void task.then(clear, clear)
+  return task
 }
 
 /**

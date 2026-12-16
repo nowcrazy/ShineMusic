@@ -85,11 +85,15 @@ public sealed class ApiResponseEnvelopeMiddleware(RequestDelegate next)
 
             var options = context.RequestServices.GetRequiredService<IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>>()
                 .Value.SerializerOptions;
+            // JsonElement borrows the buffered response. Keep its document alive
+            // through serialization instead of cloning another complete JSON body.
+            using var document = hasJson
+                ? JsonDocument.Parse(_stream.Json.GetBuffer().AsMemory(0, (int)_stream.Json.Length))
+                : null;
             object envelope;
             if (hasJson)
             {
-                using var document = JsonDocument.Parse(_stream.Json.GetBuffer().AsMemory(0, (int)_stream.Json.Length));
-                var root = document.RootElement;
+                var root = document!.RootElement;
                 if (response.StatusCode >= 400)
                 {
                     var error = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var detail)
@@ -100,11 +104,11 @@ public sealed class ApiResponseEnvelopeMiddleware(RequestDelegate next)
                 else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out _)
                     && root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Null)
                 {
-                    envelope = root.Clone();
+                    envelope = root;
                 }
                 else
                 {
-                    envelope = new ApiResponse<JsonElement>(root.Clone(), null);
+                    envelope = new ApiResponse<JsonElement>(root, null);
                 }
             }
             else

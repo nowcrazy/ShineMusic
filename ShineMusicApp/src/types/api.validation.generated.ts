@@ -1687,6 +1687,9 @@ export const ApiUpdateAdminTrackContract: ApiContract<Api.ApiUpdateAdminTrack> =
   artworkId: { contract: contract.nullable(contract.string), optional: true },
   extensionMetadata: { contract: contract.nullable(contract.record(contract.unknown)), optional: true },
   regionCategory: { contract: contract.nullable(contract.string), optional: true },
+  clearTrackNumber: { contract: contract.nullable(contract.boolean), optional: true },
+  clearDiscNumber: { contract: contract.nullable(contract.boolean), optional: true },
+  clearReleaseYear: { contract: contract.nullable(contract.boolean), optional: true },
 })
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/CollectionManagementController.cs` */

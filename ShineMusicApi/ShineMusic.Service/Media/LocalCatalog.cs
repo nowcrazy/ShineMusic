@@ -159,6 +159,9 @@ public static class LocalCatalog
         }
 
         var uniqueTracks = tracks.GroupBy(track => track.Id).Select(group => group.First()).ToArray();
+        // A track can be collected by title, hash and mapping reads. Index the deduplicated
+        // rows once so each provider mapping resolves by ID without scanning the full batch.
+        var tracksById = uniqueTracks.ToDictionary(track => track.Id);
         var trackIds = uniqueTracks.Select(track => track.Id).ToArray();
         var artistNames = new Dictionary<Guid, List<string>>();
         foreach (var batch in trackIds.Chunk(BatchSize))
@@ -218,8 +221,8 @@ public static class LocalCatalog
             var key = requestKeys[result.Count];
             TrackRow? verified = null;
             if (key is not null && trackMappings.TryGetValue((request.OwnerId, key), out var candidateMapping)
-                && uniqueTracks.FirstOrDefault(track => track.Id == candidateMapping.TrackId
-                    && (track.PublishedAt != null || track.OwnerUserId == request.OwnerId)) is { } mapped)
+                && tracksById.TryGetValue(candidateMapping.TrackId, out var mapped)
+                && (mapped.PublishedAt != null || mapped.OwnerUserId == request.OwnerId))
             {
                 var names = artistNames.GetValueOrDefault(mapped.Id) ?? [];
                 var mappedAssets = (assets.GetValueOrDefault(mapped.Id) ?? []).Select(asset => new MediaAsset

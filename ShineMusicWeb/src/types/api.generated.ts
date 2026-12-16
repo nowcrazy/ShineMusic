@@ -2101,6 +2101,9 @@ export interface ApiUpdateAdminTrack {
   artworkId?: string | null
   extensionMetadata?: Record<string, unknown> | null
   regionCategory?: string | null
+  clearTrackNumber?: boolean | null
+  clearDiscNumber?: boolean | null
+  clearReleaseYear?: boolean | null
 }
 
 /** 来源：`ShineMusicApi/ShineMusic.Api/Controllers/CollectionManagementController.cs` */

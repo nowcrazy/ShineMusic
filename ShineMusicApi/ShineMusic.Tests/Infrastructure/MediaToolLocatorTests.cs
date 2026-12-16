@@ -73,6 +73,18 @@ public sealed class MediaToolLocatorTests : IDisposable
     }
 
     [Fact]
+    public void Unix_skips_group_or_other_execute_bits_when_the_owner_cannot_execute()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        var first = Tool("owner cannot execute", "ffprobe");
+        File.SetUnixFileMode(first, UnixFileMode.UserRead | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+        var second = Tool("owner can execute", "ffprobe");
+        var path = Path.GetDirectoryName(first) + Path.PathSeparator + Path.GetDirectoryName(second);
+        Assert.False(MediaToolLocator.CanExecute(first));
+        Assert.Equal(second, new MediaToolLocator(ContentRoot, path).Resolve("ffprobe"));
+    }
+
+    [Fact]
     public void Application_options_use_the_content_root_for_both_relative_paths()
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

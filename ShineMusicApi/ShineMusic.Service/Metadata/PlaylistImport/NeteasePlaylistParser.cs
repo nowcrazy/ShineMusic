@@ -225,8 +225,7 @@ public sealed partial class NeteasePlaylistParser(IHttpClientFactory httpClientF
     /// <summary>兜底：官方 API 解析（tracks[].ar/al/dt 缩写字段）。</summary>
     private static async Task<ParsedPlaylist> ParseViaApiAsync(HttpClient client, string id, CancellationToken cancellationToken)
     {
-        var raw = await PlaylistHttpText.GetStringAsync(client, $"{PlaylistApiBase}?id={id}&n=100000&s=8", cancellationToken);
-        using var doc = JsonDocument.Parse(raw);
+        using var doc = await PlaylistHttpText.GetJsonAsync(client, $"{PlaylistApiBase}?id={id}&n=100000&s=8", cancellationToken);
         if (!doc.RootElement.TryGetProperty("playlist", out var playlist)
             || !playlist.TryGetProperty("tracks", out var tracks)
             || tracks.ValueKind != JsonValueKind.Array)
@@ -308,8 +307,7 @@ public sealed partial class NeteasePlaylistParser(IHttpClientFactory httpClientF
             var batch = trackIds.Skip(offset).Take(SongDetailBatchSize).ToList();
             var c = JsonSerializer.Serialize(batch.Select(id => new { id = long.Parse(id) }));
             var url = $"{SongDetailApiBase}?c={Uri.EscapeDataString(c)}";
-            var raw = await PlaylistHttpText.GetStringAsync(client, url, cancellationToken);
-            using var doc = JsonDocument.Parse(raw);
+            using var doc = await PlaylistHttpText.GetJsonAsync(client, url, cancellationToken);
             if (doc.RootElement.TryGetProperty("songs", out var songsArray) && songsArray.ValueKind == JsonValueKind.Array)
             {
                 foreach (var song in songsArray.EnumerateArray())

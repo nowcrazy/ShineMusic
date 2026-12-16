@@ -142,24 +142,29 @@ public sealed class ListeningController : ControllerBase
         if (!TryGetPaging(page, pageSize, out var pagingError, out var pageNumber, out var size))
             return pagingError!;
 
-        // 按曲目聚合成一条历史：取最近一次收听时间 + 累计播放次数。
-        // 用原生 SQL 聚合：绕开 SqlSugar GroupBy 后 CountAsync 语义不确定的风险。
-        // PostgreSQL 下 UserId 为 uuid 列，参数必须直接传 Guid（传字符串会因 uuid=text 无匹配操作符报错）。
+        // Only a play event is the contract's start of a listening. Completion and skip events
+        // describe that play but must not add a second count or advance its last-played time.
+        // Join and filter to the exact accessible-track set before both counting and paging, so
+        // deleted or no-longer-visible tracks cannot inflate Total or leave sparse pages.
+        // PostgreSQL expects Guid for the uuid column (a string parameter is not interchangeable).
+        const string visiblePlayEvents = "FROM \"listening_events\" AS le " +
+            "INNER JOIN \"tracks\" AS track ON track.\"id\" = le.\"track_id\" " +
+            "WHERE le.\"user_id\" = @uid AND le.\"listening_event_type\" = @eventType " +
+            "AND (track.\"published_at\" IS NOT NULL OR track.\"owner_user_id\" = @uid)";
         var total = await db.Ado.GetIntAsync(
-            "SELECT COUNT(DISTINCT \"track_id\") FROM \"listening_events\" WHERE \"user_id\" = @uid",
-            new { uid = userId }, cancellationToken);
+            "SELECT COUNT(DISTINCT le.\"track_id\") " + visiblePlayEvents,
+            new { uid = userId, eventType = ListeningEventTypes.Play }, cancellationToken);
         var pageRows = await db.Ado.SqlQueryAsync<HistoryRow>(
-            "SELECT \"track_id\", MAX(\"occurred_at_utc\") AS \"LastPlayed\", COUNT(*) AS \"PlayCount\" " +
-            "FROM \"listening_events\" WHERE \"user_id\" = @uid " +
-            "GROUP BY \"track_id\" ORDER BY \"LastPlayed\" DESC LIMIT @size OFFSET @offset",
-            new { uid = userId, size, offset = (pageNumber - 1) * size }, cancellationToken);
+            "SELECT le.\"track_id\" AS \"TrackId\", MAX(le.\"occurred_at_utc\") AS \"LastPlayed\", " +
+            "COUNT(*) AS \"PlayCount\" " + visiblePlayEvents +
+            " GROUP BY le.\"track_id\" ORDER BY \"LastPlayed\" DESC, le.\"track_id\" ASC " +
+            "LIMIT @size OFFSET @offset",
+            new { uid = userId, eventType = ListeningEventTypes.Play, size, offset = (pageNumber - 1) * size }, cancellationToken);
 
         var trackIds = pageRows.Select(row => row.TrackId).ToList();
-        var tracks = trackIds.Count == 0
-            ? []
-            : await CatalogQueries.AccessibleTracksWithDetails(db, userId)
-                .Where(track => trackIds.Contains(track.Id))
-                .ToListAsync(cancellationToken);
+        var tracks = trackIds.Count == 0 ? [] : await CatalogQueries.AccessibleTracksWithDetails(db, userId)
+            .Where(track => trackIds.Contains(track.Id))
+            .ToListAsync(cancellationToken);
         await CatalogQueries.HydrateTracksAsync(db, tracks, cancellationToken);
         var trackMap = tracks.ToDictionary(track => track.Id);
 

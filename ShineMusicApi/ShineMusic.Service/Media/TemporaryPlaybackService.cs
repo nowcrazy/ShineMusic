@@ -21,6 +21,10 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
     private readonly SemaphoreSlim _transcodeSlots;
     private readonly Dictionary<string, KeyLock> _keyLocks = new(StringComparer.Ordinal);
     private readonly object _keyLockSync = new();
+    private readonly object _cacheSync = new();
+    private long _cacheBytes;
+    private bool _cacheIndexed;
+    internal int CacheDirectoryScanCount { get; private set; }
 
     public TemporaryPlaybackService(
         IOptions<TemporaryPlaybackOptions> options,
@@ -82,14 +86,42 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
             await keyLock.Gate.WaitAsync(cancellationToken);
             entered = true;
             Directory.CreateDirectory(_cacheRoot);
-            if (!IsValidCachedFile(targetPath))
+            CacheEntry entry;
+            bool needsBuild;
+            lock (_cacheSync)
             {
-                TryDelete(targetPath);
-                await BuildCacheFileAsync(sourcePath, sourceBefore, targetPath, cancellationToken);
+                if (!_cacheIndexed) RefreshCacheIndex(cancellationToken);
+                entry = _entries.GetOrAdd(targetPath, static path => new CacheEntry(path));
+                entry.PendingAcquisitions++;
+                var length = FileLength(targetPath);
+                RecordLength(entry, length);
+                needsBuild = length <= 0 || length > _options.MaxEntryBytes;
             }
 
-            var entry = _entries.GetOrAdd(targetPath, static path => new CacheEntry(path));
-            var lease = AcquireLease(entry);
+            TemporaryPlaybackLease lease;
+            try
+            {
+                if (needsBuild)
+                {
+                    lock (_cacheSync)
+                    {
+                        if (entry.ActiveLeases != 0)
+                            throw new IOException("The temporary rendition changed while it was being streamed.");
+                        if (TryDelete(targetPath)) RecordLength(entry, 0);
+                    }
+                    await BuildCacheFileAsync(sourcePath, sourceBefore, targetPath, cancellationToken);
+                }
+                lease = AcquireLease(entry);
+            }
+            finally
+            {
+                lock (_cacheSync)
+                {
+                    entry.PendingAcquisitions--;
+                    if (entry.PendingAcquisitions == 0 && entry.ActiveLeases == 0 && entry.Length == 0)
+                        _entries.TryRemove(entry.Path, out _);
+                }
+            }
             try
             {
                 await EnforceCacheLimitAsync(cancellationToken);
@@ -117,36 +149,21 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
     }
 
     /// <summary>Removes idle entries and stale partial outputs, skipping files with active response leases.</summary>
-    public async Task CleanupAsync(CancellationToken cancellationToken = default)
+    public Task CleanupAsync(CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(_cacheRoot)) return;
-        var now = DateTimeOffset.UtcNow;
-        var idleCutoff = now.AddMinutes(-_options.IdleMinutes);
-        foreach (var path in Directory.EnumerateFiles(_cacheRoot))
+        lock (_cacheSync)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var name = Path.GetFileName(path);
-            if (!IsOwnedCacheFile(name)) continue;
-            if (name.Contains(PartialMarker, StringComparison.Ordinal))
+            if (!Directory.Exists(_cacheRoot)) return Task.CompletedTask;
+            RefreshCacheIndex(cancellationToken);
+            var idleCutoff = DateTimeOffset.UtcNow.AddMinutes(-_options.IdleMinutes);
+            foreach (var entry in _entries.Values)
             {
-                if (TryGetLastWriteTime(path) is { } partialTime && partialTime < now.AddHours(-1)) TryDelete(path);
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (entry.ActiveLeases == 0 && entry.PendingAcquisitions == 0 && entry.LastAccessUtc < idleCutoff)
+                    RemoveCachedFile(entry);
             }
-
-            if (!string.Equals(Path.GetExtension(path), ".m4a", StringComparison.OrdinalIgnoreCase)) continue;
-            var entry = _entries.GetOrAdd(path, static file => new CacheEntry(file));
-            lock (entry.Sync)
-            {
-                var lastUse = entry.LastAccessUtc ?? TryGetLastWriteTime(path);
-                if (entry.ActiveLeases == 0 && lastUse is not null && lastUse < idleCutoff)
-                {
-                    if (TryDelete(path)) _entries.TryRemove(path, out _);
-                }
-            }
-            await Task.Yield();
         }
-
-        await EnforceCacheLimitAsync(cancellationToken, throwWhenOverLimit: false);
+        return EnforceCacheLimitAsync(cancellationToken, throwWhenOverLimit: false);
     }
 
     private async Task BuildCacheFileAsync(
@@ -203,9 +220,13 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
             if (GetSourceStamp(sourcePath) != sourceBefore)
                 throw new IOException("The source audio changed during temporary playback conversion.");
 
-            File.Move(partialPath, targetPath, overwrite: true);
-            var entry = _entries.GetOrAdd(targetPath, static path => new CacheEntry(path));
-            lock (entry.Sync) entry.LastAccessUtc = DateTimeOffset.UtcNow;
+            lock (_cacheSync)
+            {
+                File.Move(partialPath, targetPath, overwrite: true);
+                var entry = _entries.GetOrAdd(targetPath, static path => new CacheEntry(path));
+                RecordLength(entry, output.Length);
+                entry.LastAccessUtc = DateTimeOffset.UtcNow;
+            }
         }
         finally
         {
@@ -214,13 +235,14 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
         }
     }
 
-    private static TemporaryPlaybackLease AcquireLease(CacheEntry entry)
+    private TemporaryPlaybackLease AcquireLease(CacheEntry entry)
     {
-        lock (entry.Sync)
+        lock (_cacheSync)
         {
             var stream = new FileStream(entry.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
                 bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
             var info = new FileInfo(entry.Path);
+            RecordLength(entry, info.Length);
             entry.ActiveLeases++;
             entry.LastAccessUtc = DateTimeOffset.UtcNow;
             var entityTag = $"\"{info.Length:x}-{info.LastWriteTimeUtc.Ticks:x}\"";
@@ -229,9 +251,9 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
         }
     }
 
-    private static ValueTask ReleaseLeaseAsync(CacheEntry entry)
+    private ValueTask ReleaseLeaseAsync(CacheEntry entry)
     {
-        lock (entry.Sync)
+        lock (_cacheSync)
         {
             entry.ActiveLeases = Math.Max(0, entry.ActiveLeases - 1);
             entry.LastAccessUtc = DateTimeOffset.UtcNow;
@@ -239,41 +261,65 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
         return ValueTask.CompletedTask;
     }
 
-    private async Task EnforceCacheLimitAsync(CancellationToken cancellationToken, bool throwWhenOverLimit = true)
+    private Task EnforceCacheLimitAsync(CancellationToken cancellationToken, bool throwWhenOverLimit = true)
     {
-        if (!Directory.Exists(_cacheRoot)) return;
-        var files = Directory.EnumerateFiles(_cacheRoot, "*.m4a", SearchOption.TopDirectoryOnly)
-            .Where(path => IsOwnedCacheFile(Path.GetFileName(path)))
-            .Where(path => !Path.GetFileName(path).Contains(PartialMarker, StringComparison.Ordinal))
-            .Select(path => (Path: path, Entry: _entries.GetOrAdd(path, static file => new CacheEntry(file)), Length: FileLength(path)))
-            .Where(item => item.Length > 0)
-            .ToList();
-        var total = files.Sum(file => file.Length);
-        foreach (var file in files.OrderBy(item => item.Entry.LastAccessUtc ?? TryGetLastWriteTime(item.Path)))
+        lock (_cacheSync)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (total <= _options.MaxCacheBytes) break;
-            lock (file.Entry.Sync)
+            if (_cacheBytes <= _options.MaxCacheBytes) return Task.CompletedTask;
+            // Disk reconciliation belongs to initialization and periodic cleanup. A
+            // Range hit reads only its own file and reaches this sort only at capacity.
+            foreach (var entry in _entries.Values.OrderBy(entry => entry.LastAccessUtc))
             {
-                if (file.Entry.ActiveLeases != 0) continue;
-                if (TryDelete(file.Path))
-                {
-                    total -= file.Length;
-                    _entries.TryRemove(file.Path, out _);
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_cacheBytes <= _options.MaxCacheBytes) break;
+                if (entry.ActiveLeases == 0 && entry.PendingAcquisitions == 0) RemoveCachedFile(entry);
             }
-            await Task.Yield();
+            if (throwWhenOverLimit && _cacheBytes > _options.MaxCacheBytes)
+                throw new IOException("Temporary playback cache is at capacity while existing streams are active.");
         }
-
-        if (throwWhenOverLimit && total > _options.MaxCacheBytes)
-            throw new IOException("Temporary playback cache is at capacity while existing streams are active.");
+        return Task.CompletedTask;
     }
 
-    private bool IsValidCachedFile(string path)
+    private void RefreshCacheIndex(CancellationToken cancellationToken)
     {
-        if (!File.Exists(path)) return false;
-        var info = new FileInfo(path);
-        return info.Length > 0 && info.Length <= _options.MaxEntryBytes;
+        CacheDirectoryScanCount++;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in Directory.EnumerateFiles(_cacheRoot))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(path);
+            if (!IsOwnedCacheFile(name)) continue;
+            if (name.Contains(PartialMarker, StringComparison.Ordinal))
+            {
+                if (TryGetLastWriteTime(path) is { } partialTime && partialTime < DateTimeOffset.UtcNow.AddHours(-1)) TryDelete(path);
+                continue;
+            }
+            seen.Add(path);
+            var entry = _entries.GetOrAdd(path, static file => new CacheEntry(file));
+            RecordLength(entry, FileLength(path));
+            entry.LastAccessUtc ??= TryGetLastWriteTime(path);
+        }
+        foreach (var entry in _entries.Values)
+            if (!seen.Contains(entry.Path) && entry.ActiveLeases == 0 && entry.PendingAcquisitions == 0)
+            {
+                RecordLength(entry, 0);
+                _entries.TryRemove(entry.Path, out _);
+            }
+        _cacheIndexed = true;
+    }
+
+    private void RecordLength(CacheEntry entry, long length)
+    {
+        _cacheBytes += length - entry.Length;
+        entry.Length = length;
+    }
+
+    private void RemoveCachedFile(CacheEntry entry)
+    {
+        if (!TryDelete(entry.Path)) return;
+        RecordLength(entry, 0);
+        _entries.TryRemove(entry.Path, out _);
     }
 
     private static SourceStamp GetSourceStamp(string path)
@@ -363,7 +409,8 @@ public sealed class TemporaryPlaybackService : ITemporaryPlaybackService, IDispo
     private sealed class CacheEntry(string path)
     {
         public string Path { get; } = path;
-        public object Sync { get; } = new();
+        public long Length { get; set; }
+        public int PendingAcquisitions { get; set; }
         public int ActiveLeases { get; set; }
         public DateTimeOffset? LastAccessUtc { get; set; }
     }

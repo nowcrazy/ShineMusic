@@ -47,11 +47,11 @@ async function page(t, options = {}) {
   const requests = [], posts = [], audios = [], urls = [], revoked = [], enter = [], exit = []
   const isAdmin = Vue.ref(true)
   const sessionGeneration = Vue.ref(1)
-  const sharedState = Vue.reactive({ isPlaying: !!options.sharedPlaying, isLoading: !!options.sharedLoading })
+  const sharedState = Vue.reactive({ isPlaying: !!options.sharedPlaying, isLoading: !!options.sharedLoading, currentTime: options.sharedTime ?? 0 })
   const shared = {
     state: sharedState, pauses: 0, stops: 0,
     togglePlayback() { this.pauses++; sharedState.isPlaying = false; sharedState.isLoading = false },
-    stopPlayback() { this.stops++; sharedState.isPlaying = false; sharedState.isLoading = false },
+    stopPlayback() { this.stops++; sharedState.isPlaying = false; sharedState.isLoading = false; sharedState.currentTime = 0 },
   }
   const http = {
     async get(path) {
@@ -330,6 +330,18 @@ test('unavailable sources cannot play and starting the shared player cancels loc
   assert.equal(h.x.sourcePlaybackPlaying.value, false)
   assert.deepEqual(h.revoked, [h.urls[0].url])
   assert.equal(h.controls.children.length, 0)
+})
+
+test('previewing a source pauses shared playback while buffering and preserves its position', async t => {
+  const h = await page(t, { sharedPlaying: true, sharedLoading: true, sharedTime: 45 })
+  const local = h.x.playSource(track('one'))
+  assert.equal(h.shared.pauses, 1)
+  assert.equal(h.shared.stops, 0)
+  assert.equal(h.shared.state.currentTime, 45)
+  h.requests[0].resolve(audioBlob())
+  await local
+  assert.equal(h.shared.state.currentTime, 45)
+  assert.equal(h.x.sourcePlaybackPlaying.value, true)
 })
 
 test('native pause retains progress and volume, and row or native resume reuses the visible audio', async t => {

@@ -8,7 +8,7 @@ import AdminSearchInput from '@/components/common/AdminSearchInput.vue'
 /**
  * 曲库管理：检索/筛选曲目，编辑元数据与封面，维护多语言歌词，删除曲目。
  */
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, type UploadRequestOptions } from 'element-plus'
 import { Delete, Download, Edit, Headset, Plus, Refresh, Search, Upload, VideoPlay, VideoPause } from '@element-plus/icons-vue'
 import {
@@ -64,6 +64,12 @@ const query = ref('')
 const missingMetadata = ref(false)
 const duplicates = ref(false)
 const downloadingId = ref<string | null>(null)
+let listRevision = 0
+let editorRevision = 0
+let lyricsRequest = 0
+let lyricDialogRevision = 0
+let disposed = false
+let artistBaseline: string[] = []
 
 async function downloadOriginal(track: ApiTrack) {
   if (downloadingId.value) return
@@ -95,7 +101,7 @@ const saving = ref(false)
 const coverUploading = ref(false)
 const form = reactive({
   title: '',
-  artists: '',
+  artists: [] as { id?: string; name: string }[],
   trackNumber: '' as string | number,
   discNumber: '' as string | number,
   releaseYear: '' as string | number,
@@ -151,6 +157,8 @@ function missingCoreMetadata(track: ApiTrack) {
 const filterMismatch = computed(() => missingMetadata.value && tracks.value.some(track => !missingCoreMetadata(track)))
 
 async function loadTracks() {
+  if (disposed) return
+  const revision = ++listRevision
   loading.value = true
   try {
     const result = await getAdminTracks({
@@ -160,6 +168,7 @@ async function loadTracks() {
       page: page.value,
       pageSize: pageSize.value,
     })
+    if (disposed || revision !== listRevision) return
     const lastPage = Math.max(1, Math.ceil(result.total / pageSize.value))
     if (!result.items.length && page.value > lastPage) {
       page.value = lastPage
@@ -169,9 +178,10 @@ async function loadTracks() {
     tracks.value = [...result.items]
     total.value = result.total
   } catch (error) {
+    if (disposed || revision !== listRevision) return
     ElMessage.error(describeError(error, '曲目列表加载失败'))
   } finally {
-    loading.value = false
+    if (revision === listRevision) loading.value = false
   }
 }
 
@@ -181,11 +191,13 @@ function search() {
 }
 
 function openEditor(track: ApiTrack) {
+  invalidateEditor()
   editing.value = track
   metadataPreview.value = null
   metadataRepairStatus.value = false
   form.title = track.title
-  form.artists = track.artists.map((artist) => artist.name).join('、')
+  form.artists = track.artists.map((artist) => ({ id: artist.id, name: artist.name }))
+  artistBaseline = form.artists.map(artist => artist.name)
   form.trackNumber = track.trackNumber ?? ''
   form.discNumber = track.discNumber ?? ''
   form.releaseYear = track.releaseYear ?? ''
@@ -198,6 +210,24 @@ function openEditor(track: ApiTrack) {
   void loadLyrics(track.id)
 }
 
+function isEditorCurrent(revision: number, trackId: string) {
+  return !disposed && revision === editorRevision && drawerOpen.value && editing.value?.id === trackId
+}
+
+function invalidateEditor() {
+  ++editorRevision
+  ++lyricsRequest
+  ++lyricDialogRevision
+  saving.value = false
+  coverUploading.value = false
+  metadataWorking.value = false
+  lyricsLoading.value = false
+  lyrics.value = []
+  lyricSaving.value = false
+  lyricDialogOpen.value = false
+  resetLyricForm()
+}
+
 function maintenanceLabel(category: 'status' | 'issue' | 'field', code: string) {
   const key = 'catalogAdmin.maintenance.' + category + '.' + code.replace(/^import\./, '')
   const label = t(key)
@@ -206,21 +236,23 @@ function maintenanceLabel(category: 'status' | 'issue' | 'field', code: string) 
 
 async function previewMetadataMaintenance() {
   const track = editing.value
-  if (!track || metadataWorking.value || saving.value || coverUploading.value) return
+  const revision = editorRevision
+  if (!track || !isEditorCurrent(revision, track.id) || metadataWorking.value || saving.value || coverUploading.value) return
   metadataWorking.value = true
   metadataPreview.value = null
   metadataRepairStatus.value = false
   try {
     const result = await previewCatalogMetadata({ trackIds: [track.id] })
-    if (editing.value?.id !== track.id) return
+    if (!isEditorCurrent(revision, track.id)) return
     const row = result.items.find(entry => entry.trackId === track.id)
     if (!row) throw new Error(t('catalogAdmin.maintenance.empty'))
     metadataPreview.value = row
   } catch (error) {
+    if (!isEditorCurrent(revision, track.id)) return
     const key = 'catalogAdmin.maintenance.previewFailed'
     ElMessage.error(describeError(error, t(key)))
   } finally {
-    metadataWorking.value = false
+    if (isEditorCurrent(revision, track.id)) metadataWorking.value = false
   }
 }
 
@@ -233,26 +265,27 @@ async function confirmMaintenance(key: string) {
 
 async function writeMaintenance(action: 'apply' | 'rollback') {
   const preview = metadataPreview.value
+  const revision = editorRevision
   if (!preview || metadataWorking.value || saving.value || coverUploading.value ||
-      preview.trackId !== editing.value?.id ||
+      !isEditorCurrent(revision, preview.trackId) ||
       !(action === 'apply' ? canApplyMetadata.value : canRollbackMetadata.value)) return
   const { trackId, version, operationId } = preview
   const repairStatus = !!(preview.canRepairStatus && metadataRepairStatus.value)
   metadataWorking.value = true
   try {
     if (!await confirmMaintenance('catalogAdmin.maintenance.' + action)) return
-    if (preview !== metadataPreview.value || editing.value?.id !== trackId) return
+    if (preview !== metadataPreview.value || !isEditorCurrent(revision, trackId)) return
     const result = action === 'apply'
       ? await applyCatalogMetadata({ items: [{ trackId, version, repairStatus }] })
       : await rollbackCatalogMetadata({ operationIds: [operationId!] })
     const returned = result.items.find(entry => entry.trackId === trackId) ?? result.items[0]
     const row = returned ? { ...returned, trackId, title: returned.title || preview.title } : null
-    if (editing.value?.id !== trackId) return
+    if (!isEditorCurrent(revision, trackId)) return
     metadataPreview.value = row ?? null
     metadataRepairStatus.value = false
     if (!row) throw new Error(t('catalogAdmin.maintenance.empty'))
     await loadTracks()
-    if (editing.value?.id !== trackId) return
+    if (!isEditorCurrent(revision, trackId)) return
     const updated = tracks.value.find(track => track.id === trackId)
     if (updated) {
       editing.value = updated
@@ -262,14 +295,15 @@ async function writeMaintenance(action: 'apply' | 'rollback') {
       form.genres = updated.genres.join('、')
       form.artworkUrl = updated.artworkUrl ?? ''
     }
-    if (editing.value?.id === trackId) metadataPreview.value = { ...row, trackId, title: row.title || preview.title }
+    metadataPreview.value = { ...row, trackId, title: row.title || preview.title }
     if (['applied', 'already_applied', 'rolled_back'].includes(row.status)) ElMessage.success(t('catalogAdmin.maintenance.status.' + row.status))
     else ElMessage.warning(maintenanceLabel('status', row.status))
   } catch (error) {
+    if (!isEditorCurrent(revision, trackId)) return
     const key = 'catalogAdmin.maintenance.' + action + 'Failed'
     ElMessage.error(describeError(error, t(key)))
   } finally {
-    metadataWorking.value = false
+    if (isEditorCurrent(revision, trackId)) metadataWorking.value = false
   }
 }
 
@@ -277,11 +311,14 @@ function splitValues(value: string) {
   return [...new Set(value.split(/[、,，]/).map((item) => item.trim()).filter(Boolean))]
 }
 
-function optionalNumber(value: string | number) {
+function optionalNumber(value: string | number, label: string, minimum = 1, maximum = 2147483647) {
   const text = String(value).trim()
   if (!text) return null
   const parsed = Number(text)
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null
+  if (!Number.isInteger(parsed) || parsed < minimum || parsed > maximum) {
+    throw new Error(`${label}必须是 ${minimum} 至 ${maximum} 之间的整数`)
+  }
+  return parsed
 }
 
 function parseExtensionMetadata(value: string): Record<string, unknown> {
@@ -292,12 +329,24 @@ function parseExtensionMetadata(value: string): Record<string, unknown> {
 
 async function saveTrack() {
   const track = editing.value
-  if (!track || saving.value) return
-  if (!form.title.trim() || !form.artists.trim()) {
+  const revision = editorRevision
+  if (!track || !isEditorCurrent(revision, track.id) || saving.value || coverUploading.value || metadataWorking.value) return
+  if (!form.title.trim() || !form.artists.length || form.artists.some(artist => !artist.name.trim())) {
     ElMessage.warning('曲名与艺人不能为空')
     return
   }
   let extensionMetadata: Record<string, unknown>
+  let trackNumber: number | null
+  let discNumber: number | null
+  let releaseYear: number | null
+  try {
+    trackNumber = optionalNumber(form.trackNumber, '曲序')
+    discNumber = optionalNumber(form.discNumber, '碟序')
+    releaseYear = optionalNumber(form.releaseYear, '发行年', 1800, 2200)
+  } catch (error) {
+    ElMessage.warning((error as Error).message)
+    return
+  }
   try {
     extensionMetadata = parseExtensionMetadata(form.extensionMetadataText)
   } catch {
@@ -305,50 +354,60 @@ async function saveTrack() {
     return
   }
   saving.value = true
+  const artistNames = form.artists.map(artist => artist.name)
+  const artistsChanged = artistNames.length !== artistBaseline.length ||
+    artistNames.some((name, index) => name !== artistBaseline[index])
   try {
     const updated = await updateAdminTrack(track.id, {
       title: form.title.trim(),
-      artists: splitValues(form.artists),
-      trackNumber: optionalNumber(form.trackNumber),
-      discNumber: optionalNumber(form.discNumber),
-      releaseYear: optionalNumber(form.releaseYear),
+      ...(artistsChanged ? { artists: artistNames.map(name => name.trim()) } : {}),
+      ...(trackNumber === (track.trackNumber ?? null) ? {} : trackNumber === null ? { clearTrackNumber: true } : { trackNumber }),
+      ...(discNumber === (track.discNumber ?? null) ? {} : discNumber === null ? { clearDiscNumber: true } : { discNumber }),
+      ...(releaseYear === (track.releaseYear ?? null) ? {} : releaseYear === null ? { clearReleaseYear: true } : { releaseYear }),
       genres: splitValues(form.genres),
-      regionCategory: form.regionCategory || null,
+      ...(form.regionCategory === (track.regionCategory ?? '') ? {} : { regionCategory: form.regionCategory }),
       extensionMetadata,
       ...(form.artworkId ? { artworkId: form.artworkId } : {}),
     })
+    if (!isEditorCurrent(revision, track.id)) return
     const index = tracks.value.findIndex((item) => item.id === updated.id)
     if (index >= 0) tracks.value.splice(index, 1, updated)
     editing.value = updated
+    artistBaseline = artistNames
     form.artworkUrl = updated.artworkUrl ?? ''
     form.artworkId = ''
     ElMessage.success('曲目已保存')
     if (missingMetadata.value) await loadTracks()
   } catch (error) {
+    if (!isEditorCurrent(revision, track.id)) return
     ElMessage.error(describeError(error, '保存失败'))
   } finally {
-    saving.value = false
+    if (isEditorCurrent(revision, track.id)) saving.value = false
   }
 }
 
 async function handleCoverUpload(options: UploadRequestOptions) {
   const track = editing.value
-  if (!track || coverUploading.value) return
+  const revision = editorRevision
+  if (!track || !isEditorCurrent(revision, track.id) || coverUploading.value || saving.value || metadataWorking.value) return
   coverUploading.value = true
   try {
     const result = await uploadArtwork(options.file)
+    if (!isEditorCurrent(revision, track.id)) return
     form.artworkUrl = result.artworkUrl
     form.artworkId = result.id
     const updated = await updateAdminTrack(track.id, { artworkId: result.id })
+    if (!isEditorCurrent(revision, track.id)) return
     const index = tracks.value.findIndex((item) => item.id === updated.id)
     if (index >= 0) tracks.value.splice(index, 1, updated)
     editing.value = updated
     ElMessage.success('封面已更新')
     if (missingMetadata.value) await loadTracks()
   } catch (error) {
+    if (!isEditorCurrent(revision, track.id)) return
     ElMessage.error(describeError(error, '封面上传失败'))
   } finally {
-    coverUploading.value = false
+    if (isEditorCurrent(revision, track.id)) coverUploading.value = false
   }
 }
 
@@ -376,13 +435,19 @@ async function removeTrack(track: ApiTrack) {
 // ===== 歌词 =====
 
 async function loadLyrics(trackId: string) {
+  const revision = editorRevision
+  if (!isEditorCurrent(revision, trackId)) return
+  const request = ++lyricsRequest
+  const current = () => isEditorCurrent(revision, trackId) && request === lyricsRequest
   lyricsLoading.value = true
+  lyrics.value = []
   try {
-    lyrics.value = await getTrackLyrics(trackId)
+    const result = await getTrackLyrics(trackId)
+    if (current()) lyrics.value = result
   } catch {
-    lyrics.value = []
+    if (current()) lyrics.value = []
   } finally {
-    lyricsLoading.value = false
+    if (current()) lyricsLoading.value = false
   }
 }
 
@@ -397,6 +462,10 @@ function resetLyricForm() {
 }
 
 function openLyricDialog(lyric?: ApiLyric) {
+  if (!editing.value || !isEditorCurrent(editorRevision, editing.value.id) ||
+      (lyric && !lyrics.value.some(item => item.id === lyric.id))) return
+  ++lyricDialogRevision
+  lyricSaving.value = false
   if (lyric) {
     lyricForm.id = lyric.id
     lyricForm.language = lyric.language ?? ''
@@ -414,9 +483,13 @@ function openLyricDialog(lyric?: ApiLyric) {
 function importLyricFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  if (!file) return
+  const track = editing.value
+  const revision = editorRevision
+  const dialogRevision = lyricDialogRevision
+  if (!file || !track || !lyricDialogOpen.value || !isEditorCurrent(revision, track.id)) return
   const reader = new FileReader()
   reader.onload = () => {
+    if (!isEditorCurrent(revision, track.id) || !lyricDialogOpen.value || dialogRevision !== lyricDialogRevision) return
     const text = String(reader.result ?? '')
     lyricForm.content = text
     if (/^\s*\[\d{1,2}:\d{2}(\.\d{1,3})?\]/m.test(text)) lyricForm.format = 'lrc'
@@ -428,7 +501,11 @@ function importLyricFile(event: Event) {
 
 async function saveLyric() {
   const track = editing.value
-  if (!track || lyricSaving.value) return
+  const revision = editorRevision
+  const dialogRevision = lyricDialogRevision
+  const current = () => !!track && isEditorCurrent(revision, track.id) && lyricDialogOpen.value && dialogRevision === lyricDialogRevision
+  if (!track || !current() || lyricSaving.value ||
+      (lyricForm.id && !lyrics.value.some(lyric => lyric.id === lyricForm.id))) return
   if (!lyricForm.content.trim()) {
     ElMessage.warning('歌词内容不能为空')
     return
@@ -438,37 +515,38 @@ async function saveLyric() {
     return
   }
   lyricSaving.value = true
+  const lyricId = lyricForm.id
+  const body = {
+    language: lyricForm.language || null,
+    format: lyricForm.format,
+    content: lyricForm.content,
+    isDefault: lyricForm.role === 'translation' ? false : lyricForm.isDefault,
+    role: lyricForm.role,
+    translationOfLyricId: lyricForm.role === 'translation' ? lyricForm.translationOfLyricId : null,
+  }
   try {
-    if (lyricForm.id) {
-      await updateLyric(lyricForm.id, {
-        language: lyricForm.language || null,
-        format: lyricForm.format,
-        content: lyricForm.content,
-        isDefault: lyricForm.role === 'translation' ? false : lyricForm.isDefault,
-        role: lyricForm.role,
-        translationOfLyricId: lyricForm.role === 'translation' ? lyricForm.translationOfLyricId : null,
-      })
+    if (lyricId) {
+      await updateLyric(lyricId, body)
     } else {
-      await createTrackLyric(track.id, {
-        language: lyricForm.language || null,
-        format: lyricForm.format,
-        content: lyricForm.content,
-        isDefault: lyricForm.role === 'translation' ? false : lyricForm.isDefault,
-        role: lyricForm.role,
-        translationOfLyricId: lyricForm.role === 'translation' ? lyricForm.translationOfLyricId : null,
-      })
+      await createTrackLyric(track.id, body)
     }
-    ElMessage.success(lyricForm.id ? '歌词已更新' : '歌词已新增')
+    if (!current()) return
+    ElMessage.success(lyricId ? '歌词已更新' : '歌词已新增')
     lyricDialogOpen.value = false
     await loadLyrics(track.id)
   } catch (error) {
+    if (!current()) return
     ElMessage.error(describeError(error, '歌词保存失败'))
   } finally {
-    lyricSaving.value = false
+    if (current()) lyricSaving.value = false
   }
 }
 
 async function removeLyric(lyric: ApiLyric) {
+  const track = editing.value
+  const revision = editorRevision
+  const current = () => !!track && isEditorCurrent(revision, track.id) && lyrics.value.some(item => item.id === lyric.id)
+  if (!current()) return
   try {
     await ElMessageBox.confirm('确定删除这份歌词吗？', '删除歌词', {
       confirmButtonText: '删除',
@@ -478,18 +556,33 @@ async function removeLyric(lyric: ApiLyric) {
   } catch {
     return
   }
+  if (!current()) return
   try {
     await deleteLyric(lyric.id)
+    if (!current()) return
     ElMessage.success('歌词已删除')
-    if (editing.value) await loadLyrics(editing.value.id)
+    await loadLyrics(track!.id)
   } catch (error) {
+    if (!current()) return
     ElMessage.error(describeError(error, '删除失败'))
   }
 }
 
 const coverPreview = computed(() => (form.artworkUrl ? resolveUrl(form.artworkUrl) : ''))
 
+watch(drawerOpen, open => { if (!open) invalidateEditor() }, { flush: 'sync' })
+watch(lyricDialogOpen, open => {
+  if (!open) {
+    ++lyricDialogRevision
+    lyricSaving.value = false
+  }
+}, { flush: 'sync' })
 onMounted(loadTracks)
+onBeforeUnmount(() => {
+  disposed = true
+  ++listRevision
+  invalidateEditor()
+})
 </script>
 
 <template>
@@ -632,8 +725,14 @@ onMounted(loadTracks)
           <el-form-item label="曲名" required>
             <el-input v-model="form.title" maxlength="300" />
           </el-form-item>
-          <el-form-item label="艺人（用顿号或逗号分隔）" required>
-            <el-input v-model="form.artists" placeholder="例如：周杰伦、方文山" />
+          <el-form-item label="艺人" required>
+            <div class="artist-editor">
+              <div v-for="(artist, index) in form.artists" :key="index" class="artist-editor-row">
+                <el-input v-model="artist.name" maxlength="200" placeholder="完整艺人名称，保留名称中的标点" />
+                <el-button :icon="Delete" :aria-label="`移除艺人 ${artist.name || index + 1}`" @click="form.artists.splice(index, 1)" />
+              </div>
+              <el-button :icon="Plus" :disabled="form.artists.length >= 10" @click="form.artists.push({ name: '' })">添加艺人</el-button>
+            </div>
           </el-form-item>
           <el-form-item label="地区">
             <el-select v-model="form.regionCategory" clearable placeholder="选择地区">
@@ -902,6 +1001,21 @@ onMounted(loadTracks)
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
+}
+
+.artist-editor {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.artist-editor-row {
+  display: flex;
+  gap: 8px;
+}
+
+.artist-editor > .el-button {
+  justify-self: start;
 }
 
 .form-row {

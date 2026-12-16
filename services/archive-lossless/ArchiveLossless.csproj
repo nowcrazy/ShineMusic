@@ -5,4 +5,11 @@
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../shared/MediaToolPathResolver.cs" Link="MediaToolPathResolver.cs" />
+    <InternalsVisibleTo Include="ArchiveLossless.RegressionTests" />
+    <Compile Remove="tests/**/*.cs" />
+    <Content Remove="tests/**" />
+    <None Remove="tests/**" />
+  </ItemGroup>
 </Project>

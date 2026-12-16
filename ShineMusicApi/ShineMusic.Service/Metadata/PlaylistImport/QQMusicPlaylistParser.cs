@@ -34,10 +34,8 @@ public sealed class QQMusicPlaylistParser(IHttpClientFactory httpClientFactory) 
         var id = ExtractPlaylistId(uri)
             ?? throw new PlaylistParseException("无法从链接中识别 QQ 音乐歌单 ID。");
         var client = httpClientFactory.CreateClient(HttpClientName);
-        var raw = await PlaylistHttpText.GetStringAsync(
+        using var doc = await PlaylistHttpText.GetJsonAsync(
             client, $"{ApiBase}?id={id}&format=json&newsong=1&platform=h5", cancellationToken);
-
-        using var doc = JsonDocument.Parse(raw);
         var root = doc.RootElement;
         var payload = root.TryGetProperty("data", out var data)
             && data.ValueKind == JsonValueKind.Object

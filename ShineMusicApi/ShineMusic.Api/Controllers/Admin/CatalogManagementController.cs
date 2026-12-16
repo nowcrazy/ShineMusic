@@ -86,6 +86,10 @@ public sealed class CatalogManagementController : ControllerBase
             return ApiResults.ValidationError(HttpContext, "genres", "At most 30 non-empty genre names of 100 characters are allowed.");
         if (update.TrackNumber is <= 0 || update.DiscNumber is <= 0 || update.ReleaseYear is < 1800 or > 2200)
             return ApiResults.ValidationError(HttpContext, "metadata", "Track and disc numbers must be positive and release year must be between 1800 and 2200.");
+        if ((update.ClearTrackNumber == true && update.TrackNumber.HasValue)
+            || (update.ClearDiscNumber == true && update.DiscNumber.HasValue)
+            || (update.ClearReleaseYear == true && update.ReleaseYear.HasValue))
+            return ApiResults.ValidationError(HttpContext, "metadata", "A metadata field cannot be set and cleared in the same request.");
         if (update.RegionCategory?.Trim().Length > 32)
             return ApiResults.ValidationError(HttpContext, "regionCategory", "Region category must be at most 32 characters.");
         if (!string.IsNullOrWhiteSpace(update.RegionCategory)
@@ -108,6 +112,9 @@ public sealed class CatalogManagementController : ControllerBase
         if (update.TrackNumber.HasValue) track.TrackNumber = update.TrackNumber;
         if (update.DiscNumber.HasValue) track.DiscNumber = update.DiscNumber;
         if (update.ReleaseYear.HasValue) track.ReleaseYear = update.ReleaseYear;
+        if (update.ClearTrackNumber == true) track.TrackNumber = null;
+        if (update.ClearDiscNumber == true) track.DiscNumber = null;
+        if (update.ClearReleaseYear == true) track.ReleaseYear = null;
         if (update.ArtworkId.HasValue) track.ArtworkId = update.ArtworkId;
         if (update.RegionCategory is not null)
             track.RegionCategory = string.IsNullOrWhiteSpace(update.RegionCategory) ? null : update.RegionCategory.Trim();
@@ -118,7 +125,8 @@ public sealed class CatalogManagementController : ControllerBase
         await db.Ado.BeginTranAsync();
         try
         {
-            // 上面所有标量赋值均为非空值（HasValue 守卫），整实体回写不会误清任何列。
+            // Existing values are retained unless the request supplies a replacement
+            // or explicitly clears one of the nullable numeric metadata fields.
             await db.Updateable(track).ExecuteCommandAsync(cancellationToken);
 
             if (update.Artists is not null)
@@ -250,7 +258,7 @@ public sealed class CatalogManagementController : ControllerBase
     }
 
     private static object ChangedFields(object request) => request.GetType().GetProperties()
-        .Where(property => property.GetValue(request) is not null)
+        .Where(property => property.GetValue(request) is { } value && (value is not bool flag || flag))
         .Select(property => property.Name)
         .ToArray();
 
@@ -482,7 +490,10 @@ public sealed record UpdateAdminTrackRequest(
     IReadOnlyList<string>? Genres,
     Guid? ArtworkId,
     IReadOnlyDictionary<string, System.Text.Json.JsonElement>? ExtensionMetadata = null,
-    string? RegionCategory = null);
+    string? RegionCategory = null,
+    bool? ClearTrackNumber = null,
+    bool? ClearDiscNumber = null,
+    bool? ClearReleaseYear = null);
 
 public sealed record UpdateAdminAlbumRequest(string? Title, IReadOnlyList<string>? Artists, int? ReleaseYear, Guid? ArtworkId);
 public sealed record UpdateAdminArtistRequest(string? Name, string? Biography);

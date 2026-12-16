@@ -149,6 +149,16 @@ jobs:
           dotnet build ShineMusicApi/tools/PlaybackProbe/PlaybackProbe.csproj -c Release
           dotnet run --project ShineMusicApi/tools/NeteaseProbe/NeteaseProbe.csproj -c Release --no-build -- --check-tools
           dotnet run --project ShineMusicApi/tools/PlaybackProbe/PlaybackProbe.csproj -c Release --no-build -- --check-tools
+      - &media-service-tests
+        name: 独立媒体服务运行时回归
+        if: fromJSON(needs.plan.outputs.jobs).compatibility
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          dotnet run --project services/archive-lossless/tests/ArchiveLossless.RegressionTests.csproj -c Release \
+            2>&1 | tee "$RUNNER_TEMP/results/archive-lossless.log"
+          dotnet run --project services/jamendo-lossless/tests/JamendoLossless.IntegrityTests.csproj -c Release \
+            2>&1 | tee "$RUNNER_TEMP/results/jamendo-lossless.log"
       - &publish-services
         name: 按本机 RID 冷还原并发布独立服务
         if: fromJSON(needs.plan.outputs.jobs).compatibility
@@ -193,6 +203,7 @@ jobs:
       - run: node scripts/local.mjs doctor
       - *offline-tests
       - *build-probes
+      - *media-service-tests
       - *publish-services
       - uses: actions/upload-artifact@v4
         if: always()
