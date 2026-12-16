@@ -44,6 +44,7 @@
 
 # ---------- 本地运行数据（用户音频 / 数据库 / 私有壁纸，隐私红线） ----------
 /data/
+/.hosting/
 /ShineMusicApi/ShineMusic.Api/data/
 /ShineMusicApi/tools/ResolverProbe/samples.selected.json
 *.db
